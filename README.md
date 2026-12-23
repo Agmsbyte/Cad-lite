@@ -67,6 +67,7 @@ python scripts/check_dxf.py out/kontrola.dxf out/podglad.png
 - Teksty interfejsu są po polsku w kodzie, bez osobnego pliku tłumaczeń.
 - Kopia robocza w przeglądarce obejmuje rysunki do 30 tys. obiektów.
 
-## Licencje
+## Licencja
 
-`rbush` (MIT), `earcut` (ISC). Kształty liter: Hershey Simplex, A. V. Hershey, U.S. National Bureau of Standards.
+[MIT](LICENSE). Program korzysta z bibliotek `rbush` (MIT), `earcut` (ISC) i `quickselect` (ISC).
+Kształty liter: Hershey Simplex, A. V. Hershey, U.S. National Bureau of Standards.

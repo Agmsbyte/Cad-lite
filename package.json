@@ -2,6 +2,7 @@
   "name": "kreska",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "description": "Edytor CAD 2D w przeglądarce",
   "type": "module",
   "scripts": {
