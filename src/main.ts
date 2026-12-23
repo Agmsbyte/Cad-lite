@@ -1,0 +1,331 @@
+import { COMMANDS } from './commands';
+import { copyToClipboard } from './commands/modify';
+import { DRAW } from './commands/draw';
+import { MODIFY, VIEW } from './commands/modify';
+import { Drawing } from './document/document';
+import { emptyDrawing, sampleDrawing } from './document/sample';
+import { type DrawingData, parse, save } from './io/native';
+import { readDxf } from './io/dxfRead';
+import { writeDxf } from './io/dxfWrite';
+import { DEG, type Vec } from './geometry/vec';
+import { CommandManager, Selection } from './interaction/command';
+import { SNAPS, type SnapKind } from './interaction/snap';
+import { View } from './interaction/view';
+import { formatNumber } from './document/dimension';
+import { CanvasView, type Modes } from './ui/canvas';
+import { CommandLine } from './ui/commandLine';
+import { $, h, icon } from './ui/dom';
+import { saveFile } from './ui/files';
+import { ICONS } from './ui/icons';
+import { Panel } from './ui/panel';
+import { openPlot } from './ui/plotDialog';
+
+const AUTOSAVE = 'kreska:autosave';
+const PREFS = 'kreska:prefs';
+
+const doc = new Drawing();
+const view = new View();
+const selection = new Selection(doc);
+const fileName = $<HTMLInputElement>('file-name');
+let savedAt = 0;
+
+const cad = new CommandManager({
+  doc, view, selection,
+  print: (m) => line.print(m),
+  redraw: () => canvas.redraw(),
+  ui: (a) => actions[a]?.(),
+  changed: () => changed(),
+}, COMMANDS);
+
+const modes: Modes = {
+  grid: true, snapGrid: false, ortho: false, polar: true, osnap: true, weights: true, polarStep: 45 * DEG,
+  snaps: new Set<SnapKind>(['end', 'mid', 'int', 'cen', 'qua', 'per', 'tan', 'nod']),
+};
+loadPrefs();
+
+const line = new CommandLine(cad, () => canvas.cursor, () => escape());
+const canvas = new CanvasView(doc, view, selection, cad, modes);
+const panel = new Panel(doc, selection, cad, (m) => toast(m));
+
+let previous: string | null = null;
+function changed(): void {
+  line.update();
+  canvas.retrack();
+  const name = cad.active?.name ?? null;
+  // Zakończona komenda edycyjna zwalnia zaznaczenie, żeby następna nie zaczęła działać na starych obiektach.
+  if (previous && !name && MODIFY.some((c) => c.name === previous) && previous !== 'PASTECLIP') selection.clear();
+  previous = name;
+  for (const b of document.querySelectorAll<HTMLElement>('#tools button')) b.setAttribute('aria-pressed', String(b.dataset['cmd'] === name));
+  updateUndo();
+}
+
+function escape(): void {
+  if (canvas.escape()) return;
+  if (cad.active) cad.cancel(); else selection.clear();
+}
+
+let toastTimer = 0;
+function toast(m: string): void {
+  const t = $('toast');
+  t.textContent = m;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => { t.hidden = true; }, 5000);
+}
+
+// ── Pliki ───────────────────────────────────────────────────────────────────
+
+const title = (): string => fileName.value.trim().replace(/[\\/:*?"<>|]/g, '-') || 'rysunek';
+
+function show(data: DrawingData, name: string): void {
+  cad.cancel();
+  selection.clear();
+  doc.load(data);
+  fileName.value = name;
+  savedAt = doc.revision;
+  fit();
+}
+
+function fit(): void {
+  const b = doc.extents();
+  if (b) view.fit(b); else { view.center = { x: 210, y: 148 }; view.scale = Math.min(view.width / 420, view.height / 297) * 0.9; }
+  canvas.redraw();
+}
+
+async function open(file: File): Promise<void> {
+  try {
+    const name = file.name.replace(/\.(kreska|json|dxf)/gi, '');
+    if (/\.dxf$/i.test(file.name)) {
+      const data = readDxf(await file.arrayBuffer());
+      show(data, name);
+      data.notes.forEach((n) => line.print(n));
+      toast(`Wczytano ${data.entities.length} obiektów${data.notes.length ? '. Uwagi są w historii komend' : ''}`);
+    } else if (/\.dwg$/i.test(file.name)) throw new Error('DWG nie jest obsługiwany. Zapisz plik w swoim programie jako DXF');
+    else { show(parse(await file.text()), name); toast('Wczytano rysunek'); }
+  } catch (e) {
+    toast(e instanceof Error ? e.message : 'Nie udało się wczytać pliku');
+  }
+}
+
+/** Pyta tylko wtedy, gdy są niezapisane zmiany. */
+function guard(then: () => void): void {
+  if (doc.revision === savedAt || !doc.entities.size) { then(); return; }
+  const box = $<HTMLDialogElement>('confirm');
+  box.replaceChildren(
+    h('h2', { id: 'confirm-title' }, 'Rysunek ma niezapisane zmiany'),
+    h('div', { class: 'body' }, h('p', {}, 'Jeśli przejdziesz dalej bez zapisu, zmiany przepadną.')),
+    h('div', { class: 'foot' },
+      h('button', { type: 'button', class: 'btn', onclick: () => box.close() }, 'Wróć do rysunku'),
+      h('button', { type: 'button', class: 'btn', onclick: () => { box.close(); then(); } }, 'Porzuć zmiany'),
+      h('button', { type: 'button', class: 'btn main', onclick: async () => { box.close(); await actions['save']!(); if (doc.revision === savedAt) then(); } }, 'Zapisz i przejdź dalej')));
+  box.showModal();
+}
+
+const actions: Record<string, () => void | Promise<void>> = {
+  new: () => guard(() => { cad.cancel(); selection.clear(); emptyDrawing(doc); fileName.value = 'Bez nazwy'; savedAt = doc.revision; fit(); }),
+  open: () => guard(() => $('file-input').click()),
+  save: async () => {
+    const at = doc.revision;
+    const m = await saveFile(`${title()}.kreska`, save(doc));
+    if (m.startsWith('Zapisano')) savedAt = at;
+    toast(m);
+  },
+  dxf: async () => toast(await saveFile(`${title()}.dxf`, writeDxf(doc))),
+  plot: () => openPlot(doc, view, title(), toast),
+  layers: () => { document.body.classList.remove('no-panel'); savePrefs(); $('layers').scrollIntoView({ block: 'start' }); },
+  help: () => openHelp(),
+  sample: () => guard(() => { sampleDrawing(doc); fileName.value = 'Kołnierz'; savedAt = doc.revision; fit(); }),
+};
+
+function openHelp(): void {
+  const box = $<HTMLDialogElement>('help');
+  const table = (name: string, rows: (readonly [string, string])[]) => h('div', { class: 'keep' }, h('h3', {}, name), h('table', {}, h('tbody', {}, ...rows.map(([a, b]) => h('tr', {}, h('td', {}, a), h('td', {}, b))))));
+  const list = (cmds: typeof COMMANDS) => cmds.map((c) => [c.aliases[0] ? `${c.name}, ${c.aliases[0]}` : c.name, c.label] as const);
+  box.replaceChildren(
+    h('h2', { id: 'help-title', tabIndex: -1, autofocus: true }, 'Komendy i skróty'),
+    h('div', { class: 'body' },
+      table('Jak podawać punkty', [['10,20', 'współrzędne X,Y'], ['@30,0', 'przesunięcie od ostatniego punktu'], ['@50<45', 'długość i kąt'], ['50', 'długość w kierunku kursora'], ['Enter, spacja', 'zatwierdza albo powtarza ostatnią komendę'], ['Esc', 'przerywa'], ["'ZOOM", 'uruchamia widok w trakcie innej komendy']]),
+      table('Mysz i dotyk', [['Kółko', 'powiększa w miejscu kursora'], ['Środkowy przycisk', 'przesuwa kartkę'], ['Prawy przycisk', 'działa jak Enter'], ['Okno w prawo', 'zaznacza obiekty w całości w środku'], ['Okno w lewo', 'zaznacza także przecięte'], ['Dwa palce', 'przesuwają i powiększają']]),
+      table('Klawisze', [['F3', 'przyciąganie do obiektów'], ['F7', 'siatka'], ['F8', 'ortho'], ['F9', 'skok do siatki'], ['F10', 'śledzenie biegunowe'], ['Ctrl+Z, Ctrl+Y', 'cofnij, ponów'], ['Ctrl+C, Ctrl+V', 'kopiuj, wklej'], ['Ctrl+A', 'zaznacz wszystko'], ['Delete', 'usuń zaznaczone']]),
+      table('Rysowanie', list(DRAW)), table('Zmiany', list(MODIFY)), table('Widok i pliki', list(VIEW))),
+    h('div', { class: 'foot' },
+      h('button', { type: 'button', class: 'btn', onclick: () => { box.close(); void actions['sample']!(); } }, 'Otwórz rysunek przykładowy'),
+      h('button', { type: 'button', class: 'btn main', onclick: () => box.close() }, 'Zamknij')));
+  box.showModal();
+}
+
+$<HTMLInputElement>('file-input').addEventListener('change', (e) => {
+  const input = e.target as HTMLInputElement;
+  const f = input.files?.[0];
+  input.value = '';
+  if (f) void open(f);
+});
+document.addEventListener('dragover', (e) => e.preventDefault());
+document.addEventListener('drop', (e) => { e.preventDefault(); const f = e.dataTransfer?.files[0]; if (f) guard(() => void open(f)); });
+
+// ── Paski ───────────────────────────────────────────────────────────────────
+
+const undo = h('button', { type: 'button', 'aria-label': 'Cofnij', title: 'Cofnij (Ctrl+Z)', onclick: () => run('UNDO') }, icon(ICONS['undo']!));
+const redo = h('button', { type: 'button', 'aria-label': 'Ponów', title: 'Ponów (Ctrl+Y)', onclick: () => run('REDO') }, icon(ICONS['redo']!));
+function updateUndo(): void { undo.disabled = !doc.canUndo; redo.disabled = !doc.canRedo; }
+
+const fileButton = (action: string, glyph: string, label: string, hint: string) =>
+  h('button', { type: 'button', title: hint, 'aria-label': hint, onclick: () => void actions[action]!() }, icon(ICONS[glyph]!), h('span', {}, label));
+$('file-actions').append(undo, redo, fileButton('new', 'new', 'Nowy', 'Nowy rysunek'), fileButton('open', 'open', 'Otwórz', 'Otwórz plik DXF lub Kreska'), fileButton('save', 'save', 'Zapisz', 'Zapisz rysunek'), h('button', { type: 'button', class: 'text', title: 'Eksportuj DXF', 'aria-label': 'Eksportuj DXF', onclick: () => void actions['dxf']!() }, 'DXF'), fileButton('plot', 'plot', 'PDF', 'Wydruk do PDF'));
+
+function run(name: string): void {
+  cad.run(name);
+  if (matchMedia('(pointer: fine)').matches) line.focus();
+}
+
+const GROUPS: [string, string[]][] = [
+  ['Rysuj', ['LINE', 'PLINE', 'CIRCLE', 'ARC', 'RECTANG', 'POLYGON', 'ELLIPSE', 'POINT', 'HATCH', 'TEXT']],
+  ['Wymiaruj', ['DIMLINEAR', 'DIMALIGNED', 'DIMRADIUS', 'DIMDIAMETER', 'DIMANGULAR']],
+  ['Zmień', ['MOVE', 'COPY', 'ROTATE', 'SCALE', 'MIRROR', 'TRIM', 'EXTEND', 'OFFSET', 'FILLET', 'CHAMFER', 'ARRAY', 'JOIN', 'EXPLODE', 'ERASE']],
+  ['Bloki', ['BLOCK', 'INSERT']],
+  ['Zmierz', ['DIST', 'AREA']],
+];
+$('tools').append(...GROUPS.flatMap(([name, list]) => [h('h2', {}, name), h('div', {}, ...list.map((n) => {
+  const c = cad.find(n)!;
+  return h('button', { type: 'button', 'data-cmd': n, title: `${c.label} (${c.aliases[0] ?? n})`, 'aria-label': c.label, onclick: () => run(n) }, icon(ICONS[n]!));
+}))]));
+
+const viewButton = (glyph: string, label: string, fn: (b: HTMLElement) => void) => { const b: HTMLButtonElement = h('button', { type: 'button', title: label, 'aria-label': label, onclick: () => fn(b) }, icon(ICONS[glyph]!)); return b; };
+$('view-tools').append(
+  viewButton('layers', 'Panel warstw i właściwości', () => { document.body.classList.toggle('no-panel'); savePrefs(); }),
+  viewButton('fit', 'Pokaż cały rysunek', fit),
+  viewButton('plus', 'Powiększ', () => canvas.zoom(1.5)),
+  viewButton('minus', 'Pomniejsz', () => canvas.zoom(1 / 1.5)),
+  viewButton('hand', 'Przesuwanie kartki', (b) => { canvas.hand = !canvas.hand; b.setAttribute('aria-pressed', String(canvas.hand)); $('overlay').classList.toggle('pan', canvas.hand); }),
+  viewButton('help', 'Komendy i skróty', openHelp));
+
+type Flag = 'grid' | 'snapGrid' | 'ortho' | 'polar' | 'osnap' | 'weights';
+const FLAGS: [Flag, string, string][] = [['osnap', 'Przyciąganie', 'F3'], ['grid', 'Siatka', 'F7'], ['ortho', 'Ortho', 'F8'], ['snapGrid', 'Skok', 'F9'], ['polar', 'Biegunowe', 'F10'], ['weights', 'Grubości', '']];
+const flagButtons = new Map<Flag, HTMLButtonElement>();
+function toggle(f: Flag): void {
+  modes[f] = !modes[f];
+  // Ortho i śledzenie biegunowe wykluczają się, tak jak w innych programach.
+  if (modes[f] && f === 'ortho') modes.polar = false;
+  if (modes[f] && f === 'polar') modes.ortho = false;
+  for (const [k, b] of flagButtons) b.setAttribute('aria-pressed', String(modes[k]));
+  savePrefs();
+  canvas.redraw();
+  canvas.retrack();
+}
+const coords = h('output', { 'aria-label': 'Współrzędne kursora' }, '0, 0');
+const layerNote = h('span', { class: 'end' });
+for (const [f, label, key] of FLAGS) flagButtons.set(f, h('button', { type: 'button', 'aria-pressed': String(modes[f]), title: key ? `${label} (${key})` : label, onclick: () => toggle(f) }, label));
+const snapMore = h('button', { type: 'button', 'aria-label': 'Wybór punktów przyciągania', title: 'Które punkty przyciągają', onclick: () => snapMenu() }, '▾');
+$('status').append(coords, flagButtons.get('osnap')!, snapMore, ...FLAGS.slice(1).map(([f]) => flagButtons.get(f)!), layerNote);
+canvas.onCursor = (p: Vec) => { coords.textContent = `${formatNumber(p.x, 3)}, ${formatNumber(p.y, 3)}`; };
+canvas.onEdit = (e) => { document.body.classList.remove('no-panel'); if (e.type === 'text' || e.type === 'dim') panel.focusText(); };
+
+function snapMenu(): void {
+  const old = document.getElementById('snap-menu');
+  if (old) { old.remove(); return; }
+  const at = snapMore.getBoundingClientRect();
+  const menu = h('div', { id: 'snap-menu' }, ...SNAPS.map((s) => {
+    const c = h('input', { type: 'checkbox', checked: modes.snaps.has(s.kind), onchange: () => { if (c.checked) modes.snaps.add(s.kind); else modes.snaps.delete(s.kind); savePrefs(); } });
+    return h('label', {}, c, s.label);
+  }));
+  menu.style.left = `${Math.max(6, Math.min(at.left - 60, innerWidth - 200))}px`;
+  menu.style.bottom = `${innerHeight - at.top + 6}px`;
+  document.body.append(menu);
+  const close = (e: Event) => { if (!menu.contains(e.target as Node) && e.target !== snapMore) { menu.remove(); removeEventListener('pointerdown', close); } };
+  addEventListener('pointerdown', close);
+}
+
+// ── Klawiatura ──────────────────────────────────────────────────────────────
+
+addEventListener('keydown', (e) => {
+  if (document.querySelector('dialog[open]')) return;
+  const target = e.target as HTMLElement;
+  const inCommand = target.id === 'command-input';
+  const inField = !inCommand && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName);
+  const flag = FLAGS.find(([, , k]) => k && k === e.key);
+  if (flag) { e.preventDefault(); toggle(flag[0]); return; }
+  if (e.key === 'F1') { e.preventDefault(); openHelp(); return; }
+  if (e.key === 'Escape') { if (inField) target.blur(); else { (document.getElementById('command-input') as HTMLInputElement).value = ''; escape(); } return; }
+  if (inField) return;
+  const typing = inCommand && !line.empty;
+  if (e.ctrlKey || e.metaKey) {
+    const key = e.key.toLowerCase();
+    if (typing && 'acvxz'.includes(key)) return;
+    const go: Record<string, () => void> = {
+      z: () => run(e.shiftKey ? 'REDO' : 'UNDO'), y: () => run('REDO'), s: () => void actions['save']!(), o: () => void actions['open']!(), p: () => void actions['plot']!(),
+      a: () => selection.replace([...doc.entities.values()].filter((x) => doc.isEditable(x)).map((x) => x.id)),
+      c: () => { const n = copyToClipboard({ doc, selection }); if (n) line.print(`Skopiowano: ${n}`); },
+      x: () => { if (copyToClipboard({ doc, selection })) run('ERASE'); },
+      v: () => run('PASTECLIP'),
+    };
+    if (go[key]) { e.preventDefault(); go[key]!(); }
+    return;
+  }
+  if (e.key === 'Delete' && !typing) { e.preventDefault(); if (selection.size && !cad.active) run('ERASE'); return; }
+  // Skupiony przycisk obsługuje Enter i spację sam.
+  if (inCommand || (target.tagName === 'BUTTON' && (e.key === 'Enter' || e.key === ' '))) return;
+  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); line.submit(); return; }
+  if (e.key.length === 1 && !e.altKey) line.focus();
+});
+
+// ── Pamięć przeglądarki ─────────────────────────────────────────────────────
+
+function loadPrefs(): void {
+  try {
+    const p = JSON.parse(localStorage.getItem(PREFS) ?? '{}') as Partial<Record<Flag, boolean>> & { snaps?: SnapKind[]; panel?: boolean };
+    for (const f of ['grid', 'snapGrid', 'ortho', 'polar', 'osnap', 'weights'] as const) if (typeof p[f] === 'boolean') modes[f] = p[f]!;
+    if (Array.isArray(p.snaps)) modes.snaps = new Set(p.snaps.filter((k) => SNAPS.some((s) => s.kind === k)));
+    if (p.panel === false || (p.panel === undefined && innerWidth <= 1000)) document.body.classList.add('no-panel');
+  } catch { if (innerWidth <= 1000) document.body.classList.add('no-panel'); }
+}
+function savePrefs(): void {
+  const { grid, snapGrid, ortho, polar, osnap, weights } = modes;
+  try { localStorage.setItem(PREFS, JSON.stringify({ grid, snapGrid, ortho, polar, osnap, weights, snaps: [...modes.snaps], panel: innerWidth <= 1000 ? undefined : !document.body.classList.contains('no-panel') })); } catch { /* bez pamięci przeglądarki program działa dalej */ }
+}
+
+let saveTimer = 0;
+const state = () => ({ name: fileName.value, data: save(doc), dirty: doc.revision !== savedAt });
+/** Kopia robocza na wypadek zamknięcia karty; pomijana przy bardzo dużych rysunkach. */
+function autosave(): void {
+  clearTimeout(saveTimer);
+  saveTimer = window.setTimeout(() => {
+    if (doc.entities.size > 30000) return;
+    try { localStorage.setItem(AUTOSAVE, JSON.stringify(state())); } catch { /* brak miejsca: zostaje zapis do pliku */ }
+  }, 1200);
+}
+
+interface Hot { data?: unknown; snapshot(fn: () => unknown): void; ready?(fn: (data: unknown) => void): void }
+const hot = (globalThis as { claude?: { hot?: Hot } }).claude?.hot;
+
+function start(kept: unknown): void {
+  const restore = (raw: unknown): boolean => {
+    try {
+      const s = (typeof raw === 'string' ? JSON.parse(raw) : raw) as { name: string; data: string; dirty?: boolean } | null;
+      if (!s?.data) return false;
+      show(parse(s.data), s.name);
+      // Kopia robocza to nie plik: zmiany nadal są niezapisane.
+      if (s.dirty) savedAt = -1;
+      return true;
+    } catch { return false; }
+  };
+  let stored: string | null = null;
+  try { stored = localStorage.getItem(AUTOSAVE); } catch { /* prywatny tryb przeglądarki */ }
+  if (!restore(kept) && !restore(stored)) { sampleDrawing(doc); savedAt = doc.revision; fit(); }
+  hot?.snapshot(state);
+  doc.onChange(() => { autosave(); refreshNote(); });
+  fileName.addEventListener('change', autosave);
+  refreshNote();
+  updateUndo();
+}
+
+function refreshNote(): void {
+  const { settings } = doc;
+  layerNote.textContent = `${settings.currentLayer} · ${settings.units} · ${settings.annoScale >= 1 ? `1:${settings.annoScale}` : `${1 / settings.annoScale}:1`}`;
+}
+
+line.print('Wybierz narzędzie albo wpisz komendę. Lista komend jest pod znakiem zapytania.');
+if (!canvas.renderer) toast('Przeglądarka nie obsługuje WebGL2. Rysowanie działa, ale duże pliki będą wolniejsze');
+if (hot?.ready) hot.ready(start); else start(hot?.data);
+
+// Dostęp z konsoli do eksperymentów i testów w przeglądarce.
+Object.assign(globalThis, { kreska: { doc, view, cad, selection, canvas, modes } });

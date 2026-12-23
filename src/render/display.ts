@@ -1,0 +1,222 @@
+import earcut from 'earcut';
+import { insideLoops, scanline } from '../geometry/clip';
+import { type Path, circle, flatten, flattenPath, pathCurves } from '../geometry/curves';
+import { type Vec, dist, v } from '../geometry/vec';
+import { dimShape } from '../document/dimension';
+import { type Context, arcCurve, ellipsePoints, insertMatrix, transform } from '../document/entity';
+import { textBox, textStrokes } from '../document/strokeFont';
+import { type Color, DEFAULT_LAYER, type Entity, type HatchEnt, type Layer, paperUnit } from '../document/types';
+import { HATCHES, LINETYPES } from './patterns';
+
+export interface Style { color: Color; weight: number; print: boolean }
+
+/** Odbiorca prymitywów: bufor GPU, płótno 2D albo strona PDF. */
+export interface Sink {
+  line(ax: number, ay: number, bx: number, by: number, style: Style): void;
+  /** Trójkąty: x, y, x, y, … oraz indeksy. faint oznacza zastępcze wypełnienie gęstego kreskowania. */
+  fill(coords: number[], indices: number[], style: Style, faint: boolean): void;
+}
+
+export interface DisplayOptions {
+  /** Ile jednostek rysunku ma piksel. Steruje gładkością łuków i poziomem szczegółów. */
+  px: number;
+  /** Bez uproszczeń dla małych obiektów (druk). */
+  exact?: boolean;
+}
+
+export interface DisplayContext extends Context { readonly layers: ReadonlyMap<string, Layer> }
+
+interface Inherit { layer: string; color: Color | null; linetype: string | null; weight: number | null }
+
+/** Dopuszczalna strzałka łuku w pikselach. Zapas na ekrany o dużej gęstości i dwukrotne przybliżenie bez przebudowy. */
+const FLATNESS = 0.07;
+const MAX_DASHES = 20000;
+const MAX_HATCH_LINES = 6000;
+
+/** Zamienia obiekt na odcinki i trójkąty. Zwraca true, gdy wynik zależał od powiększenia. */
+export function display(e: Entity, ctx: DisplayContext, opt: DisplayOptions, sink: Sink, parent?: Inherit, depth = 0): boolean {
+  // Warstwa 0 wewnątrz bloku przejmuje warstwę wstawienia.
+  const layerName = parent && e.layer === '0' ? parent.layer : e.layer;
+  const layer = ctx.layers.get(layerName) ?? DEFAULT_LAYER;
+  if (!layer.visible) return false;
+  const style: Style = {
+    color: e.color ?? parent?.color ?? layer.color,
+    weight: e.weight ?? parent?.weight ?? layer.weight,
+    print: layer.print,
+  };
+  const linetype = e.linetype ?? parent?.linetype ?? layer.linetype;
+  const tol = opt.px * FLATNESS;
+  const u = paperUnit(ctx.settings);
+
+  const stroke = (pts: readonly Vec[]): boolean => {
+    const dashes = LINETYPES[linetype]?.dashes;
+    if (dashes?.length) return dashLine(pts, dashes, u, opt.px * 2, sink, style);
+    for (let i = 1; i < pts.length; i++) sink.line(pts[i - 1]!.x, pts[i - 1]!.y, pts[i]!.x, pts[i]!.y, style);
+    return false;
+  };
+  const plain = (pts: readonly Vec[]): void => {
+    for (let i = 1; i < pts.length; i++) sink.line(pts[i - 1]!.x, pts[i - 1]!.y, pts[i]!.x, pts[i]!.y, style);
+  };
+
+  switch (e.type) {
+    case 'line': return stroke([e.a, e.b]);
+    case 'circle': stroke(flatten(circle(e.c, e.r), tol)); return true;
+    case 'arc': stroke(flatten(arcCurve(e), tol)); return true;
+    case 'ellipse': stroke(ellipsePoints(e, tol)); return true;
+    case 'polyline': {
+      const curved = e.pts.some((p) => p.bulge);
+      return stroke(flattenPath(e, tol)) || curved;
+    }
+    case 'point': {
+      const s = opt.exact ? u * 0.8 : opt.px * 4;
+      sink.line(e.p.x - s, e.p.y, e.p.x + s, e.p.y, style);
+      sink.line(e.p.x, e.p.y - s, e.p.x, e.p.y + s, style);
+      return true;
+    }
+    case 'text':
+      drawText(e, opt, plain);
+      return true;
+    case 'dim': {
+      const s = dimShape(e, ctx.settings);
+      for (const c of s.curves) plain(flatten(c, tol));
+      for (const a of s.arrows) sink.fill(a.flatMap((p) => [p.x, p.y]), [0, 1, 2], style, false);
+      drawText(s.text, opt, plain);
+      return true;
+    }
+    case 'hatch': drawHatch(e, opt, sink, style, plain); return true;
+    case 'insert': {
+      const def = ctx.blocks.get(e.block);
+      if (!def || depth > 12) return false;
+      const m = insertMatrix(e, def.base);
+      const inherit: Inherit = { layer: layerName, color: style.color, linetype: e.linetype, weight: e.weight };
+      let detail = false;
+      for (const c of def.entities) {
+        // Kolor wstawienia działa tylko na obiekty „jak warstwa” z warstwy 0.
+        const own: Inherit = c.layer === '0' ? inherit : { layer: layerName, color: null, linetype: null, weight: null };
+        if (display(transform(c, m), ctx, opt, sink, own, depth + 1)) detail = true;
+      }
+      return detail;
+    }
+  }
+}
+
+function drawText(t: Parameters<typeof textStrokes>[0], opt: DisplayOptions, plain: (pts: readonly Vec[]) => void): void {
+  // Tekst niższy niż 3 piksele i tak jest nieczytelny, wystarczy kreska w jego miejscu.
+  if (!opt.exact && t.h < opt.px * 3) {
+    const [a, b, c, d] = textBox(t);
+    plain([v((a.x + d.x) / 2, (a.y + d.y) / 2), v((b.x + c.x) / 2, (b.y + c.y) / 2)]);
+    return;
+  }
+  for (const s of textStrokes(t)) plain(s);
+}
+
+/** Rysuje łamaną wzorem linii, utrzymując fazę przez narożniki. */
+function dashLine(pts: readonly Vec[], dashes: readonly number[], unit: number, minPeriod: number, sink: Sink, style: Style): boolean {
+  const period = dashes.reduce((s, d) => s + Math.abs(d), 0) * unit;
+  let total = 0;
+  for (let i = 1; i < pts.length; i++) total += dist(pts[i - 1]!, pts[i]!);
+  if (period < minPeriod || total / period > MAX_DASHES || total < period * 0.5) {
+    for (let i = 1; i < pts.length; i++) sink.line(pts[i - 1]!.x, pts[i - 1]!.y, pts[i]!.x, pts[i]!.y, style);
+    return true;
+  }
+  let k = 0;
+  // Pierwsza kreska zaczyna się w połowie, żeby linia miała kreskę na obu końcach.
+  let left = (Math.abs(dashes[0]!) * unit) / 2;
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1]!;
+    const b = pts[i]!;
+    const l = dist(a, b);
+    if (l === 0) continue;
+    const ux = (b.x - a.x) / l;
+    const uy = (b.y - a.y) / l;
+    let at = 0;
+    while (at < l) {
+      const step = Math.min(left, l - at);
+      if (dashes[k]! >= 0) sink.line(a.x + ux * at, a.y + uy * at, a.x + ux * (at + step), a.y + uy * (at + step), style);
+      at += step;
+      left -= step;
+      if (left <= l * 1e-12) { k = (k + 1) % dashes.length; left = Math.abs(dashes[k]!) * unit; if (left === 0) { sink.line(a.x + ux * at, a.y + uy * at, a.x + ux * at, a.y + uy * at, style); k = (k + 1) % dashes.length; left = Math.abs(dashes[k]!) * unit; } }
+    }
+  }
+  return true;
+}
+
+/** Dzieli pętle na obszary: każdy zewnętrzny kontur z bezpośrednio w nim leżącymi otworami. */
+export function groupLoops(loops: readonly Vec[][]): Vec[][][] {
+  const depth = loops.map((l, i) => loops.filter((m, j) => j !== i && l[0] && insideLoops(l[0], [m])).length);
+  return loops.flatMap((l, i) => {
+    if (depth[i]! % 2) return [];
+    const holes = loops.filter((m, j) => depth[j] === depth[i]! + 1 && m[0] && insideLoops(m[0], [l]));
+    return [[l, ...holes]];
+  });
+}
+
+export function triangulate(group: readonly Vec[][]): { coords: number[]; indices: number[] } {
+  const o = group[0]![0]!;
+  const coords: number[] = [];
+  const holes: number[] = [];
+  group.forEach((loop, i) => {
+    if (i) holes.push(coords.length / 2);
+    for (const p of loop) coords.push(p.x - o.x, p.y - o.y);
+  });
+  const indices = Array.from(earcut(coords, holes));
+  for (let i = 0; i < coords.length; i += 2) { coords[i]! += o.x; coords[i + 1]! += o.y; }
+  return { coords, indices };
+}
+
+const flatLoop = (l: Path, tol: number): Vec[] => {
+  const pts = flattenPath({ pts: l.pts, closed: true }, tol);
+  if (pts.length > 1) pts.pop();
+  return pts;
+};
+
+function drawHatch(e: HatchEnt, opt: DisplayOptions, sink: Sink, style: Style, plain: (pts: readonly Vec[]) => void): void {
+  const loops = e.loops.filter((l) => pathCurves(l).length).map((l) => flatLoop(l, opt.px * FLATNESS));
+  const def = HATCHES[e.pattern] ?? HATCHES['ANSI31']!;
+  const tightest = Math.min(...def.lines.map((l) => l.dy)) * e.scale;
+  const solid = !def.lines.length;
+  if (solid || (!opt.exact && tightest < opt.px * 2.5)) {
+    for (const g of groupLoops(loops)) {
+      const { coords, indices } = triangulate(g);
+      sink.fill(coords, indices, style, !solid);
+    }
+    return;
+  }
+  for (const f of def.lines) {
+    const a = f.angle + e.angle;
+    const c = Math.cos(a);
+    const s = Math.sin(a);
+    // Układ wzoru: x wzdłuż linii, y w poprzek.
+    const local = loops.map((l) => l.map((p) => v(p.x * c + p.y * s, -p.x * s + p.y * c)));
+    const spacing = f.dy * e.scale;
+    const bx = Math.cos(e.angle) * f.x * e.scale - Math.sin(e.angle) * f.y * e.scale;
+    const by = Math.sin(e.angle) * f.x * e.scale + Math.cos(e.angle) * f.y * e.scale;
+    const ox = bx * c + by * s;
+    const oy = -bx * s + by * c;
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const l of local) for (const p of l) { lo = Math.min(lo, p.y); hi = Math.max(hi, p.y); }
+    const first = Math.ceil((lo - oy) / spacing);
+    const last = Math.floor((hi - oy) / spacing);
+    if (last - first > MAX_HATCH_LINES) continue;
+    for (let i = first; i <= last; i++) {
+      const y = oy + i * spacing;
+      for (const [x0, x1] of scanline(y, local)) {
+        const out = (p: number, q: number) => plain([v(p * c - y * s, p * s + y * c), v(q * c - y * s, q * s + y * c)]);
+        if (!f.dashes.length) { out(x0, x1); continue; }
+        const period = f.dashes.reduce((t, d) => t + Math.abs(d), 0) * e.scale;
+        if ((x1 - x0) / period > MAX_DASHES) { out(x0, x1); continue; }
+        let x = ox + i * f.dx * e.scale;
+        x += Math.floor((x0 - x) / period) * period;
+        while (x < x1) {
+          for (const d of f.dashes) {
+            const n = x + Math.abs(d) * e.scale;
+            if (d > 0 && n > x0 && x < x1) out(Math.max(x, x0), Math.min(n, x1));
+            x = n;
+          }
+        }
+      }
+    }
+  }
+}
+

@@ -1,0 +1,54 @@
+"""Tworzy pliki DXF niezależnym programem (ezdxf), żeby sprawdzić nasz import.
+
+Uruchomienie:  pip install ezdxf && python scripts/make_fixtures.py
+"""
+import json
+import pathlib
+
+import ezdxf
+from ezdxf.enums import TextEntityAlignment
+
+OUT = pathlib.Path(__file__).parent.parent / "tests" / "fixtures"
+OUT.mkdir(exist_ok=True)
+
+for version in ("R12", "R2000", "R2010", "R2018"):
+    doc = ezdxf.new(version, setup=True)
+    doc.units = ezdxf.units.MM
+    msp = doc.modelspace()
+    doc.layers.add("Ściany", color=1)
+    msp.add_line((0, 0), (100, 0), dxfattribs={"layer": "Ściany"})
+    msp.add_circle((50, 50), 20)
+    msp.add_arc((50, 50), 30, 300, 60)
+    # Okrąg z osią Z w dół: w układzie rysunku leży po drugiej stronie osi Y.
+    msp.add_circle((-150, 20), 10, dxfattribs={"extrusion": (0, 0, -1)})
+    msp.add_polyline2d([(0, 0, 0.5), (40, 0, 0), (40, 40, 0)], format="xyb", close=True)
+    msp.add_text("Łazienka ż 5%%d", height=5).set_placement((0, 80), align=TextEntityAlignment.MIDDLE_CENTER)
+    block = doc.blocks.new("DRZWI")
+    block.add_line((0, 0), (10, 0))
+    block.add_arc((0, 0), 10, 0, 90)
+    msp.add_blockref("DRZWI", (100, 100), dxfattribs={"rotation": 90, "xscale": 2, "yscale": 2})
+    msp.add_linear_dim(base=(0, -15), p1=(0, 0), p2=(100, 0)).render()
+    types = {"line": 1, "circle": 2, "arc": 1, "polyline": 1, "text": 1, "insert": 1, "dim": 1}
+    text = "Łazienka ż 5°"
+    box = [0, -10, 160, 120]
+    if version != "R12":
+        msp.add_lwpolyline([(120, 0), (150, 0, 0, 0, 1), (150, 30)], format="xyseb")
+        msp.add_ellipse((60, -40), (30, 0), 0.5)
+        msp.add_spline([(0, -80), (20, -60), (40, -80), (60, -60)])
+        msp.add_mtext("Pierwszy\\PDrugi {\\fArial;wiersz}", dxfattribs={"char_height": 4, "insert": (0, 120)})
+        h = msp.add_hatch(color=3)
+        h.set_pattern_fill("ANSI31", scale=0.5)
+        h.paths.add_polyline_path([(0, -120), (50, -120), (50, -100), (0, -100)], is_closed=True)
+        h2 = msp.add_hatch()
+        edge = h2.paths.add_edge_path()
+        edge.add_line((80, -120), (100, -120))
+        edge.add_arc((100, -110), 10, -90, 90)
+        edge.add_line((100, -100), (80, -100))
+        edge.add_line((80, -100), (80, -120))
+        types.update(polyline=3, ellipse=1, text=2, hatch=2)
+        text += "|Pierwszy\nDrugi wiersz"
+        box = [0, -120, 165, 120]
+    name = f"ezdxf_{version}"
+    doc.saveas(OUT / f"{name}.dxf")
+    (OUT / f"{name}.json").write_text(json.dumps({"types": types, "text": text, "box": box}, ensure_ascii=False))
+    print(name)

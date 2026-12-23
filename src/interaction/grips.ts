@@ -1,0 +1,94 @@
+import { type Vec, add, dist, len, lerp, mul, normAngle, perp, polar, sub } from '../geometry/vec';
+import { arcCurve, transform } from '../document/entity';
+import { translation } from '../geometry/mat';
+import { arcFrom3, bulgeOf, pathCurves, pointAt } from '../geometry/curves';
+import type { Entity } from '../document/types';
+
+/** Uchwyt: punkt na obiekcie i przepis, jak zmienia go przeciągnięcie. */
+export interface Grip { p: Vec; move: (to: Vec) => Entity; shape: 'point' | 'side' }
+
+export function gripsOf(e: Entity): Grip[] {
+  const shift = (from: Vec): Grip => ({ p: from, shape: 'point', move: (to) => transform(e, translation(sub(to, from))) });
+  switch (e.type) {
+    case 'line': return [
+      { p: e.a, shape: 'point', move: (a) => ({ ...e, a }) },
+      shift(lerp(e.a, e.b, 0.5)),
+      { p: e.b, shape: 'point', move: (b) => ({ ...e, b }) },
+    ];
+    case 'circle': return [shift(e.c), ...[0, 1, 2, 3].map((q): Grip => ({
+      p: polar(e.c, (q * Math.PI) / 2, e.r), shape: 'point', move: (to) => ({ ...e, r: Math.max(dist(to, e.c), 1e-9) }),
+    }))];
+    case 'arc': {
+      const c = arcCurve(e);
+      const [p, m, q] = [pointAt(c, 0), pointAt(c, 0.5), pointAt(c, 1)];
+      const through = (a: Vec, b: Vec, d: Vec): Entity => {
+        const k = arcFrom3(a, b, d);
+        if (!k) return e;
+        const s = k.sweep > 0 ? k.a0 : k.a0 + k.sweep;
+        return { ...e, c: k.c, r: k.r, a0: normAngle(s), a1: normAngle(s + Math.abs(k.sweep)) };
+      };
+      return [
+        { p, shape: 'point', move: (to) => through(to, m, q) },
+        { p: m, shape: 'point', move: (to) => through(p, to, q) },
+        { p: q, shape: 'point', move: (to) => through(p, m, to) },
+        shift(e.c),
+      ];
+    }
+    case 'polyline': {
+      const n = e.pts.length;
+      const verts = e.pts.map((pt, i): Grip => ({
+        p: { x: pt.x, y: pt.y }, shape: 'point',
+        move: (to) => ({ ...e, pts: e.pts.map((q, j) => (j === i ? { ...q, x: to.x, y: to.y } : q)) }),
+      }));
+      if (n > 200) return verts;
+      const sides: Grip[] = [];
+      for (let i = 0; i < (e.closed ? n : n - 1); i++) {
+        const a = e.pts[i]!;
+        const j = (i + 1) % n;
+        const b = e.pts[j]!;
+        const [c] = pathCurves({ pts: [a, b], closed: false });
+        if (!c) continue;
+        const m = pointAt(c, 0.5);
+        sides.push({
+          p: m, shape: 'side',
+          move: (to) => {
+            // Łuk zmienia wypukłość, prosty bok przesuwa się równolegle.
+            if (a.bulge) return { ...e, pts: e.pts.map((q, k) => (k === i ? { ...q, bulge: bulgeOf(arcFrom3(a, to, b)?.sweep ?? 0) } : q)) };
+            const d = sub(to, m);
+            return { ...e, pts: e.pts.map((q, k) => (k === i || k === j ? { ...q, x: q.x + d.x, y: q.y + d.y } : q)) };
+          },
+        });
+      }
+      return [...verts, ...sides];
+    }
+    case 'ellipse': {
+      const minor = mul(perp(e.major), e.ratio);
+      return [
+        shift(e.c),
+        ...[1, -1].map((s): Grip => ({
+          p: add(e.c, mul(e.major, s)), shape: 'point',
+          move: (to) => {
+            const major = mul(sub(to, e.c), s);
+            const l = len(major);
+            return l > 1e-9 ? { ...e, major, ratio: Math.min(1e3, len(minor) / l) } : e;
+          },
+        })),
+        ...[1, -1].map((s): Grip => ({
+          p: add(e.c, mul(minor, s)), shape: 'point',
+          move: (to) => ({ ...e, ratio: Math.max(1e-4, dist(to, e.c) / len(e.major)) }),
+        })),
+      ];
+    }
+    case 'point': case 'text': case 'insert': return [shift(e.p)];
+    case 'dim': return [
+      { p: e.a, shape: 'point', move: (a) => ({ ...e, a }) },
+      { p: e.b, shape: 'point', move: (b) => ({ ...e, b }) },
+      { p: e.at, shape: 'point', move: (at) => ({ ...e, at }) },
+      ...(e.c ? [{ p: e.c, shape: 'point' as const, move: (c: Vec) => ({ ...e, c }) }] : []),
+    ];
+    case 'hatch': {
+      const first = e.loops[0]?.pts[0];
+      return first ? [shift({ x: first.x, y: first.y })] : [];
+    }
+  }
+}

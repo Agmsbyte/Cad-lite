@@ -1,1 +1,72 @@
-# Cad-lite
+# Kreska
+
+Edytor CAD 2D w przeglądarce: rysowanie, warstwy, wymiary, kreskowanie, bloki, linia komend, DXF i wydruk PDF w skali.
+TypeScript, własny renderer WebGL2, bez frameworka. „Kreska” to nazwa robocza.
+
+## Uruchomienie
+
+```bash
+npm install
+npm run dev
+```
+
+`npm run build` tworzy jeden plik `dist/index.html`, który działa po dwukrotnym kliknięciu, bez serwera i instalacji.
+`npm test` uruchamia testy.
+
+## Co działa
+
+| Obszar | Zakres |
+|---|---|
+| Rysowanie | linia, polilinia z łukami, okrąg, łuk, prostokąt, wielokąt, elipsa, punkt, tekst |
+| Zmiany | przesuń, kopiuj, obróć, skaluj, lustro, utnij, wydłuż, odsuń, zaokrąglij, fazuj, szyk, połącz, rozbij, usuń, uchwyty |
+| Opis | wymiar liniowy, dopasowany, promienia, średnicy, kąta; kreskowanie wskazanego obszaru z wyspami; skala opisu |
+| Struktura | warstwy (kolor, typ, grubość, widoczność, blokada, druk), bloki, właściwości |
+| Precyzja | przyciąganie do 9 rodzajów punktów, ortho, śledzenie biegunowe, siatka, współrzędne z klawiatury |
+| Pliki | własny format z numerem wersji, DXF (zapis R2004, odczyt od R12 do R2018), PDF w skali z ramką i tabelką |
+
+Pełna lista komend i skrótów jest w programie pod F1.
+
+## Budowa
+
+```
+src/geometry      wektory, krzywe, przecięcia, odsunięcie, wykrywanie konturu
+src/document      obiekty, warstwy, bloki, transakcje i undo, wymiary, czcionka kreskowa
+src/interaction   komendy jako maszyny stanów, przyciąganie, wybór, uchwyty, kamera
+src/commands      LINE, CIRCLE, MOVE, TRIM…
+src/render        obiekty → odcinki i trójkąty, WebGL2, wzory linii i kreskowania
+src/io            format własny, DXF, PDF
+src/ui            płótno, panele, linia komend, okna
+```
+
+Zasady, których warto pilnować:
+
+- `geometry` i `document` nie importują niczego z `render`, `interaction` ani `ui`. Dzięki temu rdzeń testuje się bez przeglądarki.
+- Rysunek zmienia się wyłącznie przez `Transaction`. Rekordy są niezmienne, więc undo obejmuje też warstwy, bloki i ustawienia.
+- Komenda to generator: każde `yield` zadaje użytkownikowi pytanie. Nową komendę dopisuje się w `src/commands`.
+- Ekran, podgląd, PDF i DXF korzystają z tych samych funkcji `display` i `dimShape`, więc pokazują to samo.
+- Zmiana struktury pliku podnosi `VERSION` w `src/io/native.ts` i dodaje migrację.
+
+## Kontrola DXF niezależnym programem
+
+```bash
+pip install ezdxf pymupdf pillow
+mkdir -p out && KRESKA_OUT=out npm test
+python scripts/check_dxf.py out/kontrola.dxf out/podglad.png
+```
+
+`scripts/make_fixtures.py` tworzy w `ezdxf` pliki, na których testy sprawdzają import.
+
+## Ograniczenia
+
+- Brak DWG, layoutów (paper space), 3D, więzów, xref i skryptów.
+- DXF sprawdzono w `ezdxf`, a nie w samym AutoCAD-zie.
+- Splajny z DXF zamieniają się na polilinie, a nieznane wzory kreskowania na ANSI31. Program wypisuje to po wczytaniu.
+- Kreskowanie nie jest skojarzone z obrysem: po zmianie konturu trzeba je wstawić ponownie.
+- Bloku nie da się edytować w miejscu. Trzeba go rozbić i utworzyć pod nową nazwą.
+- Utnij i wydłuż nie działają na elipsach, a zaokrąglij i fazuj na łukach.
+- Teksty interfejsu są po polsku w kodzie, bez osobnego pliku tłumaczeń.
+- Kopia robocza w przeglądarce obejmuje rysunki do 30 tys. obiektów.
+
+## Licencje
+
+`rbush` (MIT), `earcut` (ISC). Kształty liter: Hershey Simplex, A. V. Hershey, U.S. National Bureau of Standards.

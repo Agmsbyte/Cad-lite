@@ -1,0 +1,262 @@
+import type { Drawing, Transaction } from '../document/document';
+import { formatNumber } from '../document/dimension';
+import { measure } from '../document/entity';
+import { DEFAULT_LAYER, type BlockDef, type Entity, type Layer, type Settings, type Units } from '../document/types';
+import { DEG, dist } from '../geometry/vec';
+import type { CommandManager, Selection } from '../interaction/command';
+import { HATCHES, LINETYPES, WEIGHTS } from '../render/patterns';
+import { $, h, icon } from './dom';
+import { ICONS } from './icons';
+
+const TYPE_NAMES: Record<Entity['type'], string> = {
+  line: 'Linia', polyline: 'Polilinia', circle: 'Okrąg', arc: 'Łuk', ellipse: 'Elipsa', point: 'Punkt',
+  text: 'Tekst', hatch: 'Kreskowanie', dim: 'Wymiar', insert: 'Wstawienie bloku',
+};
+const VARIES = '*różne*';
+
+/** Prawy panel: właściwości zaznaczenia (albo rysunku), warstwy i bloki. */
+export class Panel {
+  private readonly root = $('panel');
+  private queued = false;
+
+  constructor(
+    private readonly doc: Drawing, private readonly sel: Selection, private readonly cad: CommandManager,
+    private readonly say: (m: string) => void,
+  ) {
+    doc.onChange(() => this.update());
+    sel.onChange(() => this.update());
+    this.render();
+  }
+
+  update(): void {
+    if (this.queued) return;
+    this.queued = true;
+    requestAnimationFrame(() => {
+      this.queued = false;
+      this.render();
+    });
+  }
+
+  private render(): void {
+    // Przerysowanie nie może zabrać kursora z pola, w którym ktoś właśnie pisze.
+    const active = document.activeElement as HTMLElement | null;
+    const id = active && this.root.contains(active) ? active.id : '';
+    const top = this.root.scrollTop;
+    this.root.replaceChildren(this.sel.size ? this.selection() : this.drawing(), this.layers(), this.blocks());
+    this.root.scrollTop = top;
+    if (id) document.getElementById(id)?.focus({ preventScroll: true });
+  }
+
+  focusText(): void {
+    this.render();
+    (document.getElementById('p-text') as HTMLTextAreaElement | null)?.select();
+  }
+
+  private change(name: string, fn: (tx: Transaction) => void): void {
+    if (this.cad.active) this.cad.cancel();
+    this.doc.transact(name, fn);
+  }
+
+  // ── Właściwości ───────────────────────────────────────────────────────────
+
+  private number(id: string, label: string, value: number, set: (n: number) => void, opt: { min?: number; digits?: number } = {}): Node[] {
+    const shown = formatNumber(value, opt.digits ?? 4);
+    const input = h('input', {
+      id, class: 'n', inputMode: 'decimal', value: shown, autocomplete: 'off',
+      onchange: () => {
+        const n = Number(input.value.trim().replace(',', '.'));
+        if (input.value.trim() === '' || !Number.isFinite(n) || (opt.min !== undefined && n < opt.min)) { input.value = shown; this.say('Nieprawidłowa wartość'); return; }
+        set(n);
+      },
+      onkeydown: (e: KeyboardEvent) => { if (e.key === 'Enter') input.blur(); },
+    });
+    return [h('label', { htmlFor: id }, label), input];
+  }
+
+  private choice(id: string, label: string, value: string | null, options: readonly (readonly [string, string])[], set: (v: string) => void): Node[] {
+    const missing = value === null || !options.some(([k]) => k === value);
+    const s = h('select', { id, onchange: () => set(s.value) }, ...(missing ? [h('option', { value: '', selected: true, disabled: true }, value ?? VARIES)] : []), ...options.map(([k, t]) => h('option', { value: k, selected: k === value }, t)));
+    return [h('label', { htmlFor: id }, label), s];
+  }
+
+  private selection(): HTMLElement {
+    const list = this.sel.entities;
+    const same = <T>(get: (e: Entity) => T): T | undefined => { const v = get(list[0]!); return list.every((e) => get(e) === v) ? v : undefined; };
+    const setAll = (name: string, patch: Partial<Pick<Entity, 'layer' | 'color' | 'linetype' | 'weight'>>) => this.change(name, (tx) => { for (const e of list) if (this.doc.isEditable(e)) tx.replace({ ...e, ...patch } as Entity); });
+    const one = list.length === 1 ? list[0]! : null;
+    const kinds = [...new Set(list.map((e) => TYPE_NAMES[e.type]))];
+    const color = same((e) => e.color);
+    const ref = this.doc.layerOf(list[0]!);
+    const picker = h('input', { id: 'p-color', type: 'color', 'aria-label': 'Kolor', value: toHex(color ?? ref.color), onchange: () => setAll('Kolor', { color: picker.value }) });
+    const weight = same((e) => e.weight);
+    const type = same((e) => e.linetype);
+    return h('section', {},
+      h('h2', {}, one ? TYPE_NAMES[one.type] : `Zaznaczone: ${list.length}`, h('button', { type: 'button', onclick: () => this.sel.clear() }, 'Odznacz')),
+      one ? null : h('p', {}, kinds.join(', ')),
+      h('div', { class: 'fields' },
+        ...this.choice('p-layer', 'Warstwa', same((e) => e.layer) ?? null, [...this.doc.layers.keys()].map((n) => [n, n] as const), (layer) => setAll('Warstwa', { layer })),
+        h('label', { htmlFor: 'p-color' }, 'Kolor'),
+        h('div', { class: 'color' }, picker, h('button', { type: 'button', class: 'btn', disabled: color === null, onclick: () => setAll('Kolor', { color: null }) }, color === undefined ? VARIES : color === null ? 'Z warstwy' : 'Jak warstwa')),
+        ...this.choice('p-lt', 'Typ linii', type === undefined ? null : (type ?? ''), [['', 'Jak warstwa'], ...Object.entries(LINETYPES).map(([k, t]) => [k, t.label] as const)], (v) => setAll('Typ linii', { linetype: v || null })),
+        ...this.choice('p-lw', 'Grubość', weight === undefined ? null : weight === null ? '' : String(weight), [['', 'Jak warstwa'], ...WEIGHTS.map((w) => [String(w.mm), `${pl(w.mm)} mm`] as const)], (v) => setAll('Grubość', { weight: v ? Number(v) : null })),
+        ...(one ? this.geometry(one) : []),
+      ));
+  }
+
+  private geometry(e: Entity): Node[] {
+    const put = (next: Entity) => { if (this.doc.isEditable(e)) this.change('Właściwości', (tx) => tx.replace(next)); else this.say('Warstwa jest zablokowana'); };
+    const row = (label: string, text: string): Node[] => [h('label', {}, label), h('output', {}, text)];
+    const f = (n: number) => pl(Number(formatNumber(n, 3)));
+    const { units } = this.doc.settings;
+    const m = measure(e, this.doc);
+    const totals = m ? [...row('Długość', `${f(m.length)} ${units}`), ...(m.area !== null ? row('Pole', `${f(m.area)} ${units}²`) : [])] : [];
+    const text = (id: string, label: string, value: string, set: (s: string) => void, hint = ''): Node[] => {
+      const t = h('textarea', { id, value, rows: 2, placeholder: hint, onchange: () => set(t.value) });
+      return [h('label', { htmlFor: id }, label), t];
+    };
+    const xy = (id: string, name: string, p: { x: number; y: number }, set: (p: { x: number; y: number }) => void) => [
+      ...this.number(`${id}x`, `${name} X`, p.x, (x) => set({ x, y: p.y })), ...this.number(`${id}y`, `${name} Y`, p.y, (y) => set({ x: p.x, y })),
+    ];
+    switch (e.type) {
+      case 'line': return [...xy('p-a', 'Początek', e.a, (a) => put({ ...e, a })), ...xy('p-b', 'Koniec', e.b, (b) => put({ ...e, b })), ...totals];
+      case 'circle': return [
+        ...xy('p-c', 'Środek', e.c, (c) => put({ ...e, c })),
+        ...this.number('p-r', 'Promień', e.r, (r) => r > 0 && put({ ...e, r }), { min: 0 }),
+        ...this.number('p-d', 'Średnica', e.r * 2, (d) => d > 0 && put({ ...e, r: d / 2 }), { min: 0 }), ...totals,
+      ];
+      case 'arc': return [
+        ...xy('p-c', 'Środek', e.c, (c) => put({ ...e, c })),
+        ...this.number('p-r', 'Promień', e.r, (r) => r > 0 && put({ ...e, r }), { min: 0 }),
+        ...this.number('p-a0', 'Kąt od [°]', e.a0 / DEG, (a) => put({ ...e, a0: a * DEG })),
+        ...this.number('p-a1', 'Kąt do [°]', e.a1 / DEG, (a) => put({ ...e, a1: a * DEG })), ...totals,
+      ];
+      case 'polyline': {
+        const box = h('input', { id: 'p-closed', type: 'checkbox', checked: e.closed, onchange: () => put({ ...e, closed: box.checked }) });
+        return [...row('Wierzchołki', String(e.pts.length)), h('label', { htmlFor: 'p-closed' }, 'Zamknięta'), box, ...totals];
+      }
+      case 'text': return [
+        ...text('p-text', 'Treść', e.text, (s) => s.trim() && put({ ...e, text: s })),
+        ...this.number('p-h', 'Wysokość', e.h, (n) => n > 0 && put({ ...e, h: n }), { min: 0 }),
+        ...this.number('p-rot', 'Obrót [°]', e.rot / DEG, (a) => put({ ...e, rot: a * DEG })),
+        ...this.choice('p-ha', 'Wyrównanie', e.ha, [['left', 'Do lewej'], ['center', 'Do środka'], ['right', 'Do prawej']], (v) => put({ ...e, ha: v as typeof e.ha })),
+      ];
+      case 'dim': return text('p-text', 'Tekst', e.text ?? '', (s) => { const { text: _, ...rest } = e; put(s.trim() ? { ...e, text: s } : rest as Entity); }, 'puste = pomiar, <> = wartość');
+      case 'hatch': return [
+        ...this.choice('p-pat', 'Wzór', e.pattern, Object.entries(HATCHES).map(([k, t]) => [k, t.label] as const), (pattern) => put({ ...e, pattern })),
+        ...this.number('p-hs', 'Skala', e.scale, (n) => n > 0 && put({ ...e, scale: n }), { min: 0 }),
+        ...this.number('p-ang', 'Kąt [°]', e.angle / DEG, (a) => put({ ...e, angle: a * DEG })), ...totals.slice(2),
+      ];
+      case 'insert': return [
+        ...row('Blok', e.block), ...xy('p-p', 'Punkt', e.p, (p) => put({ ...e, p })),
+        ...this.number('p-sx', 'Skala X', e.sx, (n) => n !== 0 && put({ ...e, sx: n })), ...this.number('p-sy', 'Skala Y', e.sy, (n) => n !== 0 && put({ ...e, sy: n })),
+        ...this.number('p-rot', 'Obrót [°]', e.rot / DEG, (a) => put({ ...e, rot: a * DEG })),
+      ];
+      case 'ellipse': return [
+        ...xy('p-c', 'Środek', e.c, (c) => put({ ...e, c })),
+        ...row('Półosie', `${f(dist(e.major, { x: 0, y: 0 }))} i ${f(dist(e.major, { x: 0, y: 0 }) * e.ratio)}`), ...totals,
+      ];
+      case 'point': return xy('p-p', 'Punkt', e.p, (p) => put({ ...e, p }));
+    }
+  }
+
+  /** Bez zaznaczenia panel pokazuje ustawienia rysunku. */
+  private drawing(): HTMLElement {
+    const s = this.doc.settings;
+    const set = (patch: Partial<Settings>) => this.change('Ustawienia', (tx) => tx.set(patch));
+    return h('section', {},
+      h('h2', {}, 'Rysunek'),
+      h('div', { class: 'fields' },
+        ...this.choice('s-units', 'Jednostka', s.units, [['mm', 'milimetr'], ['cm', 'centymetr'], ['m', 'metr']], (v) => set({ units: v as Units })),
+        ...this.choice('s-scale', 'Skala opisu', String(s.annoScale), [...new Set([0.5, 1, 2, 5, 10, 20, 25, 50, 100, 200, 500, 1000, s.annoScale])].sort((a, b) => a - b).map((n) => [String(n), n >= 1 ? `1:${pl(n)}` : `${pl(1 / n)}:1`] as const), (v) => set({ annoScale: Number(v) })),
+        ...this.number('s-text', 'Tekst [mm]', s.dimText, (n) => n > 0 && set({ dimText: n }), { min: 0 }),
+        ...this.number('s-arrow', 'Strzałki [mm]', s.dimArrow, (n) => n > 0 && set({ dimArrow: n }), { min: 0 }),
+        ...this.number('s-dec', 'Po przecinku', s.decimals, (n) => set({ decimals: Math.min(8, Math.round(n)) }), { min: 0 }),
+      ),
+      h('p', {}, 'Skala opisu ustala wielkość wymiarów i wzorów linii. Wybierz tę, w której wydrukujesz rysunek.'));
+  }
+
+  // ── Warstwy ───────────────────────────────────────────────────────────────
+
+  private layers(): HTMLElement {
+    const { doc } = this;
+    return h('section', { id: 'layers' },
+      h('h2', {}, 'Warstwy', h('button', { type: 'button', onclick: () => this.addLayer() }, 'Dodaj')),
+      ...[...doc.layers.values()].map((l) => this.layer(l)));
+  }
+
+  private addLayer(): void {
+    let n = 1;
+    while (this.doc.layers.has(`Warstwa ${n}`)) n++;
+    this.change('Nowa warstwa', (tx) => { tx.setLayer({ ...DEFAULT_LAYER, name: `Warstwa ${n}` }); tx.set({ currentLayer: `Warstwa ${n}` }); });
+    requestAnimationFrame(() => requestAnimationFrame(() => (document.getElementById('l-name') as HTMLInputElement | null)?.select()));
+  }
+
+  private layer(l: Layer): HTMLElement {
+    const { doc } = this;
+    const current = doc.settings.currentLayer === l.name;
+    const set = (patch: Partial<Layer>) => this.change('Warstwa', (tx) => tx.setLayer({ ...l, ...patch }));
+    const swatch = h('span', { class: 'swatch' });
+    swatch.style.background = l.color === 'fg' ? 'var(--sheet-ink)' : l.color;
+    const row = h('div', { class: 'row' }, swatch,
+      h('button', { type: 'button', class: `name${l.visible ? '' : ' off'}`, title: 'Ustaw jako bieżącą', 'aria-pressed': String(current), onclick: () => this.change('Bieżąca warstwa', (tx) => tx.set({ currentLayer: l.name })) }, l.name),
+      h('button', { type: 'button', class: l.visible ? '' : 'off', 'aria-label': `${l.visible ? 'Ukryj' : 'Pokaż'} warstwę ${l.name}`, title: l.visible ? 'Ukryj' : 'Pokaż', onclick: () => set({ visible: !l.visible }) }, icon(l.visible ? ICONS['eye']! : ICONS['eyeOff']!)),
+      h('button', { type: 'button', class: l.locked ? '' : 'off', 'aria-label': `${l.locked ? 'Odblokuj' : 'Zablokuj'} warstwę ${l.name}`, title: l.locked ? 'Odblokuj' : 'Zablokuj', onclick: () => set({ locked: !l.locked }) }, icon(l.locked ? ICONS['lock']! : ICONS['unlock']!)));
+    if (!current) return h('div', { class: 'layer' }, row);
+
+    const name = h('input', { id: 'l-name', value: l.name, maxlength: 60, disabled: l.name === '0', onchange: () => this.rename(l, name.value.trim()), onkeydown: (e: KeyboardEvent) => { if (e.key === 'Enter') name.blur(); } });
+    const color = h('input', { id: 'l-color', type: 'color', value: toHex(l.color), onchange: () => set({ color: color.value }) });
+    const print = h('input', { id: 'l-print', type: 'checkbox', checked: l.print, onchange: () => set({ print: print.checked }) });
+    const pen = h('i');
+    pen.style.background = WEIGHTS.find((w) => w.mm === l.weight)?.pen ?? 'transparent';
+    const [weightLabel, weight] = this.choice('l-lw', 'Grubość', String(l.weight), WEIGHTS.map((w) => [String(w.mm), `${pl(w.mm)} mm`] as const), (v) => set({ weight: Number(v) }));
+    return h('div', { class: 'layer current' }, row, h('div', { class: 'fields' },
+      h('label', { htmlFor: 'l-name' }, 'Nazwa'), name,
+      h('label', { htmlFor: 'l-color' }, 'Kolor'),
+      h('div', { class: 'color' }, color, h('button', { type: 'button', class: 'btn', disabled: l.color === 'fg', title: 'Czarny na jasnym tle, biały na ciemnym', onclick: () => set({ color: 'fg' }) }, 'Czarny/biały')),
+      ...this.choice('l-lt', 'Typ linii', l.linetype, Object.entries(LINETYPES).map(([k, t]) => [k, t.label] as const), (linetype) => set({ linetype })),
+      weightLabel!, h('div', { class: 'pen' }, pen, weight!),
+      h('label', { htmlFor: 'l-print' }, 'Drukuj'), print,
+      l.name === '0' ? null : h('button', { type: 'button', class: 'btn wide', onclick: () => this.removeLayer(l) }, 'Usuń warstwę'),
+    ));
+  }
+
+  private inBlocks(fn: (b: BlockDef) => boolean): boolean { return [...this.doc.blocks.values()].some(fn); }
+
+  private rename(l: Layer, to: string): void {
+    if (!to || to === l.name) { this.update(); return; }
+    if (this.doc.layers.has(to)) { this.say(`Warstwa „${to}” już istnieje`); this.update(); return; }
+    this.change('Zmiana nazwy warstwy', (tx) => {
+      const move = (e: Entity): Entity => (e.layer === l.name ? { ...e, layer: to } : e);
+      tx.setLayer({ ...l, name: to });
+      for (const e of [...this.doc.entities.values()]) if (e.layer === l.name) tx.replace(move(e));
+      for (const b of [...this.doc.blocks.values()]) if (b.entities.some((e) => e.layer === l.name)) tx.setBlock({ ...b, entities: b.entities.map(move) });
+      if (this.doc.settings.currentLayer === l.name) tx.set({ currentLayer: to });
+      tx.removeLayer(l.name);
+    });
+  }
+
+  private removeLayer(l: Layer): void {
+    const n = [...this.doc.entities.values()].filter((e) => e.layer === l.name).length;
+    if (n || this.inBlocks((b) => b.entities.some((e) => e.layer === l.name))) { this.say(`Warstwa „${l.name}” nie jest pusta. Najpierw przenieś lub usuń jej obiekty`); return; }
+    this.change('Usunięcie warstwy', (tx) => { tx.set({ currentLayer: '0' }); tx.removeLayer(l.name); });
+  }
+
+  // ── Bloki ─────────────────────────────────────────────────────────────────
+
+  private blocks(): HTMLElement {
+    const list = [...this.doc.blocks.values()];
+    const uses = new Map<string, number>();
+    for (const e of this.doc.entities.values()) if (e.type === 'insert') uses.set(e.block, (uses.get(e.block) ?? 0) + 1);
+    return h('section', {},
+      h('h2', {}, 'Bloki', h('button', { type: 'button', onclick: () => this.cad.run('BLOCK') }, 'Utwórz')),
+      list.length
+        ? h('div', { class: 'blocks' }, ...list.flatMap((b) => [
+          h('span', {}, b.name), h('span', {}, `${uses.get(b.name) ?? 0}×`),
+          h('button', { type: 'button', class: 'btn', onclick: () => { this.cad.vars['block'] = b.name; this.cad.vars['blockFixed'] = 1; this.cad.run('INSERT'); } }, 'Wstaw'),
+        ]))
+        : h('p', {}, 'Zaznacz obiekty i wybierz „Utwórz”, żeby używać ich wielokrotnie.'));
+  }
+}
+
+const pl = (n: number): string => String(Number(n.toPrecision(12))).replace('.', ',');
+const toHex = (c: string): string => (c === 'fg' ? (matchMedia('(prefers-color-scheme: dark)').matches ? '#ffffff' : '#000000') : c);

@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<title>Kreska CAD 2D</title>
+<meta name="claude:search" content="Edytor CAD 2D w przeglądarce, w stylu AutoCAD LT i LibreCAD. Rysujesz linie, polilinie, okręgi i łuki, dodajesz wymiary, kreskowanie i bloki, pracujesz na warstwach i z linią komend. Czyta i zapisuje DXF, drukuje do PDF w skali. Biała kartka, bordowy pasek, z boku narzędzia i warstwy.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="/src/ui/style.css">
+</head>
+<body>
+<header>
+  <h1>Kreska</h1>
+  <input id="file-name" aria-label="Nazwa rysunku" value="Kołnierz" maxlength="80" autocomplete="off" spellcheck="false">
+  <nav id="file-actions" aria-label="Plik"></nav>
+  <claude-people></claude-people><claude-comment></claude-comment><claude-share></claude-share>
+</header>
+<div id="tools" role="toolbar" aria-label="Narzędzia"></div>
+<main>
+  <canvas id="gl"></canvas>
+  <canvas id="overlay" tabindex="0" aria-label="Obszar rysunku"></canvas>
+  <div id="view-tools" role="toolbar" aria-label="Widok"></div>
+  <div id="cursor-note" hidden></div>
+  <div id="toast" role="status" aria-live="polite" hidden></div>
+</main>
+<aside id="panel" aria-label="Warstwy i właściwości"></aside>
+<section id="command" aria-label="Linia komend">
+  <ol id="history" aria-live="polite"></ol>
+  <ul id="suggest" role="listbox" aria-label="Podpowiedzi" hidden></ul>
+  <div id="prompt-row">
+    <label id="prompt" for="command-input">Komenda</label>
+    <div id="keywords"></div>
+    <input id="command-input" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="np. L, C, TRIM">
+    <button id="enter" type="button">Enter</button>
+    <button id="escape" type="button">Esc</button>
+  </div>
+</section>
+<footer id="status"></footer>
+<dialog id="plot" aria-labelledby="plot-title"></dialog>
+<dialog id="help" aria-labelledby="help-title"></dialog>
+<dialog id="confirm" aria-labelledby="confirm-title"></dialog>
+<input id="file-input" type="file" accept=".kreska,.json,.dxf" hidden>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>
