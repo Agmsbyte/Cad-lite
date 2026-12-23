@@ -1,5 +1,7 @@
 import { COMMANDS } from './commands';
 import { copyToClipboard } from './commands/modify';
+import { SCALES, addLayout, duplicateLayout, paperName, scaleLabel } from './document/layout';
+import { MODEL } from './document/types';
 import { DRAW } from './commands/draw';
 import { MODIFY, VIEW } from './commands/modify';
 import { blockProblem, endBlockEdit } from './document/blockEdit';
@@ -19,7 +21,7 @@ import { $, h, icon } from './ui/dom';
 import { saveFile } from './ui/files';
 import { ICONS } from './ui/icons';
 import { Panel } from './ui/panel';
-import { openPlot } from './ui/plotDialog';
+import { openPlot, openSheetPlot, today } from './ui/plotDialog';
 
 const AUTOSAVE = 'cad-lite:autosave';
 const PREFS = 'cad-lite:prefs';
@@ -37,6 +39,7 @@ const cad = new CommandManager({
   print: (m) => line.print(m),
   redraw: () => canvas.redraw(),
   ui: (a) => actions[a]?.(),
+  starting: () => canvas.endAdjust(true),
   changed: () => changed(),
 }, COMMANDS);
 
@@ -48,7 +51,13 @@ loadPrefs();
 
 const line = new CommandLine(cad, () => canvas.cursor, () => escape());
 const canvas = new CanvasView(doc, view, selection, cad, modes);
-const panel = new Panel(doc, view, selection, cad, (m) => toast(m));
+const panel = new Panel(doc, view, selection, cad, (m) => toast(m), {
+  settle: () => canvas.endAdjust(true),
+  adjust: (id) => canvas.beginAdjust(id),
+  fit,
+  plot: () => void actions['plot']!(),
+  removeSheet, copySheet,
+});
 
 let previous: string | null = null;
 function changed(): void {
@@ -82,6 +91,7 @@ const title = (): string => fileName.value.trim().replace(/[\\/:*?"<>|]/g, '-') 
 
 function show(data: DrawingData, name: string): void {
   cad.cancel();
+  places.clear();
   selection.clear();
   doc.load(data);
   fileName.value = name;
@@ -91,7 +101,7 @@ function show(data: DrawingData, name: string): void {
 
 function fit(): void {
   const b = doc.extents();
-  if (b) view.fit(b); else { view.center = { x: 210, y: 148 }; view.scale = Math.min(view.width / 420, view.height / 297) * 0.9; }
+  if (b) view.fit(b, doc.layout ? 0.04 : undefined); else { view.center = { x: 210, y: 148 }; view.scale = Math.min(view.width / 420, view.height / 297) * 0.9; }
   canvas.redraw();
 }
 
@@ -123,6 +133,7 @@ function closeBlock(keep: boolean): boolean {
 
 /** Pliki i wydruk dotyczą całego rysunku, więc najpierw trzeba rozstrzygnąć, co z edytowanym blokiem. */
 function settleBlock(then: () => void): void {
+  canvas.endAdjust(true);
   if (!doc.session) { then(); return; }
   const box = $<HTMLDialogElement>('confirm');
   const go = (keep: boolean) => () => { box.close(); if (closeBlock(keep)) then(); };
@@ -139,7 +150,7 @@ function settleBlock(then: () => void): void {
 /** Pyta tylko wtedy, gdy są niezapisane zmiany. */
 function guard(then: () => void): void {
   if (doc.session) { settleBlock(() => guard(then)); return; }
-  if (doc.revision === savedAt || !doc.entities.size) { then(); return; }
+  if (doc.revision === savedAt || doc.isEmpty) { then(); return; }
   const box = $<HTMLDialogElement>('confirm');
   box.replaceChildren(
     h('h2', { id: 'confirm-title' }, 'Rysunek ma niezapisane zmiany'),
@@ -159,14 +170,15 @@ async function saveDrawing(): Promise<void> {
 }
 
 const actions: Record<string, () => void | Promise<void>> = {
-  new: () => guard(() => { cad.cancel(); selection.clear(); emptyDrawing(doc); fileName.value = 'Bez nazwy'; savedAt = doc.revision; fit(); }),
+  new: () => guard(() => { cad.cancel(); selection.clear(); places.clear(); emptyDrawing(doc); fileName.value = 'Bez nazwy'; savedAt = doc.revision; fit(); }),
   open: () => guard(() => $('file-input').click()),
   save: () => settleBlock(() => void saveDrawing()),
   dxf: () => settleBlock(async () => toast(await saveFile(`${title()}.dxf`, writeDxf(doc)))),
-  plot: () => settleBlock(() => openPlot(doc, view, title(), toast)),
+  plot: () => settleBlock(() => (doc.layout ? openSheetPlot(doc, title(), toast) : openPlot(doc, view, title(), toast))),
+  sheet: () => newSheet(),
   layers: () => { document.body.classList.remove('no-panel'); savePrefs(); $('layers').scrollIntoView({ block: 'start' }); },
   help: () => openHelp(),
-  sample: () => guard(() => { sampleDrawing(doc); fileName.value = 'Kołnierz'; savedAt = doc.revision; fit(); }),
+  sample: () => guard(() => { cad.cancel(); selection.clear(); places.clear(); sampleDrawing(doc); fileName.value = 'Kołnierz'; savedAt = doc.revision; fit(); }),
 };
 
 function openHelp(): void {
@@ -177,7 +189,7 @@ function openHelp(): void {
     h('h2', { id: 'help-title', tabIndex: -1, autofocus: true }, 'Komendy i skróty'),
     h('div', { class: 'body' },
       table('Jak podawać punkty', [['10,20', 'współrzędne X,Y'], ['@30,0', 'przesunięcie od ostatniego punktu'], ['@50<45', 'długość i kąt'], ['50', 'długość w kierunku kursora'], ['Enter, spacja', 'zatwierdza albo powtarza ostatnią komendę'], ['Esc', 'przerywa'], ["'ZOOM", 'uruchamia widok w trakcie innej komendy']]),
-      table('Mysz i dotyk', [['Kółko', 'powiększa w miejscu kursora'], ['Środkowy przycisk', 'przesuwa kartkę'], ['Prawy przycisk', 'działa jak Enter'], ['Okno w prawo', 'zaznacza obiekty w całości w środku'], ['Okno w lewo', 'zaznacza także przecięte'], ['Dwuklik', 'otwiera blok do edycji albo tekst'], ['Dwa palce', 'przesuwają i powiększają']]),
+      table('Mysz i dotyk', [['Kółko', 'powiększa w miejscu kursora'], ['Środkowy przycisk', 'przesuwa kartkę'], ['Prawy przycisk', 'działa jak Enter'], ['Okno w prawo', 'zaznacza obiekty w całości w środku'], ['Okno w lewo', 'zaznacza także przecięte'], ['Dwuklik', 'otwiera blok, tekst albo widok w rzucie'], ['Dwa palce', 'przesuwają i powiększają']]),
       table('Klawisze', [['F3', 'przyciąganie do obiektów'], ['F7', 'siatka'], ['F8', 'ortho'], ['F9', 'skok do siatki'], ['F10', 'śledzenie biegunowe'], ['Ctrl+Z, Ctrl+Y', 'cofnij, ponów'], ['Ctrl+C, Ctrl+V', 'kopiuj, wklej'], ['Ctrl+A', 'zaznacz wszystko'], ['Delete', 'usuń zaznaczone']]),
       table('Rysowanie', list(DRAW)), table('Zmiany', list(MODIFY)), table('Widok i pliki', list(VIEW))),
     h('div', { class: 'foot' },
@@ -194,6 +206,79 @@ $<HTMLInputElement>('file-input').addEventListener('change', (e) => {
 });
 document.addEventListener('dragover', (e) => e.preventDefault());
 document.addEventListener('drop', (e) => { e.preventDefault(); const f = e.dataTransfer?.files[0]; if (f) guard(() => void open(f)); });
+
+// ── Zakładki: model i arkusze ───────────────────────────────────────────────
+
+/** Ostatni widok każdej zakładki. */
+const places = new Map<number, { center: Vec; scale: number }>();
+doc.onActivate((to, from) => {
+  places.set(from, { center: view.center, scale: view.scale });
+  view.forget();
+  const p = places.get(to);
+  if (p) { view.center = p.center; view.scale = p.scale; } else fit();
+});
+
+/** Przechodzi na zakładkę. Otwarty blok trzeba najpierw zapisać albo odrzucić. */
+function goTo(space: number): void {
+  if (space === doc.active) return;
+  settleBlock(() => { if (cad.active) cad.cancel(); selection.clear(); doc.activate(space); });
+}
+
+function newSheet(): void {
+  settleBlock(() => {
+    if (cad.active) cad.cancel();
+    selection.clear();
+    // Kolejne arkusze przejmują format i dane tabelki z ostatniego.
+    const last = doc.layout ?? doc.layoutList.at(-1);
+    const info = last ? { width: last.width, height: last.height, frame: last.frame, title: last.title, author: last.author } : { title: title() };
+    const l = doc.transact('Nowy arkusz', (tx) => addLayout(doc, tx, { ...info, date: today() }));
+    doc.activate(l.id);
+  });
+}
+
+function copySheet(id: number): void {
+  settleBlock(() => { const l = doc.transact('Powielenie arkusza', (tx) => duplicateLayout(doc, tx, id)); if (l) { selection.clear(); doc.activate(l.id); } });
+}
+
+function removeSheet(id: number): void {
+  settleBlock(() => {
+    const name = doc.layouts.get(id)?.name;
+    selection.clear();
+    doc.transact('Usunięcie arkusza', (tx) => tx.removeLayout(id));
+    toast(`Usunięto arkusz „${name}”. Ctrl+Z go przywróci`);
+  });
+}
+
+function refreshTabs(): void {
+  const bar = $('tabs');
+  const tab = (id: number, name: string) => h('button', {
+    type: 'button', role: 'tab', 'aria-selected': String(doc.active === id), 'data-space': id, title: id === MODEL ? 'Rysunek w naturalnych wymiarach' : name,
+    onclick: () => goTo(id),
+    ondblclick: () => { if (id === MODEL) return; document.body.classList.remove('no-panel'); (document.getElementById('s-name') as HTMLInputElement | null)?.select(); },
+  }, name);
+  const next = [tab(MODEL, 'Model'), ...doc.layoutList.map((l) => tab(l.id, l.name))];
+  const same = next.length === bar.childElementCount - 1 && next.every((b, i) => { const old = bar.children[i] as HTMLElement; return old.textContent === b.textContent && old.dataset['space'] === b.dataset['space'] && old.getAttribute('aria-selected') === b.getAttribute('aria-selected'); });
+  if (same) return;
+  bar.replaceChildren(...next, h('button', { type: 'button', class: 'add', title: 'Dodaj arkusz do wydruku', 'aria-label': 'Dodaj arkusz', onclick: newSheet }, icon(ICONS['plus']!)));
+  bar.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+canvas.onAdjust = () => {
+  const bar = $('view-bar');
+  const vp = canvas.adjusting;
+  bar.hidden = !vp;
+  if (!vp) { bar.replaceChildren(); return; }
+  const old = bar.querySelector('select');
+  const options = [...new Set([...SCALES, vp.scale])].sort((a, b) => a - b);
+  if (old && options.length === old.options.length) { old.value = String(vp.scale); return; }
+  const scale = h('select', { 'aria-label': 'Skala rzutu', onchange: () => canvas.adjustScale(Number(scale.value)) }, ...options.map((s) => h('option', { value: String(s), selected: s === vp.scale }, scaleLabel(s))));
+  bar.replaceChildren(
+    h('div', {}, h('b', {}, 'Widok w rzucie'), ' ', h('span', {}, matchMedia('(pointer: coarse)').matches ? 'Przesuń palcem, skalę zmień dwoma' : 'Przeciągnij, a skalę zmień kółkiem')),
+    scale,
+    h('button', { type: 'button', class: 'btn', onclick: () => canvas.adjustFit() }, 'Cały rysunek'),
+    h('button', { type: 'button', class: 'btn main', onclick: () => canvas.endAdjust(true) }, 'Gotowe'),
+    h('button', { type: 'button', class: 'btn', onclick: () => canvas.endAdjust(false) }, 'Anuluj'));
+};
 
 // ── Paski ───────────────────────────────────────────────────────────────────
 
@@ -215,6 +300,7 @@ const GROUPS: [string, string[]][] = [
   ['Wymiaruj', ['DIMLINEAR', 'DIMALIGNED', 'DIMRADIUS', 'DIMDIAMETER', 'DIMANGULAR']],
   ['Zmień', ['MOVE', 'COPY', 'ROTATE', 'SCALE', 'MIRROR', 'TRIM', 'EXTEND', 'OFFSET', 'FILLET', 'CHAMFER', 'ARRAY', 'JOIN', 'EXPLODE', 'ERASE']],
   ['Bloki', ['BLOCK', 'INSERT', 'BEDIT']],
+  ['Arkusz', ['MVIEW']],
   ['Zmierz', ['DIST', 'AREA']],
 ];
 $('tools').append(...GROUPS.flatMap(([name, list]) => [h('h2', {}, name), h('div', {}, ...list.map((n) => {
@@ -299,7 +385,7 @@ addEventListener('keydown', (e) => {
   if (e.key === 'Delete' && !typing) { e.preventDefault(); if (selection.size && !cad.active) run('ERASE'); return; }
   // Skupiony przycisk obsługuje Enter i spację sam.
   if (inCommand || (target.tagName === 'BUTTON' && (e.key === 'Enter' || e.key === ' '))) return;
-  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); line.submit(); return; }
+  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (!canvas.endAdjust(true)) line.submit(); return; }
   if (e.key.length === 1 && !e.altKey) line.focus();
 });
 
@@ -324,7 +410,7 @@ const state = () => ({ name: fileName.value, data: save(doc), dirty: doc.revisio
 function autosave(): void {
   clearTimeout(saveTimer);
   saveTimer = window.setTimeout(() => {
-    if (doc.entities.size > 30000) return;
+    if (doc.entitiesOf(MODEL).size > 30000) return;
     try { localStorage.setItem(AUTOSAVE, JSON.stringify(state())); } catch { /* brak miejsca: zostaje zapis do pliku */ }
   }, 1200);
 }
@@ -368,7 +454,7 @@ function refreshBlockBar(): void {
   if (!session || bar.dataset['block'] === session.block) return;
   bar.dataset['block'] = session.block;
   let n = session.insert ? 1 : 0;
-  for (const e of doc.entities.values()) if (e.type === 'insert' && e.block === session.block) n++;
+  for (const e of doc.everything()) if (e.type === 'insert' && e.block === session.block) n++;
   bar.replaceChildren(
     h('div', {}, h('b', {}, `Blok „${session.block}”`), ' ', h('span', {}, n > 1 ? `Zapis zmieni wszystkie wstawienia (${n})` : n ? 'Jedno wstawienie' : 'Brak wstawień')),
     h('button', { type: 'button', class: 'btn main', onclick: () => closeBlock(true) }, 'Zapisz blok'),
@@ -378,7 +464,9 @@ function refreshBlockBar(): void {
 function refreshNote(): void {
   if (!doc.session) delete $('block-bar').dataset['block'];
   refreshBlockBar();
-  const { settings } = doc;
+  refreshTabs();
+  const { settings, layout } = doc;
+  if (layout) { layerNote.textContent = `${settings.currentLayer} · ${paperName(layout.width, layout.height)} · mm papieru`; return; }
   layerNote.textContent = `${settings.currentLayer} · ${settings.units} · ${settings.annoScale >= 1 ? `1:${settings.annoScale}` : `${1 / settings.annoScale}:1`}`;
 }
 

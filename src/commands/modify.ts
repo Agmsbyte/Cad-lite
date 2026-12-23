@@ -240,7 +240,7 @@ function* block(ctx: CommandContext): Script {
   if (!name) return;
   if (/[<>/\\":;?*|=`,]/.test(name)) { ctx.print('Nazwa zawiera niedozwolony znak'); return; }
   if (doc.blocks.has(name)) { ctx.print(`Blok „${name}” już istnieje`); return; }
-  const list = yield* askObjects(ctx);
+  const list = (yield* askObjects(ctx)).filter((e) => e.type !== 'viewport');
   if (!list.length) return;
   const base = yield* needPoint('Punkt bazowy bloku');
   tx.setBlock({ name, base, entities: list });
@@ -337,7 +337,7 @@ function* paste(ctx: CommandContext): Script {
   const list = items.map((d, i) => ({ layer: '0', color: null, linetype: null, weight: null, ...d, id: -i - 1 }) as Entity);
   const p = yield* askPoint('Punkt wklejenia', { preview: (q) => ghost(list, translation(sub(q, base))) });
   if (!p || typeof p === 'string') return;
-  const made = list.filter((e) => e.type !== 'insert' || insertable(ctx.doc, e.block)).map((e) => ctx.tx.add(strip(transform(e, translation(sub(p, base))))));
+  const made = list.filter((e) => (e.type === 'insert' ? insertable(ctx.doc, e.block) : e.type !== 'viewport' || ctx.doc.layout)).map((e) => ctx.tx.add(strip(transform(e, translation(sub(p, base))))));
   ctx.selection.replace(made.map((e) => e.id));
 }
 
@@ -348,7 +348,7 @@ function* distance(ctx: CommandContext): Script {
   const b = yield* needPoint('Drugi punkt', { base: a, preview: (q) => [{ type: 'line', a, b: q }] });
   const d = sub(b, a);
   const f = (n: number) => formatNumber(n, 4);
-  ctx.print(`Odległość ${f(dist(a, b))} ${ctx.doc.settings.units}, ΔX ${f(d.x)}, ΔY ${f(d.y)}, kąt ${f((angleOf(d) * 180) / Math.PI)}°`);
+  ctx.print(`Odległość ${ctx.doc.layout ? 'na papierze ' : ''}${f(dist(a, b))} ${ctx.doc.settings.units}, ΔX ${f(d.x)}, ΔY ${f(d.y)}, kąt ${f((angleOf(d) * 180) / Math.PI)}°`);
 }
 
 function* area(ctx: CommandContext): Script {
@@ -435,6 +435,7 @@ export const VIEW: readonly CommandDef[] = [
   { name: 'SAVE', label: 'Zapisz plik', aliases: ['QSAVE', 'ZAPISZ'], run: ui('save'), bare: true },
   { name: 'DXFOUT', label: 'Eksport DXF', aliases: ['DXF', 'EXPORT'], run: ui('dxf'), bare: true },
   { name: 'PLOT', label: 'Wydruk PDF', aliases: ['PRINT', 'PDF', 'DRUKUJ'], run: ui('plot'), bare: true },
+  { name: 'LAYOUT', label: 'Nowy arkusz', aliases: ['LO', 'ARKUSZ'], run: ui('sheet'), bare: true },
   { name: 'LAYER', label: 'Warstwy', aliases: ['LA', 'WARSTWA'], run: ui('layers'), bare: true },
   { name: 'HELP', label: 'Lista komend', aliases: ['?', 'POMOC'], run: ui('help'), bare: true },
 ];

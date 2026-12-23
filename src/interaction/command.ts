@@ -84,6 +84,8 @@ export interface Host {
   print(message: string): void;
   redraw(): void;
   ui(action: string): void;
+  /** Wywoływane przed startem komendy, zanim otworzy transakcję. */
+  starting?(): void;
   /** Wywoływane po każdej zmianie stanu: nowe pytanie, koniec komendy. */
   changed(): void;
 }
@@ -119,6 +121,7 @@ export class CommandManager {
     const def = this.byName.get(name.toUpperCase().replace(/^'/, ''));
     if (!def) { this.host.print(`Nieznana komenda: ${name}`); return false; }
     if (this.top && !(def.transparent)) this.cancel();
+    if (!this.top) this.host.starting?.();
     const tx = def.bare ? null : this.host.doc.begin(def.label);
     const { doc, view, selection } = this.host;
     const ctx: CommandContext = {

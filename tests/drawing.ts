@@ -2,6 +2,7 @@ import { Drawing } from '../src/document/document';
 import { sampleDrawing } from '../src/document/sample';
 import { DEFAULT_LAYER, type Draft } from '../src/document/types';
 import { TAU, v } from '../src/geometry/vec';
+import { addLayout, viewportDraft, viewportsOf } from '../src/document/layout';
 
 /** Rysunek ze wszystkimi typami obiektów, stylami i polskimi znakami. */
 export function fullDrawing(): Drawing {
@@ -22,6 +23,13 @@ export function fullDrawing(): Drawing {
     tx.addMany(extra);
     tx.addMany(['ANSI32', 'ANSI37', 'NET', 'BRICK', 'DASH', 'SOLID'].map((pattern, i): Draft => ({ type: 'hatch', pattern, scale: 1.5, angle: 0.2 * i, loops: [{ closed: true, pts: [v(i * 30, 300), v(i * 30 + 25, 300), v(i * 30 + 25, 325), v(i * 30, 325)] }] })));
     tx.setLayer({ ...DEFAULT_LAYER, name: 'Ściany nośne', color: '#336699', visible: false, locked: true, print: false, weight: 1 });
+  });
+  d.transact('arkusz', (tx) => {
+    const l = addLayout(d, tx, { title: 'Kołnierz', author: 'Test', date: '2026-01-01', name: 'Kontrola' });
+    const [main] = viewportsOf(d, l.id);
+    tx.replace({ ...main!, p: v(150, 160), w: 250, h: 190, scale: 2, center: v(75, 0) });
+    tx.add({ ...viewportDraft({ x: 300, y: 60, w: 100, h: 80 }, { scale: 0.5, center: v(197, 50) }), hidden: ['Wymiary'], border: true }, l.id);
+    tx.add({ type: 'text', p: v(300, 50), text: 'Szczegół, skala 2:1', h: 3.5, rot: 0, ha: 'left', va: 'base', layer: 'Opis' }, l.id);
   });
   return d;
 }

@@ -1,12 +1,16 @@
 import { type BBox, containsBox, inflate } from '../geometry/bbox';
 import { clipSegment } from '../geometry/clip';
 import type { ChangeEvent, Drawing } from '../document/document';
-import type { Entity, EntityId } from '../document/types';
+import { boundsOf } from '../document/entity';
+import { viewportContext, viewportFactor, viewportRect } from '../document/layout';
+import { DEFAULT_LAYER, type Entity, type EntityId, type Layout, MODEL, type Settings, type ViewportEnt } from '../document/types';
+import type { Vec } from '../geometry/vec';
 import type { View } from '../interaction/view';
 import { faded, legible } from './colors';
-import { type Sink, type Style, display } from './display';
+import { type DisplayContext, type Sink, type Style, display } from './display';
 
-export interface Theme { bg: string; fg: string; grid: string; gridMajor: string; axis: string; select: string }
+/** desk i shadow: stół i cień kartki, gdy otwarty jest arkusz. */
+export interface Theme { bg: string; desk: string; shadow: string; fg: string; grid: string; gridMajor: string; axis: string; select: string }
 
 const LINE_VS = `#version 300 es
 precision highp float;
@@ -136,18 +140,17 @@ class Batch implements Sink {
     this.triState = enlarge(this.triState, n, Uint8Array);
   }
 
-  add(e: Entity, doc: Drawing, selected: boolean): void {
+  add(e: Entity, ctx: DisplayContext, box: BBox, dim: boolean, selected: boolean): void {
     const l0 = this.lines;
     const t0 = this.verts;
     const px = 1 / this.scale;
-    this.dim = !doc.inScope(e);
-    const box = doc.boxOf(e.id)!;
+    this.dim = dim;
     if (Math.max(box.maxX - box.minX, box.maxY - box.minY) < px * 0.7 && e.type !== 'point') {
       // Mniejsze niż piksel: wystarczy jedna kropka.
-      const layer = doc.layerOf(e);
+      const layer = ctx.layers.get(e.layer) ?? DEFAULT_LAYER;
       if (layer.visible) this.line(box.minX, box.minY, box.maxX, box.maxY, { color: e.color ?? layer.color, weight: 0, print: true });
       this.detail = true;
-    } else if (display(e, doc, { px }, this)) this.detail = true;
+    } else if (display(e, ctx, { px }, this)) this.detail = true;
     const r = { l0, l1: this.lines, t0, t1: this.verts };
     this.ranges.set(e.id, r);
     if (selected) this.mark(r, 1);
@@ -176,44 +179,255 @@ function enlarge<T extends Typed>(old: T, n: number, C: new (n: number) => T): T
   return out;
 }
 
+/** Kamera: środek i skala w układzie rysowanej przestrzeni oraz widoczny prostokąt. */
+export interface Camera { readonly center: Vec; readonly scale: number; box(): BBox }
+
+/** Co i jak rysuje scena. Zmiana key oznacza, że bufory trzeba zbudować od nowa. */
+interface Source { space: number; ctx: DisplayContext; key: string; extra: readonly Entity[] }
+
 interface Job { batch: Batch; source: Iterator<Entity>; changed: Set<EntityId> }
+
+const LINE_BUFFERS = ['seg', 'color', 'weight', 'state'] as const;
+const FILL_BUFFERS = ['tri', 'triColor', 'triState'] as const;
+type BufferName = (typeof LINE_BUFFERS)[number] | (typeof FILL_BUFFERS)[number];
+const WIDTH: Record<BufferName, number> = { seg: 4, color: 1, weight: 1, state: 1, tri: 2, triColor: 1, triState: 1 };
+
+/** Jedna przestrzeń w buforach GPU: aktywna zakładka albo model widziany przez rzut. */
+class Scene {
+  private batch: Batch | null = null;
+  private job: Job | null = null;
+  private stale = true;
+  private capacity = { lines: 0, verts: 0 };
+  private readonly buffers: Record<BufferName, WebGLBuffer>;
+  private readonly vaoLine: WebGLVertexArrayObject;
+  private readonly vaoFill: WebGLVertexArrayObject;
+  private source: Source | null = null;
+  selection: ReadonlySet<EntityId> = new Set();
+  buildMs = 0;
+
+  constructor(
+    private readonly gl: WebGL2RenderingContext, corner: WebGLBuffer, private readonly doc: Drawing,
+    private readonly ink: (c: string, dim: boolean) => number,
+    /** Zapas wokół widoku, jako część jego rozmiaru. */
+    private readonly margin: number,
+  ) {
+    this.buffers = Object.fromEntries([...LINE_BUFFERS, ...FILL_BUFFERS].map((n) => [n, gl.createBuffer()])) as typeof this.buffers;
+    const b = this.buffers;
+    this.vaoLine = lineArray(gl, corner, b.seg, b.color, b.weight, b.state);
+    this.vaoFill = gl.createVertexArray()!;
+    gl.bindVertexArray(this.vaoFill);
+    attribute(gl, b.tri, 0, 2, gl.FLOAT, false, 0);
+    attribute(gl, b.triColor, 1, 4, gl.UNSIGNED_BYTE, true, 0);
+    attribute(gl, b.triState, 2, 1, gl.UNSIGNED_BYTE, false, 0);
+    gl.bindVertexArray(null);
+  }
+
+  dispose(): void {
+    for (const b of Object.values(this.buffers)) this.gl.deleteBuffer(b);
+    this.gl.deleteVertexArray(this.vaoLine);
+    this.gl.deleteVertexArray(this.vaoFill);
+  }
+
+  invalidate(): void { this.stale = true; this.job = null; }
+  /** Zapomina też stary obraz: po zmianie zakładki nie może mignąć poprzednia. */
+  reset(): void { this.invalidate(); this.batch = null; }
+
+  get segments(): number { return this.batch?.lines ?? 0; }
+  get triangles(): number { return (this.batch?.verts ?? 0) / 3; }
+
+  private put(b: Batch, e: Entity): void {
+    const s = this.source!;
+    const box = e.id > 0 ? this.doc.boxOf(e.id, s.space) : boundsOf(e, s.ctx);
+    if (box) b.add(e, s.ctx, box, e.id > 0 && !this.doc.inScope(e), this.selection.has(e.id));
+  }
+
+  /** Podmiana pojedynczych obiektów bez budowania buforów od nowa. */
+  patch(ids: ReadonlySet<EntityId>): void {
+    if (this.job) for (const id of ids) this.job.changed.add(id);
+    if (this.batch && !this.stale) this.apply(ids);
+  }
+
+  private apply(ids: ReadonlySet<EntityId>): void {
+    const b = this.batch!;
+    const l0 = b.lines;
+    const t0 = b.verts;
+    const touched: Range[] = [];
+    const entities = this.doc.entitiesOf(this.source!.space);
+    for (const id of ids) {
+      const r = b.hide(id);
+      if (r) touched.push(r);
+      const e = entities.get(id);
+      if (e) this.put(b, e);
+    }
+    touched.push({ l0, l1: b.lines, t0, t1: b.verts });
+    if (b.wasted > 20000 && b.wasted > (b.lines + b.verts) * 0.4) this.stale = true;
+    this.sync(touched, [...LINE_BUFFERS, ...FILL_BUFFERS]);
+  }
+
+  select(ids: ReadonlySet<EntityId>): void {
+    const b = this.batch;
+    if (b) {
+      const touched: Range[] = [];
+      const flip = (id: EntityId, s: number) => { const r = b.ranges.get(id); if (r) { b.mark(r, s); touched.push(r); } };
+      for (const id of this.selection) if (!ids.has(id)) flip(id, 0);
+      for (const id of ids) if (!this.selection.has(id)) flip(id, 1);
+      this.sync(touched, ['state', 'triState']);
+    }
+    this.selection = new Set(ids);
+  }
+
+  private sync(ranges: readonly Range[], what: readonly BufferName[]): void {
+    const b = this.batch!;
+    if (ranges.length > 300 || b.lines > this.capacity.lines || b.verts > this.capacity.verts) { this.upload(); return; }
+    const { gl } = this;
+    for (const name of what) {
+      const data = b[name];
+      const k = WIDTH[name];
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers[name]);
+      for (const r of ranges) {
+        const [from, to] = name.startsWith('tri') ? [r.t0, r.t1] : [r.l0, r.l1];
+        if (to > from) gl.bufferSubData(gl.ARRAY_BUFFER, from * k * data.BYTES_PER_ELEMENT, data, from * k, (to - from) * k);
+      }
+    }
+  }
+
+  private upload(): void {
+    const { gl } = this;
+    const b = this.batch!;
+    for (const name of [...LINE_BUFFERS, ...FILL_BUFFERS]) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers[name]);
+      gl.bufferData(gl.ARRAY_BUFFER, b[name], gl.DYNAMIC_DRAW);
+    }
+    this.capacity = { lines: b.color.length, verts: b.triColor.length };
+  }
+
+  /** Czy te bufory wystarczą dla tego widoku? */
+  private fits(b: Batch, view: Camera): boolean {
+    if (!b.complete && !containsBox(b.region, view.box())) return false;
+    const ratio = view.scale / b.scale;
+    if (b.detail && (ratio > 2.2 || ratio < 0.4)) return false;
+    // Dokładność float: 2^-24 rozmiaru regionu nie może być widoczna.
+    return (b.region.maxX - b.region.minX) * view.scale * 6e-8 < 0.2;
+  }
+
+  private start(view: Camera): void {
+    const { space, extra } = this.source!;
+    const box = view.box();
+    const region = inflate(box, Math.max(box.maxX - box.minX, box.maxY - box.minY) * this.margin);
+    const ext = this.doc.extents(space);
+    const complete = !ext || containsBox(region, ext);
+    const batch = new Batch(region, (box.minX + box.maxX) / 2, (box.minY + box.maxY) / 2, view.scale, complete, this.ink);
+    const own = complete ? this.doc.entitiesOf(space).values() : this.doc.search(region, space).values();
+    this.job = { batch, source: chain(own, extra), changed: new Set() };
+    this.buildMs = 0;
+  }
+
+  /**
+   * Przygotowuje bufory porcjami, żeby duży rysunek nie zatrzymywał przesuwania widoku.
+   * Zwraca true, gdy budowa jeszcze trwa.
+   */
+  prepare(source: Source, view: Camera, budget: number): boolean {
+    if (this.source?.key !== source.key || this.source.space !== source.space) this.invalidate();
+    this.source = source;
+    if (this.job ? !this.fits(this.job.batch, view) : this.stale || !this.batch || !this.fits(this.batch, view)) this.start(view);
+    const { job } = this;
+    if (!job) return false;
+    const t = performance.now();
+    for (let n = 0; ; n++) {
+      if ((n & 63) === 63 && performance.now() - t > budget) { this.buildMs += performance.now() - t; return true; }
+      const next = job.source.next();
+      if (next.done) break;
+      this.put(job.batch, next.value);
+    }
+    this.batch = job.batch;
+    this.job = null;
+    this.stale = false;
+    if (job.changed.size) this.apply(job.changed);
+    this.upload();
+    this.buildMs += performance.now() - t;
+    return false;
+  }
+
+  /** uniforms ustawia wspólne parametry programu dla przesunięcia i skali tej sceny. */
+  draw(view: Camera, w: number, h: number, dpr: number, uniforms: (kind: 'line' | 'fill', ox: number, oy: number, scale: number) => void): void {
+    const b = this.batch;
+    if (!b) return;
+    const { gl } = this;
+    const s = view.scale * dpr;
+    const ox = w / 2 + (b.ox - view.center.x) * s;
+    const oy = h / 2 + (b.oy - view.center.y) * s;
+    if (b.verts) {
+      uniforms('fill', ox, oy, s);
+      gl.bindVertexArray(this.vaoFill);
+      gl.drawArrays(gl.TRIANGLES, 0, b.verts);
+    }
+    if (b.lines) {
+      uniforms('line', ox, oy, s);
+      gl.bindVertexArray(this.vaoLine);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, b.lines);
+    }
+    gl.bindVertexArray(null);
+  }
+}
+
+function* chain<T>(a: Iterable<T>, b: Iterable<T>): Generator<T> { yield* a; yield* b; }
+
+/** Kartka na ekranie: rozmiar w mm, ramka i rzuty. */
+export interface SheetView { layout: Layout; frame: readonly Entity[]; viewports: readonly ViewportEnt[] }
+
+/** Kamera modelu widzianego przez rzut; null, gdy okno jest poza ekranem. */
+export function viewportCamera(view: Camera, vp: ViewportEnt, model: Settings): Camera | null {
+  const k = viewportFactor(vp, model);
+  const r = viewportRect(vp);
+  const s = view.box();
+  const seen = { minX: Math.max(r.minX, s.minX), minY: Math.max(r.minY, s.minY), maxX: Math.min(r.maxX, s.maxX), maxY: Math.min(r.maxY, s.maxY) };
+  if (seen.minX >= seen.maxX || seen.minY >= seen.maxY) return null;
+  const x = (n: number) => vp.center.x + (n - vp.p.x) / k;
+  const y = (n: number) => vp.center.y + (n - vp.p.y) / k;
+  const box = { minX: x(seen.minX), minY: y(seen.minY), maxX: x(seen.maxX), maxY: y(seen.maxY) };
+  return { center: { x: x(view.center.x), y: y(view.center.y) }, scale: view.scale * k, box: () => box };
+}
 
 export class Renderer {
   private gl!: WebGL2RenderingContext;
   private lineProg!: Program;
   private fillProg!: Program;
-  private buffers!: Record<'corner' | 'seg' | 'color' | 'weight' | 'state' | 'tri' | 'triColor' | 'triState' | 'gridSeg' | 'gridColor' | 'gridWeight' | 'gridState', WebGLBuffer>;
-  private vaoLine!: WebGLVertexArrayObject;
-  private vaoFill!: WebGLVertexArrayObject;
-  private vaoGrid!: WebGLVertexArrayObject;
-  private batch: Batch | null = null;
-  private job: Job | null = null;
-  private stale = true;
-  private capacity = { lines: 0, verts: 0 };
+  private corner!: WebGLBuffer;
+  private grid!: { seg: WebGLBuffer; color: WebGLBuffer; weight: WebGLBuffer; state: WebGLBuffer; vao: WebGLVertexArrayObject };
+  private main!: Scene;
+  private readonly windows = new Map<EntityId, Scene>();
   private palette = new Map<string, number>();
   private inks = [new Map<string, number>(), new Map<string, number>()] as const;
-  private selection: ReadonlySet<EntityId> = new Set();
   private theme!: Theme;
   /** Grubości linii w skali papieru; wyłączone = wszystkie włosowe. */
   showWeights = true;
   showGrid = true;
-  stats = { segments: 0, triangles: 0, buildMs: 0 };
+  /** Czy bufory są jeszcze w budowie. */
+  building = false;
 
   constructor(private readonly canvas: HTMLCanvasElement, private readonly doc: Drawing, theme: Theme, private readonly requestFrame: () => void) {
     const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, preserveDrawingBuffer: false });
     if (!gl) throw new Error('webgl2');
     this.gl = gl;
-    this.setTheme(theme);
+    this.theme = theme;
     this.init();
     canvas.addEventListener('webglcontextlost', (e) => e.preventDefault());
-    canvas.addEventListener('webglcontextrestored', () => { this.init(); this.batch = null; this.stale = true; requestFrame(); });
+    canvas.addEventListener('webglcontextrestored', () => { this.windows.clear(); this.init(); requestFrame(); });
     doc.onChange((e) => this.changed(e));
+    doc.onActivate(() => { this.main.reset(); this.dropWindows(new Set()); });
+  }
+
+  get stats(): { segments: number; triangles: number; buildMs: number } {
+    const all = [this.main, ...this.windows.values()];
+    const sum = (f: (s: Scene) => number) => all.reduce((n, s) => n + f(s), 0);
+    return { segments: sum((s) => s.segments), triangles: sum((s) => s.triangles), buildMs: sum((s) => s.buildMs) };
   }
 
   setTheme(theme: Theme): void {
     this.theme = theme;
     this.inks.forEach((m) => m.clear());
-    this.stale = true;
+    this.main.invalidate();
+    for (const s of this.windows.values()) s.invalidate();
   }
 
   /** Kolor obiektu dopasowany do tła; dim = wyblakły, poza edytowanym blokiem. */
@@ -238,192 +452,105 @@ export class Renderer {
   };
 
   private init(): void {
-    const gl = this.gl;
+    const { gl } = this;
     this.lineProg = program(gl, LINE_VS, LINE_FS);
     this.fillProg = program(gl, FILL_VS, FILL_FS);
-    const names = ['corner', 'seg', 'color', 'weight', 'state', 'tri', 'triColor', 'triState', 'gridSeg', 'gridColor', 'gridWeight', 'gridState'] as const;
-    this.buffers = Object.fromEntries(names.map((n) => [n, gl.createBuffer()])) as typeof this.buffers;
-    const b = this.buffers;
-    gl.bindBuffer(gl.ARRAY_BUFFER, b.corner);
+    this.corner = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.corner);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
-    const attr = (buf: WebGLBuffer, loc: number, size: number, type: number, normalized: boolean, divisor: number) => {
-      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-      gl.enableVertexAttribArray(loc);
-      gl.vertexAttribPointer(loc, size, type, normalized, 0, 0);
-      gl.vertexAttribDivisor(loc, divisor);
-    };
-    const lineVao = (s: WebGLBuffer, c: WebGLBuffer, w: WebGLBuffer, st: WebGLBuffer) => {
-      const vao = gl.createVertexArray()!;
-      gl.bindVertexArray(vao);
-      attr(b.corner, 0, 2, gl.FLOAT, false, 0);
-      attr(s, 1, 4, gl.FLOAT, false, 1);
-      attr(c, 2, 4, gl.UNSIGNED_BYTE, true, 1);
-      attr(w, 3, 1, gl.FLOAT, false, 1);
-      attr(st, 4, 1, gl.UNSIGNED_BYTE, false, 1);
-      return vao;
-    };
-    this.vaoLine = lineVao(b.seg, b.color, b.weight, b.state);
-    this.vaoGrid = lineVao(b.gridSeg, b.gridColor, b.gridWeight, b.gridState);
-    this.vaoFill = gl.createVertexArray()!;
-    gl.bindVertexArray(this.vaoFill);
-    attr(b.tri, 0, 2, gl.FLOAT, false, 0);
-    attr(b.triColor, 1, 4, gl.UNSIGNED_BYTE, true, 0);
-    attr(b.triState, 2, 1, gl.UNSIGNED_BYTE, false, 0);
-    gl.bindVertexArray(null);
-    this.capacity = { lines: 0, verts: 0 };
+    const [seg, color, weight, state] = [0, 1, 2, 3].map(() => gl.createBuffer()) as [WebGLBuffer, WebGLBuffer, WebGLBuffer, WebGLBuffer];
+    this.grid = { seg, color, weight, state, vao: lineArray(gl, this.corner, seg, color, weight, state) };
+    this.main = new Scene(gl, this.corner, this.doc, this.ink, 1);
   }
 
   private changed(e: ChangeEvent): void {
-    if (!e.ids) { this.stale = true; this.job = null; }
-    else {
-      if (this.job) for (const id of e.ids) this.job.changed.add(id);
-      if (this.batch && !this.stale) this.patch(e.ids);
-    }
+    if (!e.ids) this.main.invalidate();
+    else if (e.space === this.doc.active) this.main.patch(e.ids);
+    if (!e.ids || e.space === MODEL) for (const s of this.windows.values()) s.invalidate();
     this.requestFrame();
   }
 
-  setSelection(ids: ReadonlySet<EntityId>): void {
-    const b = this.batch;
-    if (b) {
-      const flip = (id: EntityId, s: number) => { const r = b.ranges.get(id); if (r) b.mark(r, s); return r; };
-      const touched: Range[] = [];
-      for (const id of this.selection) if (!ids.has(id)) { const r = flip(id, 0); if (r) touched.push(r); }
-      for (const id of ids) if (!this.selection.has(id)) { const r = flip(id, 1); if (r) touched.push(r); }
-      this.sync(touched, ['state', 'triState']);
-    }
-    this.selection = new Set(ids);
-    this.requestFrame();
-  }
+  setSelection(ids: ReadonlySet<EntityId>): void { this.main.select(ids); this.requestFrame(); }
 
-  /** Podmiana pojedynczych obiektów bez budowania buforów od nowa. */
-  private patch(ids: ReadonlySet<EntityId>): void {
-    const b = this.batch!;
-    const l0 = b.lines;
-    const t0 = b.verts;
-    const touched: Range[] = [];
-    for (const id of ids) {
-      const r = b.hide(id);
-      if (r) touched.push(r);
-      const e = this.doc.entities.get(id);
-      if (e) b.add(e, this.doc, this.selection.has(id));
-    }
-    touched.push({ l0, l1: b.lines, t0, t1: b.verts });
-    if (b.wasted > 20000 && b.wasted > (b.lines + b.verts) * 0.4) this.stale = true;
-    this.sync(touched, ['seg', 'color', 'weight', 'state', 'tri', 'triColor', 'triState']);
-  }
-
-  private sync(ranges: readonly Range[], what: readonly ('seg' | 'color' | 'weight' | 'state' | 'tri' | 'triColor' | 'triState')[]): void {
-    const b = this.batch!;
-    if (ranges.length > 300 || b.lines > this.capacity.lines || b.verts > this.capacity.verts) { this.upload(); return; }
-    const gl = this.gl;
-    const width = { seg: 4, color: 1, weight: 1, state: 1, tri: 2, triColor: 1, triState: 1 };
-    for (const name of what) {
-      const data = b[name];
-      const k = width[name];
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers[name]);
-      for (const r of ranges) {
-        const [from, to] = name.startsWith('tri') ? [r.t0, r.t1] : [r.l0, r.l1];
-        if (to > from) gl.bufferSubData(gl.ARRAY_BUFFER, from * k * data.BYTES_PER_ELEMENT, data, from * k, (to - from) * k);
-      }
-    }
-  }
-
-  private upload(): void {
-    const gl = this.gl;
-    const b = this.batch!;
-    for (const name of ['seg', 'color', 'weight', 'state', 'tri', 'triColor', 'triState'] as const) {
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers[name]);
-      gl.bufferData(gl.ARRAY_BUFFER, b[name], gl.DYNAMIC_DRAW);
-    }
-    this.capacity = { lines: b.color.length, verts: b.triColor.length };
-  }
-
-  /** Czy bieżące bufory wystarczą dla tego widoku? */
-  private fits(b: Batch, view: View): boolean {
-    if (!b.complete && !containsBox(b.region, view.box())) return false;
-    const ratio = view.scale / b.scale;
-    if (b.detail && (ratio > 2.2 || ratio < 0.4)) return false;
-    // Dokładność float: 2^-24 rozmiaru regionu nie może być widoczna.
-    return (b.region.maxX - b.region.minX) * view.scale * 6e-8 < 0.2;
-  }
-
-  private start(view: View): void {
-    const box = view.box();
-    const region = inflate(box, Math.max(box.maxX - box.minX, box.maxY - box.minY));
-    const ext = this.doc.extents();
-    const complete = !ext || containsBox(region, ext);
-    const batch = new Batch(region, (box.minX + box.maxX) / 2, (box.minY + box.maxY) / 2, view.scale, complete, this.ink);
-    const source = complete ? this.doc.entities.values() : this.doc.search(region).values();
-    this.job = { batch, source, changed: new Set() };
-    this.stats.buildMs = 0;
-  }
-
-  /** Buduje bufory porcjami, żeby duży rysunek nie zatrzymywał przesuwania widoku. */
-  private work(budget: number): void {
-    const job = this.job!;
-    const t = performance.now();
-    for (let n = 0; ; n++) {
-      if ((n & 63) === 63 && performance.now() - t > budget) { this.stats.buildMs += performance.now() - t; return; }
-      const next = job.source.next();
-      if (next.done) break;
-      job.batch.add(next.value, this.doc, this.selection.has(next.value.id));
-    }
-    this.batch = job.batch;
-    this.job = null;
-    this.stale = false;
-    if (job.changed.size) this.patch(job.changed);
-    this.upload();
-    this.stats.buildMs += performance.now() - t;
+  private dropWindows(keep: ReadonlySet<EntityId>): void {
+    for (const [id, s] of this.windows) if (!keep.has(id)) { s.dispose(); this.windows.delete(id); }
   }
 
   /** Rysuje klatkę. Zwraca true, gdy bufory są jeszcze w budowie i potrzebna jest następna. */
-  draw(view: View, dpr: number): boolean {
-    const gl = this.gl;
-    if (!this.job && (this.stale || !this.batch || !this.fits(this.batch, view))) this.start(view);
-    // Region nieaktualny względem widoku: budowa od nowa zamiast kończenia niepotrzebnej.
-    else if (this.job && !this.fits(this.job.batch, view)) this.start(view);
-    if (this.job) this.work(this.batch ? 10 : 24);
-
+  draw(view: View, dpr: number, sheet: SheetView | null = null): boolean {
+    const { gl, doc, theme } = this;
     const w = this.canvas.width;
     const h = this.canvas.height;
+    this.perMm = sheet ? view.scale : 3.78;
+    const key = sheet ? JSON.stringify(sheet.frame) : '';
+    let pending = this.main.prepare({ space: doc.active, ctx: doc.contextOf(doc.active), key, extra: sheet?.frame ?? [] }, view, 14);
+
     gl.viewport(0, 0, w, h);
-    const bg = this.rgba(this.theme.bg);
-    gl.clearColor((bg & 255) / 255, ((bg >> 8) & 255) / 255, ((bg >> 16) & 255) / 255, 1);
-    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.disable(gl.SCISSOR_TEST);
+    this.clear(sheet ? theme.desk : theme.bg);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
 
-    if (this.showGrid) this.drawGrid(view, dpr);
-    const b = this.batch;
-    if (b) {
-      const s = view.scale * dpr;
-      const ox = w / 2 + (b.ox - view.center.x) * s;
-      const oy = h / 2 + (b.oy - view.center.y) * s;
-      const select = this.rgba(this.theme.select);
-      const common = (p: Program) => {
-        gl.useProgram(p.id);
-        gl.uniform2f(p.at('offset'), ox, oy);
-        gl.uniform2f(p.at('viewport'), w, h);
-        gl.uniform1f(p.at('scale'), s);
-        gl.uniform4f(p.at('selectColor'), (select & 255) / 255, ((select >> 8) & 255) / 255, ((select >> 16) & 255) / 255, 1);
-      };
-      if (b.verts) {
-        common(this.fillProg);
-        gl.bindVertexArray(this.vaoFill);
-        gl.drawArrays(gl.TRIANGLES, 0, b.verts);
+    if (sheet) {
+      const page = { minX: 0, minY: 0, maxX: sheet.layout.width, maxY: sheet.layout.height };
+      const shadow = 5 * dpr;
+      if (this.scissor(page, view, dpr, shadow, -shadow)) this.clear(theme.shadow);
+      if (this.scissor(page, view, dpr)) this.clear(theme.bg);
+      if (this.showGrid) this.drawGrid(view, dpr);
+      this.dropWindows(new Set(sheet.viewports.map((vp) => vp.id)));
+      for (const vp of sheet.viewports) {
+        const camera = viewportCamera(view, vp, doc.modelSettings);
+        if (!camera || !this.scissor(viewportRect(vp), view, dpr)) continue;
+        let scene = this.windows.get(vp.id);
+        if (!scene) this.windows.set(vp.id, (scene = new Scene(gl, this.corner, doc, this.ink, 0.4)));
+        if (scene.prepare({ space: MODEL, ctx: viewportContext(doc, vp), key: `${vp.scale}|${vp.hidden.join('|')}`, extra: [] }, camera, pending ? 2 : 8)) pending = true;
+        scene.draw(camera, w, h, dpr, (kind, ox, oy, s) => this.uniforms(kind, ox, oy, s, dpr));
       }
-      if (b.lines) {
-        common(this.lineProg);
-        gl.uniform1f(this.lineProg.at('mm'), this.showWeights ? 3.78 * dpr : 0);
-        gl.uniform1f(this.lineProg.at('thin'), Math.max(1, dpr * 0.9));
-        gl.bindVertexArray(this.vaoLine);
-        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, b.lines);
-      }
-      this.stats.segments = b.lines;
-      this.stats.triangles = b.verts / 3;
+      gl.disable(gl.SCISSOR_TEST);
+    } else if (this.showGrid) this.drawGrid(view, dpr);
+
+    this.main.draw(view, w, h, dpr, (kind, ox, oy, s) => this.uniforms(kind, ox, oy, s, dpr));
+    this.building = pending;
+    return pending;
+  }
+
+  private clear(color: string): void {
+    const c = this.rgba(color);
+    this.gl.clearColor((c & 255) / 255, ((c >> 8) & 255) / 255, ((c >> 16) & 255) / 255, 1);
+    this.gl.clear(this.gl.COLOR_BUFFER_BIT);
+  }
+
+  /** Ogranicza rysowanie do prostokąta (w układzie widoku). Zwraca false, gdy nic z niego nie widać. */
+  private scissor(r: BBox, view: View, dpr: number, dx = 0, dy = 0): boolean {
+    const a = view.toScreen({ x: r.minX, y: r.minY });
+    const b = view.toScreen({ x: r.maxX, y: r.maxY });
+    const { width, height } = this.canvas;
+    const x0 = Math.max(0, Math.round(a.x * dpr + dx));
+    const x1 = Math.min(width, Math.round(b.x * dpr + dx));
+    const y0 = Math.max(0, Math.round(height - a.y * dpr + dy));
+    const y1 = Math.min(height, Math.round(height - b.y * dpr + dy));
+    if (x1 <= x0 || y1 <= y0) return false;
+    this.gl.enable(this.gl.SCISSOR_TEST);
+    this.gl.scissor(x0, y0, x1 - x0, y1 - y0);
+    return true;
+  }
+
+  /** Ile pikseli CSS ma milimetr grubości linii. Na arkuszu rośnie z powiększeniem, jak na prawdziwej kartce. */
+  private perMm = 3.78;
+
+  private uniforms(kind: 'line' | 'fill', ox: number, oy: number, scale: number, dpr: number): void {
+    const { gl } = this;
+    const p = kind === 'line' ? this.lineProg : this.fillProg;
+    const select = this.rgba(this.theme.select);
+    gl.useProgram(p.id);
+    gl.uniform2f(p.at('offset'), ox, oy);
+    gl.uniform2f(p.at('viewport'), this.canvas.width, this.canvas.height);
+    gl.uniform1f(p.at('scale'), scale);
+    gl.uniform4f(p.at('selectColor'), (select & 255) / 255, ((select >> 8) & 255) / 255, ((select >> 16) & 255) / 255, 1);
+    if (kind === 'line') {
+      gl.uniform1f(p.at('mm'), this.showWeights ? this.perMm * dpr : 0);
+      gl.uniform1f(p.at('thin'), Math.max(1, dpr * 0.9));
     }
-    gl.bindVertexArray(null);
-    return this.job !== null;
   }
 
   private drawGrid(view: View, dpr: number): void {
@@ -445,10 +572,10 @@ export class Renderer {
     pass(0, minor); pass(1, major); pass(2, axis);
     const n = color.length;
     const put = (buf: WebGLBuffer, data: ArrayBufferView<ArrayBuffer>) => { gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STREAM_DRAW); };
-    put(this.buffers.gridSeg, new Float32Array(seg));
-    put(this.buffers.gridColor, new Uint32Array(color));
-    put(this.buffers.gridWeight, new Float32Array(n));
-    put(this.buffers.gridState, new Uint8Array(n));
+    put(this.grid.seg, new Float32Array(seg));
+    put(this.grid.color, new Uint32Array(color));
+    put(this.grid.weight, new Float32Array(n));
+    put(this.grid.state, new Uint8Array(n));
     const p = this.lineProg;
     gl.useProgram(p.id);
     gl.uniform2f(p.at('offset'), this.canvas.width / 2, this.canvas.height / 2);
@@ -457,9 +584,28 @@ export class Renderer {
     gl.uniform1f(p.at('mm'), 0);
     gl.uniform1f(p.at('thin'), 1);
     gl.uniform4f(p.at('selectColor'), 0, 0, 0, 0);
-    gl.bindVertexArray(this.vaoGrid);
+    gl.bindVertexArray(this.grid.vao);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n);
   }
+}
+
+function attribute(gl: WebGL2RenderingContext, buffer: WebGLBuffer, loc: number, size: number, type: number, normalized: boolean, divisor: number): void {
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+  gl.enableVertexAttribArray(loc);
+  gl.vertexAttribPointer(loc, size, type, normalized, 0, 0);
+  gl.vertexAttribDivisor(loc, divisor);
+}
+
+function lineArray(gl: WebGL2RenderingContext, corner: WebGLBuffer, seg: WebGLBuffer, color: WebGLBuffer, weight: WebGLBuffer, state: WebGLBuffer): WebGLVertexArrayObject {
+  const vao = gl.createVertexArray()!;
+  gl.bindVertexArray(vao);
+  attribute(gl, corner, 0, 2, gl.FLOAT, false, 0);
+  attribute(gl, seg, 1, 4, gl.FLOAT, false, 1);
+  attribute(gl, color, 2, 4, gl.UNSIGNED_BYTE, true, 1);
+  attribute(gl, weight, 3, 1, gl.FLOAT, false, 1);
+  attribute(gl, state, 4, 1, gl.UNSIGNED_BYTE, false, 1);
+  gl.bindVertexArray(null);
+  return vao;
 }
 
 interface Program { id: WebGLProgram; at(name: string): WebGLUniformLocation | null }

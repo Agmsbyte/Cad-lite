@@ -56,9 +56,24 @@ export interface InsertEnt extends Common {
   readonly sx: number; readonly sy: number; readonly rot: number;
 }
 
+/**
+ * Rzut: okno na arkuszu, przez które widać model. Współrzędne p, w, h są w milimetrach papieru,
+ * center w jednostkach modelu. Zawartość rysuje się osobno, bo ma własną skalę i warstwy.
+ */
+export interface ViewportEnt extends Common {
+  readonly type: 'viewport'; readonly p: Vec; readonly w: number; readonly h: number;
+  readonly center: Vec;
+  /** Mianownik skali: 50 = 1:50, 0,5 = 2:1. */
+  readonly scale: number;
+  /** Warstwy niewidoczne tylko w tym rzucie. */
+  readonly hidden: readonly string[];
+  /** Czy drukować obrys okna. */
+  readonly border: boolean;
+}
+
 export type Entity =
   | LineEnt | PolylineEnt | CircleEnt | ArcEnt | EllipseEnt | PointEnt
-  | TextEnt | HatchEnt | DimEnt | InsertEnt;
+  | TextEnt | HatchEnt | DimEnt | InsertEnt | ViewportEnt;
 export type EntityType = Entity['type'];
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
@@ -71,6 +86,22 @@ export interface Layer {
 }
 
 export interface BlockDef { readonly name: string; readonly base: Vec; readonly entities: readonly Entity[] }
+
+/** Identyfikator przestrzeni modelu; arkusze mają własne, dodatnie identyfikatory. */
+export const MODEL = 0;
+
+/** Arkusz: kartka papieru w milimetrach, początek w lewym dolnym rogu. */
+export interface Layout {
+  readonly id: number; readonly name: string;
+  /** Miejsce na pasku zakładek. */
+  readonly order: number;
+  readonly width: number; readonly height: number;
+  /** Ramka i tabelka rysunkowa. */
+  readonly frame: boolean;
+  readonly title: string; readonly author: string; readonly date: string;
+}
+/** Arkusz razem z zawartością, w postaci do zapisu. */
+export interface Sheet extends Layout { readonly entities: readonly Entity[] }
 
 export type Units = 'mm' | 'cm' | 'm';
 

@@ -3,7 +3,7 @@ import { insideLoops, scanline } from '../geometry/clip';
 import { type Path, circle, flatten, flattenPath, pathCurves } from '../geometry/curves';
 import { type Vec, dist, v } from '../geometry/vec';
 import { dimShape } from '../document/dimension';
-import { type Context, arcCurve, ellipsePoints, insertMatrix, transform } from '../document/entity';
+import { type Context, arcCurve, ellipsePoints, insertMatrix, transform, viewportCorners } from '../document/entity';
 import { textBox, textStrokes } from '../document/strokeFont';
 import { type Color, DEFAULT_LAYER, type Entity, type HatchEnt, type Layer, paperUnit } from '../document/types';
 import { HATCHES, LINETYPES } from './patterns';
@@ -82,6 +82,14 @@ export function display(e: Entity, ctx: DisplayContext, opt: DisplayOptions, sin
       for (const a of s.arrows) sink.fill(a.flatMap((p) => [p.x, p.y]), [0, 1, 2], style, false);
       drawText(s.text, opt, plain);
       return true;
+    }
+    case 'viewport': {
+      // Obrys okna; zawartość rzutu rysuje się osobno. Niedrukowany obrys widać tylko na ekranie.
+      if (opt.exact && !e.border) return false;
+      const q = viewportCorners(e);
+      const look = e.border ? style : { ...style, color: '#a29b95', weight: 0 };
+      q.forEach((p, i) => { const n = q[(i + 1) % 4]!; sink.line(p.x, p.y, n.x, n.y, look); });
+      return false;
     }
     case 'hatch': drawHatch(e, opt, sink, style, plain); return true;
     case 'insert': {

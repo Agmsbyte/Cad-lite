@@ -3,7 +3,7 @@ import { type Curve, closestPoint, closestT, distanceTo, endOf, isFull, pointAt,
 import { intersect } from '../geometry/intersect';
 import { type Vec, TAU, add, angleOf, dist, mul, normAngle, polar, projectT, lerp, sub } from '../geometry/vec';
 import type { Drawing } from '../document/document';
-import { arcCurve, curvesOf, ellipsePoint, insertMatrix, transform } from '../document/entity';
+import { arcCurve, curvesOf, ellipsePoint, insertMatrix, transform, viewportCorners } from '../document/entity';
 import type { Entity } from '../document/types';
 
 export type SnapKind = 'end' | 'mid' | 'cen' | 'int' | 'per' | 'tan' | 'qua' | 'nod' | 'nea';
@@ -44,6 +44,7 @@ export function fixedPoints(e: Entity, doc: Drawing, depth = 0): SnapHit[] {
       else out.push(hit('end', ellipsePoint(e, e.t0)), hit('end', ellipsePoint(e, e.t1)));
       return out;
     }
+    case 'viewport': return [...viewportCorners(e).map((p) => hit('end', p)), hit('cen', e.p)];
     case 'point': return [hit('nod', e.p)];
     case 'text': return [hit('nod', e.p)];
     case 'dim': return [hit('nod', e.a), hit('nod', e.b)];

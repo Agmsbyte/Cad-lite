@@ -3,6 +3,7 @@ import { findRegion } from '../geometry/region';
 import { type Vec, TAU, add, angleOf, cross, dist, mid, mul, normAngle, perp, polar, sub, dot, norm } from '../geometry/vec';
 import { linearAngle } from '../document/dimension';
 import { arcCurve, curvesOf } from '../document/entity';
+import { fitModel, scaleLabel, viewportDraft } from '../document/layout';
 import { type Draft, type HatchEnt, paperUnit } from '../document/types';
 import { type CommandContext, type CommandDef, type Script, askEntity, askNumber, askObjects, askPoint, askText, needPoint } from '../interaction/command';
 import { HATCHES } from '../render/patterns';
@@ -251,7 +252,7 @@ function* drawHatch(ctx: CommandContext): Script {
       ctx.selection.clear();
     } else if (typeof p !== 'string') {
       const edges = doc.search(view.box())
-        .filter((e) => doc.isVisible(e) && !['text', 'dim', 'hatch', 'point'].includes(e.type))
+        .filter((e) => doc.isVisible(e) && !['text', 'dim', 'hatch', 'point', 'viewport'].includes(e.type))
         .flatMap((e) => curvesOf(e, doc, 0.5 / view.scale));
       if (edges.length > 6000) { ctx.print('Za dużo obiektów w widoku. Przybliż obszar i spróbuj ponownie'); continue; }
       const region = findRegion(edges, p);
@@ -324,6 +325,29 @@ function* dimAngular(ctx: CommandContext): Script {
   if (dist(at, c) > 0) ctx.tx.add(make(at));
 }
 
+/** Wymiar na arkuszu mierzyłby papier, a nie obiekt, więc wymiary wstawia się w modelu. */
+const inModel = (run: CommandDef['run']): CommandDef['run'] => function* (ctx) {
+  if (ctx.doc.layout) { ctx.print('Wymiary wstaw w zakładce Model. Na arkuszu mierzyłyby papier, a nie obiekt'); return; }
+  yield* run(ctx);
+};
+
+/** Nowy rzut na arkuszu: dwa narożniki, skala dobrana do całego modelu. */
+function* addViewport(ctx: CommandContext): Script {
+  const { doc } = ctx;
+  if (!doc.layout) { ctx.print('Rzuty wstawia się na arkuszu. Wybierz jego zakładkę albo dodaj nowy arkusz'); return; }
+  const make = (a: Vec, b: Vec) => {
+    const rect = { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y) };
+    return rect.w < 1 || rect.h < 1 ? null : viewportDraft(rect, fitModel(doc, rect));
+  };
+  const a = yield* needPoint('Pierwszy narożnik rzutu');
+  const b = yield* needPoint('Przeciwny narożnik', { base: a, box: a, preview: (q) => { const d = make(a, q); return d ? [d] : []; } });
+  const d = make(a, b);
+  if (!d) { ctx.print('Rzut jest za mały'); return; }
+  const e = ctx.tx.add(d);
+  ctx.selection.replace([e.id]);
+  ctx.print(`Rzut w skali ${scaleLabel(d.scale)}. Skalę i warstwy zmienisz w panelu, a widok po dwukliku w rzut`);
+}
+
 export const DRAW: readonly CommandDef[] = [
   { name: 'LINE', label: 'Linia', aliases: ['L', 'LINIA'], run: drawLine, keepOnCancel: true },
   { name: 'PLINE', label: 'Polilinia', aliases: ['PL', 'POLILINIA'], run: drawPolyline },
@@ -335,9 +359,10 @@ export const DRAW: readonly CommandDef[] = [
   { name: 'POINT', label: 'Punkt', aliases: ['PO', 'PUNKT'], run: drawPoint, keepOnCancel: true },
   { name: 'HATCH', label: 'Kreskowanie', aliases: ['H', 'KRESKOWANIE'], run: drawHatch, keepOnCancel: true },
   { name: 'TEXT', label: 'Tekst', aliases: ['T', 'DT', 'TEKST'], run: drawText },
-  { name: 'DIMLINEAR', label: 'Wymiar liniowy', aliases: ['DLI', 'DIM', 'WYMIAR'], run: dimLinear('linear') },
-  { name: 'DIMALIGNED', label: 'Wymiar dopasowany', aliases: ['DAL'], run: dimLinear('aligned') },
-  { name: 'DIMRADIUS', label: 'Wymiar promienia', aliases: ['DRA', 'PROMIEN'], run: dimRound('radius') },
-  { name: 'DIMDIAMETER', label: 'Wymiar średnicy', aliases: ['DDI', 'SREDNICA'], run: dimRound('diameter') },
-  { name: 'DIMANGULAR', label: 'Wymiar kąta', aliases: ['DAN', 'KAT'], run: dimAngular },
+  { name: 'DIMLINEAR', label: 'Wymiar liniowy', aliases: ['DLI', 'DIM', 'WYMIAR'], run: inModel(dimLinear('linear')) },
+  { name: 'DIMALIGNED', label: 'Wymiar dopasowany', aliases: ['DAL'], run: inModel(dimLinear('aligned')) },
+  { name: 'DIMRADIUS', label: 'Wymiar promienia', aliases: ['DRA', 'PROMIEN'], run: inModel(dimRound('radius')) },
+  { name: 'DIMDIAMETER', label: 'Wymiar średnicy', aliases: ['DDI', 'SREDNICA'], run: inModel(dimRound('diameter')) },
+  { name: 'DIMANGULAR', label: 'Wymiar kąta', aliases: ['DAN', 'KAT'], run: inModel(dimAngular) },
+  { name: 'MVIEW', label: 'Dodaj rzut', aliases: ['MV', 'RZUT'], run: addViewport },
 ];

@@ -4,8 +4,7 @@ import { type Mat, apply, applyDir, compose, det, isSimilarity, rotation, scaleO
 import { type Vec, TAU, add, angleOf, dist, len, mul, normAngle, perp, v } from '../geometry/vec';
 import { textBox } from './strokeFont';
 import { dimShape } from './dimension';
-import type { Drawing } from './document';
-import type { ArcEnt, BlockDef, CircleEnt, Draft, EllipseEnt, Entity, InsertEnt, Settings } from './types';
+import type { ArcEnt, BlockDef, CircleEnt, Draft, EllipseEnt, Entity, InsertEnt, Settings, ViewportEnt } from './types';
 
 /** Tyle z rysunku potrzebują funkcje geometryczne obiektów. */
 export interface Context { readonly blocks: ReadonlyMap<string, BlockDef>; readonly settings: Settings }
@@ -50,6 +49,10 @@ export function curvesOf(e: Entity, ctx: Context, tol = 0.01, depth = 0): Curve[
       return [...s.curves, ...chain([...s.textQuad, s.textQuad[0]!])];
     }
     case 'point': return [];
+    case 'viewport': {
+      const q = viewportCorners(e);
+      return chain([...q, q[0]!]);
+    }
     case 'insert': {
       const def = ctx.blocks.get(e.block);
       if (!def || depth > MAX_NEST) return [];
@@ -58,6 +61,9 @@ export function curvesOf(e: Entity, ctx: Context, tol = 0.01, depth = 0): Curve[
     }
   }
 }
+
+export const viewportCorners = (e: ViewportEnt): [Vec, Vec, Vec, Vec] =>
+  [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) => v(e.p.x + (x! * e.w) / 2, e.p.y + (y! * e.h) / 2)) as [Vec, Vec, Vec, Vec];
 
 const chain = (pts: readonly Vec[]): Curve[] => pts.slice(1).map((p, i) => seg(pts[i]!, p));
 
@@ -143,6 +149,8 @@ export function transform(e: Entity, m: Mat): Entity {
       ...(e.c && { c: apply(m, e.c) }),
       ...(e.kind === 'linear' && { angle: angleOf(applyDir(m, v(Math.cos(e.angle ?? 0), Math.sin(e.angle ?? 0)))) }),
     };
+    // Okno rzutu pozostaje proste; skala widoku w nim się nie zmienia.
+    case 'viewport': return { ...e, p: apply(m, e.p), w: e.w * k, h: e.h * k };
     case 'insert': return {
       ...e, p: apply(m, e.p),
       rot: normAngle(angleOf(applyDir(m, v(Math.cos(e.rot), Math.sin(e.rot))))),
@@ -219,7 +227,7 @@ export function curveToDraft(c: Curve): Draft {
 
 /** Długość i pole do zapytań; null, gdy obiekt ich nie ma. */
 export function measure(e: Entity, ctx: Context): { length: number; area: number | null } | null {
-  if (e.type === 'text' || e.type === 'dim' || e.type === 'point' || e.type === 'insert') return null;
+  if (e.type === 'text' || e.type === 'dim' || e.type === 'point' || e.type === 'insert' || e.type === 'viewport') return null;
   const curves = curvesOf(e, ctx, 1e-3);
   const length = curves.reduce((s, c) => s + (c.t === 'seg' ? dist(c.a, c.b) : Math.abs(c.sweep) * c.r), 0);
   return { length, area: areaOf(e) };
@@ -245,5 +253,3 @@ function areaOfPath(p: Path): number {
   }
   return s;
 }
-
-export type { Drawing };

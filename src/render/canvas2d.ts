@@ -1,12 +1,12 @@
 import type { Entity } from '../document/types';
-import type { View } from '../interaction/view';
+import type { Camera } from './renderer';
 import { legible } from './colors';
 import { type DisplayContext, type Sink, display } from './display';
 
 /** Rysuje obiekty na zwykłym płótnie: podgląd komend i tryb awaryjny bez WebGL2. */
 export function drawOnCanvas(
-  g: CanvasRenderingContext2D, view: View, ctx: DisplayContext, entities: Iterable<Entity>,
-  style: { color?: string; fg: string; bg: string; weights?: boolean; width?: number },
+  g: CanvasRenderingContext2D, view: Camera & { readonly width: number; readonly height: number }, ctx: DisplayContext, entities: Iterable<Entity>,
+  style: { color?: string; fg: string; bg: string; weights?: boolean; width?: number; perMm?: number },
 ): void {
   let color = '';
   let width = -1;
@@ -21,7 +21,7 @@ export function drawOnCanvas(
   const sink: Sink = {
     line(ax, ay, bx, by, s) {
       const c = style.color ?? ink(s.color);
-      const w = style.width ?? (style.weights ? Math.max(1, s.weight * 3.78) : 1);
+      const w = style.width ?? (style.weights ? Math.max(1, s.weight * (style.perMm ?? 3.78)) : 1);
       if (c !== color || w !== width) { flush(); g.strokeStyle = color = c; g.lineWidth = width = w; }
       if (!open) { g.beginPath(); open = true; }
       g.moveTo(x(ax), y(ay)); g.lineTo(x(bx), y(by));

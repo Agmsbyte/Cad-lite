@@ -1,44 +1,92 @@
 import RBush from 'rbush';
 import type { BBox } from '../geometry/bbox';
 import type { BlockSession } from './blockEdit';
-import { boundsOf } from './entity';
+import { type Context, boundsOf } from './entity';
 import {
-  type BlockDef, DEFAULT_LAYER, DEFAULT_SETTINGS, type Draft, type Entity, type EntityId, type Layer, type Settings,
+  type BlockDef, DEFAULT_LAYER, DEFAULT_SETTINGS, type Draft, type Entity, type EntityId, type Layer, type Layout, MODEL, type Settings, type Sheet,
 } from './types';
 
 /** Jedna zmiana rekordu: brak before = dodanie, brak after = usunięcie. */
 type Change =
-  | { t: 'entity'; key: EntityId; before?: Entity; after?: Entity }
+  | { t: 'entity'; key: EntityId; space: number; before?: Entity; after?: Entity }
   | { t: 'layer'; key: string; before?: Layer; after?: Layer }
   | { t: 'block'; key: string; before?: BlockDef; after?: BlockDef }
+  | { t: 'layout'; key: number; before?: Layout; after?: Layout }
   | { t: 'settings'; key: ''; before: Settings; after: Settings }
   | { t: 'session'; key: ''; before: BlockSession | null; after: BlockSession | null };
 
-export interface UndoRecord { readonly name: string; readonly changes: readonly Change[] }
+type Write =
+  | { t: 'entity'; key: EntityId; space: number; value?: Entity }
+  | { t: 'layer'; key: string; value?: Layer }
+  | { t: 'block'; key: string; value?: BlockDef }
+  | { t: 'layout'; key: number; value?: Layout }
+  | { t: 'settings'; key: ''; value?: Settings }
+  | { t: 'session'; key: ''; value?: BlockSession | null };
 
-/** Co się zmieniło; null w ids oznacza „wszystko do odświeżenia” (warstwy, bloki, ustawienia). */
-export interface ChangeEvent { ids: ReadonlySet<EntityId> | null }
+/** space = zakładka, na której powstała zmiana; cofnięcie wraca na nią, żeby było widać skutek. */
+export interface UndoRecord { readonly name: string; readonly space: number; readonly changes: readonly Change[] }
+
+/** Co się zmieniło w przestrzeni space; null w ids oznacza „wszystko do odświeżenia”. */
+export interface ChangeEvent { ids: ReadonlySet<EntityId> | null; space: number }
 
 interface Item extends BBox { id: EntityId }
+
+/** Obiekty jednej przestrzeni (modelu albo arkusza) z indeksem przestrzennym. */
+class Space {
+  readonly entities = new Map<EntityId, Entity>();
+  readonly items = new Map<EntityId, Item>();
+  readonly index = new RBush<Item>(16);
+
+  put(id: EntityId, e: Entity | undefined, ctx: Context): void {
+    this.unindex(id);
+    if (e) { this.entities.set(id, e); this.reindex(e, ctx); } else this.entities.delete(id);
+  }
+
+  reindex(e: Entity, ctx: Context): void {
+    this.unindex(e.id);
+    const item = { ...boundsOf(e, ctx), id: e.id };
+    this.items.set(e.id, item);
+    this.index.insert(item);
+  }
+
+  private unindex(id: EntityId): void {
+    const old = this.items.get(id);
+    if (old) { this.index.remove(old); this.items.delete(id); }
+  }
+
+  load(list: Iterable<Entity>, ctx: Context): void {
+    for (const e of list) {
+      this.entities.set(e.id, e);
+      this.items.set(e.id, { ...boundsOf(e, ctx), id: e.id });
+    }
+    this.index.load([...this.items.values()]);
+  }
+}
 
 /**
  * Rysunek. Rekordy są niezmienne: edycja podmienia obiekt na nowy, dlatego dziennik undo
  * przechowuje tylko odwołania do starej i nowej wersji zamiast kopii.
+ *
+ * Model i arkusze to osobne przestrzenie. entities, search, extents i settings dotyczą aktywnej,
+ * więc komendy działają tak samo na arkuszu jak w modelu.
  */
 export class Drawing {
-  readonly entities = new Map<EntityId, Entity>();
   readonly layers = new Map<string, Layer>([['0', DEFAULT_LAYER]]);
   readonly blocks = new Map<string, BlockDef>();
-  settings: Settings = DEFAULT_SETTINGS;
+  readonly layouts = new Map<number, Layout>();
   /** Trwająca edycja bloku w miejscu albo null. */
   session: BlockSession | null = null;
 
+  private readonly model = new Space();
+  private readonly sheets = new Map<number, Space>();
+  private space = MODEL;
+  private base: Settings = DEFAULT_SETTINGS;
+  private paper: Settings = paperSettings(DEFAULT_SETTINGS);
   private nextId = 1;
-  private readonly index = new RBush<Item>(16);
-  private readonly items = new Map<EntityId, Item>();
   private undoStack: UndoRecord[] = [];
   private redoStack: UndoRecord[] = [];
   private listeners = new Set<(e: ChangeEvent) => void>();
+  private switches = new Set<(to: number, from: number) => void>();
   private open: Transaction | null = null;
   /** Rośnie przy każdej zatwierdzonej zmianie; pozwala wykryć niezapisane zmiany. */
   revision = 0;
@@ -47,16 +95,69 @@ export class Drawing {
     this.listeners.add(fn);
     return () => this.listeners.delete(fn);
   }
+  /** Zmiana zakładki. */
+  onActivate(fn: (to: number, from: number) => void): void { this.switches.add(fn); }
+
+  // ── Przestrzenie ──────────────────────────────────────────────────────────
+
+  /** Aktywna przestrzeń: MODEL albo identyfikator arkusza. */
+  get active(): number { return this.space; }
+  get layout(): Layout | null { return this.layouts.get(this.space) ?? null; }
+  /** Arkusze w kolejności zakładek. */
+  get layoutList(): Layout[] { return [...this.layouts.values()].sort((a, b) => a.order - b.order || a.id - b.id); }
+
+  activate(space: number): void {
+    if (this.open) throw new Error('Nie można zmienić zakładki w trakcie transakcji');
+    if (space === this.space || (space !== MODEL && !this.layouts.has(space))) return;
+    this.switchTo(space);
+    this.emit({ ids: null, space });
+  }
+
+  private switchTo(space: number): void {
+    const from = this.space;
+    this.space = space;
+    for (const fn of this.switches) fn(space, from);
+  }
+
+  private at(space: number): Space {
+    if (space === MODEL) return this.model;
+    let s = this.sheets.get(space);
+    if (!s) this.sheets.set(space, (s = new Space()));
+    return s;
+  }
+
+  get entities(): ReadonlyMap<EntityId, Entity> { return this.at(this.space).entities; }
+  entitiesOf(space: number): ReadonlyMap<EntityId, Entity> { return this.at(space).entities; }
+  /** Obiekty z modelu i wszystkich arkuszy. */
+  *everything(): Generator<Entity> {
+    yield* this.model.entities.values();
+    for (const id of this.layouts.keys()) yield* this.at(id).entities.values();
+  }
+  get isEmpty(): boolean { return !this.model.entities.size && !this.layouts.size; }
+  spaceOf(id: EntityId): number | null {
+    for (const s of [this.space, MODEL, ...this.layouts.keys()]) if (this.at(s).entities.has(id)) return s;
+    return null;
+  }
+
+  /** Ustawienia aktywnej przestrzeni: na arkuszu jednostką jest milimetr papieru, a skala opisu to 1:1. */
+  get settings(): Settings { return this.space === MODEL ? this.base : this.paper; }
+  get modelSettings(): Settings { return this.base; }
+  contextOf(space: number): Context & { readonly layers: ReadonlyMap<string, Layer> } {
+    return { blocks: this.blocks, layers: this.layers, settings: space === MODEL ? this.base : this.paper };
+  }
+
+  // ── Historia ──────────────────────────────────────────────────────────────
 
   get canUndo(): boolean { return this.undoStack.length > 0; }
   get canRedo(): boolean { return this.redoStack.length > 0; }
 
   begin(name: string): Transaction {
     if (this.open) throw new Error('Transakcja już trwa');
-    this.open = new Transaction(this, name, (record) => {
+    const { space } = this;
+    this.open = new Transaction(this, name, (changes) => {
       this.open = null;
-      if (record?.changes.length) {
-        this.undoStack.push(record);
+      if (changes?.length) {
+        this.undoStack.push({ name, space, changes });
         this.redoStack = [];
         this.revision++;
       }
@@ -85,7 +186,8 @@ export class Drawing {
     const rec = from.pop();
     if (!rec) return null;
     const list = back ? [...rec.changes].reverse() : rec.changes;
-    this.put(list.map((c) => ({ t: c.t, key: c.key, value: back ? c.before : c.after }) as Write));
+    this.put(list.map((c) => toWrite(c, back ? c.before : c.after)));
+    this.activate(rec.space);
     to.push(rec);
     this.revision++;
     return rec.name;
@@ -98,75 +200,68 @@ export class Drawing {
   /** Jedyne miejsce, które zmienia stan. Woła je tylko transakcja i undo. */
   put(writes: readonly Write[]): void {
     let ids: Set<EntityId> | null = new Set();
+    let touched: number | null = null;
     for (const w of writes) {
       if (w.t === 'entity') {
-        const old = this.items.get(w.key);
-        if (old) { this.index.remove(old); this.items.delete(w.key); }
-        if (w.value) {
-          this.entities.set(w.key, w.value);
-          this.addItem(w.value);
-        } else this.entities.delete(w.key);
+        this.at(w.space).put(w.key, w.value, this.contextOf(w.space));
         ids?.add(w.key);
+        // Zmiana w kilku przestrzeniach naraz: odświeżamy wszystko.
+        if (touched !== null && touched !== w.space) ids = null;
+        touched = w.space;
         continue;
       }
       ids = null;
       if (w.t === 'layer') set(this.layers, w.key, w.value);
       else if (w.t === 'block') set(this.blocks, w.key, w.value);
+      else if (w.t === 'layout') set(this.layouts, w.key, w.value);
       else if (w.t === 'session') this.session = w.value ?? null;
-      else if (w.value) this.settings = w.value;
+      else if (w.value) this.setBase(w.value);
     }
     // Definicja bloku lub skala opisu zmienia obrys obiektów, które z nich korzystają.
-    if (!ids) this.reindex((e) => e.type === 'insert' || e.type === 'dim');
-    const event = { ids };
-    for (const fn of this.listeners) fn(event);
+    if (!ids) for (const s of [MODEL, ...this.layouts.keys()]) for (const e of this.at(s).entities.values()) if (e.type === 'insert' || e.type === 'dim') this.at(s).reindex(e, this.contextOf(s));
+    if (this.space !== MODEL && !this.layouts.has(this.space)) this.switchTo(MODEL);
+    this.emit({ ids, space: touched ?? this.space });
   }
 
-  private addItem(e: Entity): void {
-    const item = { ...boundsOf(e, this), id: e.id };
-    this.items.set(e.id, item);
-    this.index.insert(item);
-  }
+  private emit(event: ChangeEvent): void { for (const fn of this.listeners) fn(event); }
 
-  private reindex(which: (e: Entity) => boolean): void {
-    for (const e of this.entities.values()) {
-      if (!which(e)) continue;
-      const old = this.items.get(e.id);
-      if (old) this.index.remove(old);
-      this.addItem(e);
-    }
-  }
+  private setBase(s: Settings): void { this.base = s; this.paper = paperSettings(s); }
 
-  /** Wymiana całej zawartości (nowy plik, import). Czyści historię. */
-  load(data: { entities: Iterable<Entity>; layers: Iterable<Layer>; blocks: Iterable<BlockDef>; settings: Settings }): void {
+  /** Wymiana całej zawartości (nowy plik, import). Czyści historię i wraca do modelu. */
+  load(data: { entities: Iterable<Entity>; layers: Iterable<Layer>; blocks: Iterable<BlockDef>; settings: Settings; layouts?: Iterable<Sheet> }): void {
     if (this.open) this.open.rollback();
-    this.entities.clear(); this.layers.clear(); this.blocks.clear(); this.items.clear(); this.index.clear();
+    const { model } = this;
+    model.entities.clear(); model.items.clear(); model.index.clear(); this.sheets.clear();
+    this.layers.clear(); this.blocks.clear(); this.layouts.clear();
     this.undoStack = []; this.redoStack = []; this.session = null;
     for (const l of data.layers) this.layers.set(l.name, l);
     if (!this.layers.has('0')) this.layers.set('0', DEFAULT_LAYER);
     for (const b of data.blocks) this.blocks.set(b.name, b);
-    this.settings = this.layers.has(data.settings.currentLayer) ? data.settings : { ...data.settings, currentLayer: '0' };
-    this.nextId = 1;
-    const items: Item[] = [];
-    const add = (e: Entity) => { this.nextId = Math.max(this.nextId, e.id + 1); };
-    for (const b of this.blocks.values()) b.entities.forEach(add);
-    for (const e of data.entities) {
-      this.entities.set(e.id, e);
-      add(e);
-      const item = { ...boundsOf(e, this), id: e.id };
-      this.items.set(e.id, item);
-      items.push(item);
+    this.setBase(this.layers.has(data.settings.currentLayer) ? data.settings : { ...data.settings, currentLayer: '0' });
+    model.load(data.entities, this.contextOf(MODEL));
+    for (const { entities, ...layout } of data.layouts ?? []) {
+      this.layouts.set(layout.id, layout);
+      this.at(layout.id).load(entities, this.contextOf(layout.id));
     }
-    this.index.load(items);
+    this.nextId = 1;
+    const seen = (id: number) => { this.nextId = Math.max(this.nextId, id + 1); };
+    for (const b of this.blocks.values()) for (const e of b.entities) seen(e.id);
+    for (const id of this.layouts.keys()) seen(id);
+    for (const e of this.everything()) seen(e.id);
+    if (this.space !== MODEL) this.switchTo(MODEL);
     this.revision++;
-    for (const fn of this.listeners) fn({ ids: null });
+    this.emit({ ids: null, space: MODEL });
   }
+
+  // ── Zapytania ─────────────────────────────────────────────────────────────
 
   /** Obiekty, których obrys styka się z prostokątem, w kolejności rysowania. */
-  search(box: BBox): Entity[] {
-    return this.index.search(box).map((i) => this.entities.get(i.id)!).sort((a, b) => a.id - b.id);
+  search(box: BBox, space = this.space): Entity[] {
+    const s = this.at(space);
+    return s.index.search(box).map((i) => s.entities.get(i.id)!).sort((a, b) => a.id - b.id);
   }
 
-  boxOf(id: EntityId): BBox | undefined { return this.items.get(id); }
+  boxOf(id: EntityId, space = this.space): BBox | undefined { return this.at(space).items.get(id); }
 
   isVisible(e: Entity): boolean { return this.layers.get(e.layer)?.visible ?? true; }
   /** Podczas edycji bloku pozostałe obiekty są tylko tłem. */
@@ -177,27 +272,27 @@ export class Drawing {
     return !l || (l.visible && !l.locked);
   }
 
-  /** Zasięg widocznych obiektów albo null dla pustego rysunku. */
-  extents(): BBox | null {
+  /** Zasięg widocznych obiektów albo null dla pustego modelu. Arkusz obejmuje zawsze całą kartkę. */
+  extents(space = this.space): BBox | null {
     const b: BBox = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
-    for (const e of this.entities.values()) {
+    const s = this.at(space);
+    for (const e of s.entities.values()) {
       if (!this.isVisible(e)) continue;
-      const i = this.items.get(e.id)!;
+      const i = s.items.get(e.id)!;
       b.minX = Math.min(b.minX, i.minX); b.minY = Math.min(b.minY, i.minY);
       b.maxX = Math.max(b.maxX, i.maxX); b.maxY = Math.max(b.maxY, i.maxY);
     }
+    const sheet = this.layouts.get(space);
+    if (sheet) return { minX: Math.min(b.minX, 0), minY: Math.min(b.minY, 0), maxX: Math.max(b.maxX, sheet.width), maxY: Math.max(b.maxY, sheet.height) };
     return Number.isFinite(b.minX) ? b : null;
   }
 
   layerOf(e: { layer: string }): Layer { return this.layers.get(e.layer) ?? DEFAULT_LAYER; }
 }
 
-type Write =
-  | { t: 'entity'; key: EntityId; value?: Entity }
-  | { t: 'layer'; key: string; value?: Layer }
-  | { t: 'block'; key: string; value?: BlockDef }
-  | { t: 'settings'; key: ''; value?: Settings }
-  | { t: 'session'; key: ''; value?: BlockSession | null };
+const paperSettings = (s: Settings): Settings => ({ ...s, units: 'mm', annoScale: 1 });
+
+const toWrite = (c: Change, value: unknown): Write => ({ t: c.t, key: c.key, ...(c.t === 'entity' && { space: c.space }), value }) as Write;
 
 function set<K, V>(map: Map<K, V>, key: K, value: V | undefined): void {
   if (value === undefined) map.delete(key); else map.set(key, value);
@@ -210,40 +305,41 @@ export class Transaction {
   private changes = new Map<string, Change>();
   private done = false;
 
-  constructor(private readonly doc: Drawing, readonly name: string, private readonly finish: (r: UndoRecord | null) => void) {}
+  constructor(private readonly doc: Drawing, readonly name: string, private readonly finish: (changes: readonly Change[] | null) => void) {}
 
   get isOpen(): boolean { return !this.done; }
 
-  add(draft: Draft): Entity {
+  add(draft: Draft, space = this.doc.active): Entity {
     const e = {
-      layer: this.doc.settings.currentLayer, color: null, linetype: null, weight: null,
+      layer: this.doc.modelSettings.currentLayer, color: null, linetype: null, weight: null,
       ...draft, id: this.doc.newId(),
     } as Entity;
-    this.write({ t: 'entity', key: e.id, after: e });
+    this.write({ t: 'entity', key: e.id, space, after: e });
     return e;
   }
 
   addMany(drafts: readonly Draft[]): Entity[] { return drafts.map((d) => this.add(d)); }
 
   replace(e: Entity): void {
-    const before = this.doc.entities.get(e.id);
-    if (!before) throw new Error(`Brak obiektu ${e.id}`);
-    if (before !== e) this.write({ t: 'entity', key: e.id, before, after: e });
+    const space = this.doc.spaceOf(e.id);
+    if (space === null) throw new Error(`Brak obiektu ${e.id}`);
+    const before = this.doc.entitiesOf(space).get(e.id)!;
+    if (before !== e) this.write({ t: 'entity', key: e.id, space, before, after: e });
   }
 
   modify(id: EntityId, fn: (e: Entity) => Entity): void {
-    const e = this.doc.entities.get(id);
-    if (e) this.replace(fn(e));
+    const space = this.doc.spaceOf(id);
+    if (space !== null) this.replace(fn(this.doc.entitiesOf(space).get(id)!));
   }
 
   erase(id: EntityId): void {
-    const before = this.doc.entities.get(id);
-    if (before) this.write({ t: 'entity', key: id, before });
+    const space = this.doc.spaceOf(id);
+    if (space !== null) this.write({ t: 'entity', key: id, space, before: this.doc.entitiesOf(space).get(id)! });
   }
 
   /** Przywraca usunięty wcześniej obiekt pod jego dawnym identyfikatorem. */
-  restore(e: Entity): void {
-    this.write({ t: 'entity', key: e.id, before: this.doc.entities.get(e.id), after: e });
+  restore(e: Entity, space = this.doc.active): void {
+    this.write({ t: 'entity', key: e.id, space, before: this.doc.entitiesOf(space).get(e.id), after: e });
   }
 
   setSession(session: BlockSession | null): void {
@@ -263,20 +359,33 @@ export class Transaction {
     this.write({ t: 'block', key: block.name, before: this.doc.blocks.get(block.name), after: block });
   }
 
+  setLayout(layout: Layout): void {
+    this.write({ t: 'layout', key: layout.id, before: this.doc.layouts.get(layout.id), after: layout });
+  }
+
+  /** Usuwa arkusz razem z tym, co na nim leży. */
+  removeLayout(id: number): void {
+    const before = this.doc.layouts.get(id);
+    if (!before) return;
+    for (const e of [...this.doc.entitiesOf(id).values()]) this.write({ t: 'entity', key: e.id, space: id, before: e });
+    this.write({ t: 'layout', key: id, before });
+  }
+
+  /** Zmienia ustawienia rysunku; dotyczą modelu, także gdy otwarty jest arkusz. */
   set(patch: Partial<Settings>): void {
-    this.write({ t: 'settings', key: '', before: this.doc.settings, after: { ...this.doc.settings, ...patch } });
+    this.write({ t: 'settings', key: '', before: this.doc.modelSettings, after: { ...this.doc.modelSettings, ...patch } });
   }
 
   commit(): void {
     if (this.done) return;
     this.done = true;
-    this.finish({ name: this.name, changes: [...this.changes.values()] });
+    this.finish([...this.changes.values()]);
   }
 
   rollback(): void {
     if (this.done) return;
     this.done = true;
-    const back = [...this.changes.values()].reverse().map((c) => ({ t: c.t, key: c.key, value: c.before }) as Write);
+    const back = [...this.changes.values()].reverse().map((c) => toWrite(c, c.before));
     if (back.length) this.doc.put(back);
     this.finish(null);
   }
@@ -289,6 +398,6 @@ export class Transaction {
     const merged = (prev ? { ...c, before: prev.before } : c) as Change;
     if (merged.before === undefined && merged.after === undefined) this.changes.delete(key);
     else this.changes.set(key, merged);
-    this.doc.put([{ t: c.t, key: c.key, value: c.after } as Write]);
+    this.doc.put([toWrite(c, c.after)]);
   }
 }

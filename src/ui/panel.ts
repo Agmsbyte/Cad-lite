@@ -1,9 +1,10 @@
 import type { Drawing, Transaction } from '../document/document';
 import { formatNumber } from '../document/dimension';
 import { insertable } from '../document/blockEdit';
+import { PAPERS, SCALES, fitModel, paperName, resizeLayout, scaleLabel } from '../document/layout';
 import { measure } from '../document/entity';
 import type { View } from '../interaction/view';
-import { DEFAULT_LAYER, type BlockDef, type Entity, type InsertEnt, type Layer, type Settings, type Units } from '../document/types';
+import { DEFAULT_LAYER, type BlockDef, type Entity, type InsertEnt, type Layer, type Layout, MODEL, type Settings, type Units } from '../document/types';
 import { DEG, dist } from '../geometry/vec';
 import type { CommandManager, Selection } from '../interaction/command';
 import { HATCHES, LINETYPES, WEIGHTS } from '../render/patterns';
@@ -12,9 +13,21 @@ import { ICONS } from './icons';
 
 const TYPE_NAMES: Record<Entity['type'], string> = {
   line: 'Linia', polyline: 'Polilinia', circle: 'Okrąg', arc: 'Łuk', ellipse: 'Elipsa', point: 'Punkt',
-  text: 'Tekst', hatch: 'Kreskowanie', dim: 'Wymiar', insert: 'Wstawienie bloku',
+  text: 'Tekst', hatch: 'Kreskowanie', dim: 'Wymiar', insert: 'Wstawienie bloku', viewport: 'Rzut',
 };
 const VARIES = '*różne*';
+
+/** Czynności, które wykonuje okno programu, a nie sam panel. */
+export interface PanelHost {
+  /** Zatwierdza to, co jest w toku (widok w rzucie), zanim panel zmieni rysunek. */
+  settle(): void;
+  adjust(id: number): void;
+  /** Pokazuje całą kartkę, np. po zmianie formatu. */
+  fit(): void;
+  plot(): void;
+  removeSheet(id: number): void;
+  copySheet(id: number): void;
+}
 
 /** Prawy panel: właściwości zaznaczenia (albo rysunku), warstwy i bloki. */
 export class Panel {
@@ -24,6 +37,7 @@ export class Panel {
   constructor(
     private readonly doc: Drawing, private readonly view: View, private readonly sel: Selection, private readonly cad: CommandManager,
     private readonly say: (m: string) => void,
+    private readonly host: PanelHost,
   ) {
     doc.onChange(() => this.update());
     sel.onChange(() => this.update());
@@ -44,7 +58,7 @@ export class Panel {
     const active = document.activeElement as HTMLElement | null;
     const id = active && this.root.contains(active) ? active.id : '';
     const top = this.root.scrollTop;
-    this.root.replaceChildren(this.sel.size ? this.selection() : this.drawing(), this.layers(), this.blocks());
+    this.root.replaceChildren(this.sel.size ? this.selection() : this.doc.layout ? this.sheet(this.doc.layout) : this.drawing(), this.layers(), this.blocks());
     this.root.scrollTop = top;
     if (id) document.getElementById(id)?.focus({ preventScroll: true });
   }
@@ -56,6 +70,7 @@ export class Panel {
 
   private change(name: string, fn: (tx: Transaction) => void): void {
     if (this.cad.active) this.cad.cancel();
+    this.host.settle();
     this.doc.transact(name, fn);
   }
 
@@ -157,8 +172,64 @@ export class Panel {
         ...xy('p-c', 'Środek', e.c, (c) => put({ ...e, c })),
         ...row('Półosie', `${f(dist(e.major, { x: 0, y: 0 }))} i ${f(dist(e.major, { x: 0, y: 0 }) * e.ratio)}`), ...totals,
       ];
+      case 'viewport': return [
+        ...this.choice('v-scale', 'Skala', String(e.scale), scaleOptions(e.scale), (v) => put({ ...e, scale: Number(v) })),
+        ...this.number('v-w', 'Szerokość', e.w, (w) => w >= 1 && put({ ...e, w }), { min: 1, digits: 2 }),
+        ...this.number('v-h', 'Wysokość', e.h, (h) => h >= 1 && put({ ...e, h }), { min: 1, digits: 2 }),
+        ...this.check('v-border', 'Drukuj obrys', e.border, (border) => put({ ...e, border })),
+        h('div', { class: 'buttons wide' },
+          h('button', { type: 'button', class: 'btn main', onclick: () => this.host.adjust(e.id) }, 'Ustaw widok'),
+          h('button', { type: 'button', class: 'btn', onclick: () => put({ ...e, ...fitModel(this.doc, e) }) }, 'Cały rysunek')),
+        h('label', { class: 'top' }, 'Warstwy w rzucie'),
+        h('div', { class: 'checks' }, ...[...this.doc.layers.values()].map((l) => {
+          const box = h('input', { type: 'checkbox', checked: l.visible && !e.hidden.includes(l.name), disabled: !l.visible, onchange: () => put({ ...e, hidden: box.checked ? e.hidden.filter((n) => n !== l.name) : [...e.hidden, l.name] }) });
+          return h('label', { title: l.visible ? '' : 'Warstwa jest ukryta w całym rysunku' }, box, l.name);
+        })),
+      ];
       case 'point': return xy('p-p', 'Punkt', e.p, (p) => put({ ...e, p }));
     }
+  }
+
+  private check(id: string, label: string, value: boolean, set: (v: boolean) => void): Node[] {
+    const box = h('input', { id, type: 'checkbox', checked: value, onchange: () => set(box.checked) });
+    return [h('label', { htmlFor: id }, label), box];
+  }
+
+  /** Na arkuszu bez zaznaczenia panel pokazuje kartkę i pola tabelki. */
+  private sheet(l: Layout): HTMLElement {
+    const set = (patch: Partial<Layout>) => this.change('Arkusz', (tx) => tx.setLayout({ ...l, ...patch }));
+    const size = (patch: Pick<Partial<Layout>, 'width' | 'height' | 'frame'>) => {
+      this.change('Format arkusza', (tx) => resizeLayout(this.doc, tx, l, patch));
+      if (patch.width) this.host.fit();
+    };
+    const text = (id: string, label: string, value: string, key: 'title' | 'author' | 'date'): Node[] => {
+      const t = h('input', { id, value, maxlength: 80, autocomplete: 'off', onchange: () => set({ [key]: t.value }), onkeydown: (e: KeyboardEvent) => { if (e.key === 'Enter') t.blur(); } });
+      return [h('label', { htmlFor: id }, label), t];
+    };
+    const name = h('input', {
+      id: 's-name', value: l.name, maxlength: 60, autocomplete: 'off', onkeydown: (e: KeyboardEvent) => { if (e.key === 'Enter') name.blur(); },
+      onchange: () => {
+        const to = name.value.trim();
+        const taken = this.doc.layoutList.some((o) => o.id !== l.id && o.name.toLowerCase() === to.toLowerCase());
+        if (!to || taken || to.toLowerCase() === 'model') { if (to) this.say(`Nazwa „${to}” jest już zajęta`); name.value = l.name; } else set({ name: to });
+      },
+    });
+    const wide = l.width >= l.height;
+    const paper = paperName(l.width, l.height);
+    return h('section', {},
+      h('h2', {}, 'Arkusz', h('button', { type: 'button', onclick: () => this.host.plot() }, 'Zapisz PDF')),
+      h('div', { class: 'fields' },
+        h('label', { htmlFor: 's-name' }, 'Nazwa'), name,
+        ...this.choice('s-paper', 'Format', paper, Object.keys(PAPERS).map((p) => [p, p] as const), (p) => { const [a, b] = PAPERS[p]!; size(wide ? { width: b, height: a } : { width: a, height: b }); }),
+        ...this.choice('s-dir', 'Orientacja', wide ? 'h' : 'v', [['h', 'Pozioma'], ['v', 'Pionowa']], (v) => (v === 'h') !== wide && size({ width: l.height, height: l.width })),
+        ...this.check('s-frame', 'Ramka i tabelka', l.frame, (frame) => size({ frame })),
+        ...(l.frame ? [...text('s-title', 'Tytuł', l.title, 'title'), ...text('s-author', 'Autor', l.author, 'author'), ...text('s-date', 'Data', l.date, 'date')] : []),
+      ),
+      h('div', { class: 'buttons' },
+        h('button', { type: 'button', class: 'btn main', onclick: () => this.cad.run('MVIEW') }, 'Dodaj rzut'),
+        h('button', { type: 'button', class: 'btn', onclick: () => this.host.copySheet(l.id) }, 'Powiel arkusz'),
+        h('button', { type: 'button', class: 'btn', onclick: () => this.host.removeSheet(l.id) }, 'Usuń arkusz')),
+      h('p', {}, 'Dwukliknij rzut, żeby ustawić w nim widok i skalę. Kliknij jego obrys, żeby wybrać warstwy albo zmienić rozmiar.'));
   }
 
   /** Bez zaznaczenia panel pokazuje ustawienia rysunku. */
@@ -230,7 +301,10 @@ export class Panel {
     this.change('Zmiana nazwy warstwy', (tx) => {
       const move = (e: Entity): Entity => (e.layer === l.name ? { ...e, layer: to } : e);
       tx.setLayer({ ...l, name: to });
-      for (const e of [...this.doc.entities.values()]) if (e.layer === l.name) tx.replace(move(e));
+      for (const e of [...this.doc.everything()]) {
+        const next = move(e);
+        tx.replace(next.type === 'viewport' && next.hidden.includes(l.name) ? { ...next, hidden: next.hidden.map((n) => (n === l.name ? to : n)) } : next);
+      }
       for (const b of [...this.doc.blocks.values()]) if (b.entities.some((e) => e.layer === l.name)) tx.setBlock({ ...b, entities: b.entities.map(move) });
       const { session } = this.doc;
       if (session?.insert?.layer === l.name) tx.setSession({ ...session, insert: { ...session.insert, layer: to } });
@@ -240,18 +314,25 @@ export class Panel {
   }
 
   private removeLayer(l: Layer): void {
-    const n = [...this.doc.entities.values()].filter((e) => e.layer === l.name).length;
+    const n = [...this.doc.everything()].filter((e) => e.layer === l.name).length;
     if (n || this.doc.session?.insert?.layer === l.name || this.inBlocks((b) => b.entities.some((e) => e.layer === l.name))) { this.say(`Warstwa „${l.name}” nie jest pusta. Najpierw przenieś lub usuń jej obiekty`); return; }
-    this.change('Usunięcie warstwy', (tx) => { tx.set({ currentLayer: '0' }); tx.removeLayer(l.name); });
+    this.change('Usunięcie warstwy', (tx) => {
+      tx.set({ currentLayer: '0' });
+      for (const e of [...this.doc.everything()]) if (e.type === 'viewport' && e.hidden.includes(l.name)) tx.replace({ ...e, hidden: e.hidden.filter((n) => n !== l.name) });
+      tx.removeLayer(l.name);
+    });
   }
 
   // ── Bloki ─────────────────────────────────────────────────────────────────
 
   /** Otwiera wstawienie najbliższe środka widoku, a gdy blok nie ma wstawień, samą definicję. */
   private editBlock(name: string): void {
+    this.host.settle();
+    const mine = (e: Entity): e is InsertEnt => e.type === 'insert' && e.block === name && this.doc.isEditable(e);
+    // Na arkuszu bez tego bloku przechodzimy do modelu, bo tam najpewniej stoi.
+    if (![...this.doc.entities.values()].some(mine)) this.doc.activate(MODEL);
     const { center } = this.view;
-    const near = [...this.doc.entities.values()]
-      .filter((e): e is InsertEnt => e.type === 'insert' && e.block === name && this.doc.isEditable(e))
+    const near = [...this.doc.entities.values()].filter(mine)
       .reduce<InsertEnt | null>((a, e) => (a && dist(a.p, center) <= dist(e.p, center) ? a : e), null);
     if (near) this.sel.replace([near.id]);
     else { this.sel.clear(); this.cad.vars['editBlock'] = name; }
@@ -261,7 +342,7 @@ export class Panel {
   private blocks(): HTMLElement {
     const list = [...this.doc.blocks.values()];
     const uses = new Map<string, number>();
-    for (const e of this.doc.entities.values()) if (e.type === 'insert') uses.set(e.block, (uses.get(e.block) ?? 0) + 1);
+    for (const e of this.doc.everything()) if (e.type === 'insert') uses.set(e.block, (uses.get(e.block) ?? 0) + 1);
     return h('section', {},
       h('h2', {}, 'Bloki', h('button', { type: 'button', onclick: () => this.cad.run('BLOCK') }, 'Utwórz')),
       list.length
@@ -273,6 +354,8 @@ export class Panel {
         : h('p', {}, 'Zaznacz obiekty i wybierz „Utwórz”, żeby używać ich wielokrotnie.'));
   }
 }
+
+const scaleOptions = (now: number): (readonly [string, string])[] => [...new Set([...SCALES, now])].sort((a, b) => a - b).map((s) => [String(s), scaleLabel(s)] as const);
 
 const pl = (n: number): string => String(Number(n.toPrecision(12))).replace('.', ',');
 const toHex = (c: string): string => (c === 'fg' ? (matchMedia('(prefers-color-scheme: dark)').matches ? '#ffffff' : '#000000') : c);

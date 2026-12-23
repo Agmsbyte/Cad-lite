@@ -111,7 +111,7 @@ describe('DXF', () => {
   }, 60000);
 
   const dir = new URL('./fixtures/', import.meta.url);
-  const files = existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('.dxf')) : [];
+  const files = existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('.dxf') && existsSync(new URL(f.replace('.dxf', '.json'), dir))) : [];
   for (const f of files) it(`wczytuje ${f} z ezdxf`, () => {
     const buf = readFileSync(new URL(f, dir));
     const expected = JSON.parse(readFileSync(new URL(f.replace('.dxf', '.json'), dir), 'utf8')) as { types: Record<string, number>; box: number[]; text: string };
@@ -154,7 +154,7 @@ describe('druk', () => {
     expect(clipPolygon([20, 20, 30, 20, 30, 30], { minX: 0, minY: 0, maxX: 10, maxY: 10 })).toHaveLength(0);
   });
   it('tworzy plik PDF', async () => {
-    const pdf = await writePdf(layoutPage(fullDrawing(), opts), 'Kołnierz');
+    const pdf = await writePdf([layoutPage(fullDrawing(), opts)], 'Kołnierz');
     const s = new TextDecoder('latin1').decode(pdf);
     expect(s.startsWith('%PDF-1.4')).toBe(true);
     expect(s).toContain('/MediaBox [0 0 1190.551 841.89]');

@@ -1,7 +1,7 @@
 import { type Mat, IDENTITY, inverse } from '../geometry/mat';
 import type { Drawing, Transaction } from './document';
 import { insertMatrix, strip, transform } from './entity';
-import type { BlockDef, Entity, EntityId, InsertEnt } from './types';
+import { type BlockDef, type Entity, type EntityId, type InsertEnt, MODEL, type Sheet } from './types';
 
 /**
  * Trwająca edycja bloku w miejscu. Zawartość definicji leży wtedy na rysunku jako zwykłe obiekty,
@@ -10,6 +10,8 @@ import type { BlockDef, Entity, EntityId, InsertEnt } from './types';
  */
 export interface BlockSession {
   readonly block: string;
+  /** Model albo arkusz, na którym otwarto blok. */
+  readonly space: number;
   /** Edytowane wstawienie, zdjęte z rysunku na czas edycji; null, gdy blok nie ma wstawień. */
   readonly insert: InsertEnt | null;
   readonly firstId: EntityId;
@@ -42,7 +44,7 @@ export function beginBlockEdit(doc: Drawing, tx: Transaction, block: string, ins
   const even = insert && isStretched(insert) ? { ...insert, sy: Math.abs(insert.sx) * Math.sign(insert.sy) } : insert;
   const matrix = even ? insertMatrix(even, def.base) : IDENTITY;
   const source = new Map<EntityId, { placed: Entity; original: Entity }>();
-  tx.setSession({ block, insert, firstId: doc.nextEntityId, matrix, source });
+  tx.setSession({ block, space: doc.active, insert, firstId: doc.nextEntityId, matrix, source });
   if (insert) tx.erase(insert.id);
   for (const original of def.entities) {
     const placed = tx.add(strip(transform(original, matrix)));
@@ -51,7 +53,7 @@ export function beginBlockEdit(doc: Drawing, tx: Transaction, block: string, ins
 }
 
 const contents = (doc: Drawing, s: BlockSession): Entity[] =>
-  [...doc.entities.values()].filter((e) => e.id >= s.firstId).sort((a, b) => a.id - b.id);
+  [...doc.entitiesOf(s.space).values()].filter((e) => e.id >= s.firstId).sort((a, b) => a.id - b.id);
 
 /** Powód, dla którego bloku nie da się teraz zapisać, albo null. */
 export function blockProblem(doc: Drawing): string | null {
@@ -83,15 +85,22 @@ export function endBlockEdit(doc: Drawing, tx: Transaction, save: boolean): void
   tx.setSession(null);
   for (const e of list) tx.erase(e.id);
   if (def) tx.setBlock(def);
-  if (s.insert) tx.restore(s.insert);
+  if (s.insert) tx.restore(s.insert, s.space);
 }
 
 /** Rysunek w postaci, jaką miałby po zapisaniu bloku; tak wygląda plik i kopia robocza. */
-export function settled(doc: Drawing): { entities: Entity[]; blocks: BlockDef[] } {
+export function settled(doc: Drawing): { entities: Entity[]; blocks: BlockDef[]; layouts: Sheet[] } {
   const s = doc.session;
-  if (!s) return { entities: [...doc.entities.values()], blocks: [...doc.blocks.values()] };
-  const def = blockProblem(doc) ? null : rebuilt(doc, s);
-  const entities = [...doc.entities.values()].filter((e) => e.id < s.firstId);
-  if (s.insert) entities.push(s.insert);
-  return { entities, blocks: [...doc.blocks.values()].map((b) => (def && b.name === s.block ? def : b)) };
+  const def = s && !blockProblem(doc) ? rebuilt(doc, s) : null;
+  const list = (space: number): Entity[] => {
+    const all = [...doc.entitiesOf(space).values()];
+    const kept = s?.space === space ? [...all.filter((e) => e.id < s.firstId), ...(s.insert ? [s.insert] : [])] : all;
+    // Kolejność w mapie zmienia się po undo; w pliku liczy się kolejność powstawania.
+    return kept.sort((a, b) => a.id - b.id);
+  };
+  return {
+    entities: list(MODEL),
+    blocks: [...doc.blocks.values()].map((b) => (def && b.name === def.name ? def : b)),
+    layouts: doc.layoutList.map((l) => ({ ...l, entities: list(l.id) })),
+  };
 }

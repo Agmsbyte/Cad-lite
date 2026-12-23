@@ -3,9 +3,10 @@ import { type Vec, DEG, TAU, add, dist, len, mul, normAngle, perp, polar, sub } 
 import { isEmpty } from '../geometry/bbox';
 import { dimShape, dimValue } from '../document/dimension';
 import type { Drawing } from '../document/document';
-import { explode } from '../document/entity';
+import { type Context, explode } from '../document/entity';
+import { layoutFrame, viewportFactor } from '../document/layout';
 import { LINE_SPACING } from '../document/strokeFont';
-import { type BlockDef, type DimEnt, type Entity, type HatchEnt, type Units, paperUnit } from '../document/types';
+import { type BlockDef, DEFAULT_LAYER, type DimEnt, type Entity, type HatchEnt, type Layout, MODEL, type Units, paperUnit } from '../document/types';
 import { HATCHES, LINETYPES } from '../render/patterns';
 import { colorToAci } from './aci';
 
@@ -13,6 +14,9 @@ import { colorToAci } from './aci';
 export const APP = 'CADLITE';
 /** Nazwa z plików zapisanych przed zmianą nazwy programu. */
 export const OLD_APP = 'KRESKA';
+/** Znak ramki arkusza w danych rozszerzonych. */
+export const FRAME_MARK = 'RAMKA';
+export const NO_PLOT = 'Defpoints';
 const INSUNITS: Record<Units, number> = { mm: 4, cm: 5, m: 6 };
 /** Dopuszczalne grubości linii w DXF, w setnych milimetra. */
 const LW = [0, 5, 9, 13, 15, 18, 20, 25, 30, 35, 40, 50, 53, 60, 70, 80, 90, 100, 106, 120, 140, 158, 200, 211];
@@ -32,8 +36,18 @@ class Writer {
   private readonly records = new Map<string, string>();
   private dimBlocks: { name: string; def: BlockDef }[] = [];
   private dimNames = new Map<DimEnt, string>();
+  private readonly layerHandles = new Map<string, string>();
+  private readonly sheets: SheetOut[];
 
-  constructor(private readonly doc: Drawing) {}
+  constructor(private readonly doc: Drawing) {
+    // Każdy plik ma co najmniej jeden arkusz, bo tego oczekują inne programy; pusty przy imporcie pomijamy.
+    const list = doc.layoutList;
+    const blank: Layout = { id: -1, name: 'Layout1', order: 1, width: 420, height: 297, frame: false, title: '', author: '', date: '' };
+    this.sheets = (list.length ? list : [blank]).map((layout, i) => ({
+      layout, block: i ? `*Paper_Space${i - 1}` : '*Paper_Space', handle: this.handle(), viewport: this.handle(),
+      entities: list.length ? [...doc.entitiesOf(layout.id).values()].sort((a, b) => a.id - b.id) : [],
+    }));
+  }
 
   private handle(): string { return (this.next++).toString(16).toUpperCase(); }
   private g(code: number, value: string | number): void {
@@ -51,17 +65,19 @@ class Writer {
     const { doc } = this;
     // Wymiary dostają anonimowe bloki *D z gotowym wyglądem, bo tego oczekują inne programy.
     let n = 1;
-    const collect = (list: Iterable<Entity>) => {
+    const collect = (list: Iterable<Entity>, ctx: Context) => {
       for (const e of list) {
         if (e.type !== 'dim') continue;
         const name = `*D${n++}`;
         this.dimNames.set(e, name);
-        const parts = (explode(e, doc) ?? []).map((d, i) => ({ layer: e.layer, color: null, linetype: null, weight: null, ...d, id: i }) as Entity);
+        const parts = (explode(e, ctx) ?? []).map((d, i) => ({ layer: e.layer, color: null, linetype: null, weight: null, ...d, id: i }) as Entity);
         this.dimBlocks.push({ name, def: { name, base: { x: 0, y: 0 }, entities: parts } });
       }
     };
-    collect(doc.entities.values());
-    for (const b of doc.blocks.values()) collect(b.entities);
+    const base = doc.contextOf(MODEL);
+    collect(doc.entitiesOf(MODEL).values(), base);
+    for (const b of doc.blocks.values()) collect(b.entities, base);
+    for (const s of this.sheets) collect(s.entities, doc.contextOf(s.layout.id));
 
     this.header();
     this.g(0, 'SECTION'); this.g(2, 'CLASSES'); this.g(0, 'ENDSEC');
@@ -69,7 +85,9 @@ class Writer {
     this.blocks();
     this.g(0, 'SECTION'); this.g(2, 'ENTITIES');
     const model = this.records.get('*Model_Space')!;
-    for (const e of doc.entities.values()) this.entity(e, model);
+    for (const e of doc.entitiesOf(MODEL).values()) this.entity(e, model);
+    // Zawartość pierwszego arkusza leży w sekcji ENTITIES, pozostałych w ich blokach.
+    this.sheet(this.sheets[0]!);
     this.g(0, 'ENDSEC');
     this.objects();
     this.g(0, 'EOF');
@@ -78,8 +96,8 @@ class Writer {
   }
 
   private header(): void {
-    const { settings } = this.doc;
-    const ext = this.doc.extents();
+    const settings = this.doc.modelSettings;
+    const ext = this.doc.extents(MODEL);
     const u = paperUnit(settings);
     this.g(0, 'SECTION'); this.g(2, 'HEADER');
     const v = (name: string, fn: () => void) => { this.g(9, name); fn(); };
@@ -98,6 +116,8 @@ class Writer {
     v('$DIMTXT', () => this.real(40, settings.dimText));
     v('$DIMSTYLE', () => this.g(2, 'Standard'));
     v('$DIMDEC', () => this.g(70, settings.decimals));
+    v('$TILEMODE', () => this.g(70, 1));
+    v('$PSLTSCALE', () => this.g(70, 1));
     v('$MEASUREMENT', () => this.g(70, 1));
     v('$INSUNITS', () => this.g(70, INSUNITS[settings.units]));
     v('$LWDISPLAY', () => this.g(290, 1));
@@ -120,8 +140,8 @@ class Writer {
 
   private tables(): void {
     const { doc } = this;
-    const { settings } = doc;
-    const ext = doc.extents() ?? { minX: 0, minY: 0, maxX: 420, maxY: 297 };
+    const settings = doc.modelSettings;
+    const ext = doc.extents(MODEL) ?? { minX: 0, minY: 0, maxX: 420, maxY: 297 };
     this.g(0, 'SECTION'); this.g(2, 'TABLES');
 
     this.table('VPORT', 1, (o) => {
@@ -149,9 +169,12 @@ class Writer {
       }
     });
 
-    this.table('LAYER', doc.layers.size, (o) => {
-      for (const l of doc.layers.values()) {
-        this.record('LAYER', o, 'AcDbLayerTableRecord', l.name);
+    // Niedrukowane obrysy rzutów trafiają na Defpoints, warstwę, której programy CAD nie drukują.
+    const layers = [...doc.layers.values()];
+    if (!doc.layers.has(NO_PLOT) && this.sheets.some((s) => s.entities.some((e) => e.type === 'viewport' && !e.border))) layers.push({ ...DEFAULT_LAYER, name: NO_PLOT, print: false });
+    this.table('LAYER', layers.length, (o) => {
+      for (const l of layers) {
+        this.layerHandles.set(l.name, this.record('LAYER', o, 'AcDbLayerTableRecord', l.name));
         this.g(70, l.locked ? 4 : 0);
         this.g(62, l.visible ? colorToAci(l.color) : -colorToAci(l.color));
         if (l.color !== 'fg') this.g(420, Number.parseInt(l.color.slice(1), 16));
@@ -179,47 +202,95 @@ class Writer {
     this.g(78, 8); this.g(271, settings.decimals); this.g(278, 46);
     this.g(0, 'ENDTAB');
 
-    const names = ['*Model_Space', '*Paper_Space', ...doc.blocks.keys(), ...this.dimBlocks.map((b) => b.name)];
+    this.modelLayout = this.handle();
+    const layouts = new Map([['*Model_Space', this.modelLayout], ...this.sheets.map((s) => [s.block, s.handle] as const)]);
+    const names = ['*Model_Space', ...this.sheets.map((s) => s.block), ...doc.blocks.keys(), ...this.dimBlocks.map((b) => b.name)];
     this.table('BLOCK_RECORD', names.length, (o) => {
       for (const n of names) {
         this.records.set(n, this.record('BLOCK_RECORD', o, 'AcDbBlockTableRecord', n));
-        this.g(340, '0');
+        this.g(340, layouts.get(n) ?? '0');
       }
     });
     this.g(0, 'ENDSEC');
   }
 
+  private modelLayout = '';
+
   private blocks(): void {
     this.g(0, 'SECTION'); this.g(2, 'BLOCKS');
     const origin = { x: 0, y: 0 };
     const all: BlockDef[] = [
-      { name: '*Model_Space', base: origin, entities: [] }, { name: '*Paper_Space', base: origin, entities: [] },
+      { name: '*Model_Space', base: origin, entities: [] }, ...this.sheets.map((s) => ({ name: s.block, base: origin, entities: [] })),
       ...this.doc.blocks.values(), ...this.dimBlocks.map((b) => b.def),
     ];
     for (const b of all) {
       const owner = this.records.get(b.name)!;
       this.g(0, 'BLOCK'); this.g(5, this.handle()); this.g(330, owner); this.g(100, 'AcDbEntity');
-      if (b.name === '*Paper_Space') this.g(67, 1);
+      if (b.name.startsWith('*Paper_Space')) this.g(67, 1);
       this.g(8, '0'); this.g(100, 'AcDbBlockBegin');
       this.g(2, encode(b.name)); this.g(70, b.name.startsWith('*D') ? 1 : 0); this.pt(10, b.base); this.g(3, encode(b.name)); this.g(1, '');
       for (const e of b.entities) this.entity(e, owner);
+      const sheet = this.sheets.findIndex((s) => s.block === b.name);
+      if (sheet > 0) this.sheet(this.sheets[sheet]!);
       this.g(0, 'ENDBLK'); this.g(5, this.handle()); this.g(330, owner); this.g(100, 'AcDbEntity');
-      if (b.name === '*Paper_Space') this.g(67, 1);
+      if (b.name.startsWith('*Paper_Space')) this.g(67, 1);
       this.g(8, '0'); this.g(100, 'AcDbBlockEnd');
     }
     this.g(0, 'ENDSEC');
   }
 
+  private onPaper = false;
+
+  /** Obiekty arkusza: główne okno (wymagane przez format), rzuty, rysunek na papierze i ramka. */
+  private sheet(s: SheetOut): void {
+    const owner = this.records.get(s.block)!;
+    const { layout } = s;
+    this.onPaper = true;
+    const c = { x: layout.width / 2, y: layout.height / 2 };
+    this.window(s.viewport, owner, '0', { p: c, w: layout.width * 1.1, h: layout.height * 1.1, center: c, height: layout.height * 1.1, hidden: [] }, 1);
+    let id = 2;
+    for (const e of s.entities) {
+      if (e.type !== 'viewport') { this.entity(e, owner, layout.id); continue; }
+      const factor = viewportFactor(e, this.doc.modelSettings);
+      this.window(this.handle(), owner, e.border ? e.layer : NO_PLOT, { p: e.p, w: e.w, h: e.h, center: e.center, height: e.h / factor, hidden: e.hidden }, id++);
+      this.g(1001, APP); this.g(1000, encode(e.layer)); this.g(1070, e.border ? 1 : 0);
+    }
+    const frame = layout.id > 0 ? layoutFrame(this.doc, layout) : [];
+    for (const d of frame) {
+      this.entity({ color: null, linetype: null, weight: null, ...d, layer: '0', id: 0 } as Entity, owner, layout.id);
+      // Po tym znaku nasz import odróżnia ramkę arkusza od zwykłych linii.
+      this.g(1001, APP); this.g(1000, FRAME_MARK);
+    }
+    this.onPaper = false;
+  }
+
+  private window(handle: string, owner: string, layer: string, w: { p: Vec; w: number; h: number; center: Vec; height: number; hidden: readonly string[] }, id: number): void {
+    this.g(0, 'VIEWPORT'); this.g(5, handle); this.g(330, owner); this.g(100, 'AcDbEntity'); this.g(67, 1); this.g(8, encode(layer));
+    this.g(100, 'AcDbViewport');
+    const two = (code: number, p: Vec) => { this.real(code, p.x); this.real(code + 10, p.y); };
+    this.pt(10, w.p); this.real(40, w.w); this.real(41, w.h); this.g(68, id); this.g(69, id);
+    two(12, w.center); two(13, { x: 0, y: 0 }); two(14, { x: 10, y: 10 }); two(15, { x: 10, y: 10 });
+    this.real(16, 0); this.real(26, 0); this.real(36, 1); this.pt(17, { x: 0, y: 0 });
+    this.real(42, 50); this.real(43, 0); this.real(44, 0); this.real(45, w.height); this.real(50, 0); this.real(51, 0); this.g(72, 1000);
+    for (const name of w.hidden) { const h = this.layerHandles.get(name); if (h) this.g(331, h); }
+    this.g(90, 32768 + (id > 1 ? 16384 : 0)); this.g(1, ''); this.g(281, 0); this.g(71, 1); this.g(74, 0);
+    this.pt(110, { x: 0, y: 0 }); this.pt(111, { x: 1, y: 0 }); this.pt(112, { x: 0, y: 1 }); this.g(79, 0); this.real(146, 0);
+  }
+
   private common(type: string, e: Entity, owner: string, cls: string | null): void {
-    this.g(0, type); this.g(5, this.handle()); this.g(330, owner); this.g(100, 'AcDbEntity'); this.g(8, encode(e.layer));
+    this.g(0, type); this.g(5, this.handle()); this.g(330, owner); this.g(100, 'AcDbEntity');
+    if (this.onPaper) this.g(67, 1);
+    this.g(8, encode(e.layer));
     if (e.linetype) this.g(6, linetypeName(e.linetype));
     if (e.color) { this.g(62, colorToAci(e.color)); if (e.color !== 'fg') this.g(420, Number.parseInt(e.color.slice(1), 16)); }
     if (e.weight !== null) this.g(370, lineweight(e.weight));
     if (cls) this.g(100, cls);
   }
 
-  private entity(e: Entity, owner: string): void {
+  private entity(e: Entity, owner: string, space = MODEL): void {
     switch (e.type) {
+      // Rzuty zapisuje sheet(); poza arkuszem nie mają znaczenia.
+      case 'viewport': return;
       case 'line': this.common('LINE', e, owner, 'AcDbLine'); this.pt(10, e.a); this.pt(11, e.b); return;
       case 'point': this.common('POINT', e, owner, 'AcDbPoint'); this.pt(10, e.p); return;
       case 'circle': this.common('CIRCLE', e, owner, 'AcDbCircle'); this.pt(10, e.c); this.real(40, e.r); return;
@@ -272,7 +343,7 @@ class Writer {
         this.real(41, e.sx); this.real(42, e.sy); this.real(43, 1); this.real(50, e.rot / DEG);
         return;
       case 'hatch': this.hatch(e, owner); return;
-      case 'dim': this.dimension(e, owner);
+      case 'dim': this.dimension(e, owner, space);
     }
   }
 
@@ -305,8 +376,8 @@ class Writer {
     this.g(98, 0);
   }
 
-  private dimension(e: DimEnt, owner: string): void {
-    const shape = dimShape(e, this.doc.settings);
+  private dimension(e: DimEnt, owner: string, space: number): void {
+    const shape = dimShape(e, this.doc.contextOf(space).settings);
     this.common('DIMENSION', e, owner, 'AcDbDimension');
     this.g(2, this.dimNames.get(e)!);
     const kind = { linear: 0, aligned: 1, diameter: 3, radius: 4, angular: 5 }[e.kind];
@@ -340,14 +411,42 @@ class Writer {
       this.g(0, 'DICTIONARY'); this.g(5, h); this.g(330, owner); this.g(100, 'AcDbDictionary'); this.g(281, 1);
       for (const [k, v] of items) { this.g(3, k); this.g(350, v); }
     };
-    dict(root, '0', [['ACAD_GROUP', group], ['ACAD_PLOTSTYLENAME', styles]]);
+    const layouts = this.handle();
+    dict(root, '0', [['ACAD_GROUP', group], ['ACAD_LAYOUT', layouts], ['ACAD_PLOTSTYLENAME', styles]]);
     dict(group, root, []);
+    dict(layouts, root, [['Model', this.modelLayout], ...this.sheets.map((s): [string, string] => [encode(s.layout.name), s.handle])]);
+    this.layoutObject(this.modelLayout, layouts, 'Model', 0, this.sheets[0]!.layout, '*Model_Space', null);
+    this.sheets.forEach((s, i) => this.layoutObject(s.handle, layouts, s.layout.name, i + 1, s.layout, s.block, s));
     this.g(0, 'ACDBDICTIONARYWDFLT'); this.g(5, styles); this.g(330, root); this.g(100, 'AcDbDictionary'); this.g(281, 1);
     this.g(3, 'Normal'); this.g(350, plot); this.g(100, 'AcDbDictionaryWithDefault'); this.g(340, plot);
     this.g(0, 'ACDBPLACEHOLDER'); this.g(5, plot); this.g(330, styles);
     this.g(0, 'ENDSEC');
   }
+
+  private layoutObject(handle: string, owner: string, name: string, tab: number, size: Layout, block: string, sheet: SheetOut | null): void {
+    const { width, height } = size;
+    const list = (codes: readonly number[], n: number) => { for (const c of codes) this.real(c, n); };
+    this.g(0, 'LAYOUT'); this.g(5, handle); this.g(330, owner);
+    this.g(100, 'AcDbPlotSettings'); this.g(1, ''); this.g(2, 'none_device');
+    this.g(4, `Cad-lite_(${width.toFixed(2)}_x_${height.toFixed(2)}_MM)`); this.g(6, '');
+    list([40, 41, 42, 43], 0); this.real(44, width); this.real(45, height); list([46, 47, 48, 49, 140, 141], 0); list([142, 143], 1);
+    this.g(70, sheet ? 688 : 1712); this.g(72, 1); this.g(73, 0); this.g(74, sheet ? 5 : 0); this.g(7, ''); this.g(75, 16); this.g(76, 0); this.g(77, 2); this.g(78, 300);
+    this.real(147, 1); list([148, 149], 0);
+    this.g(100, 'AcDbLayout'); this.g(1, encode(name)); this.g(70, 1); this.g(71, tab);
+    this.real(10, 0); this.real(20, 0); this.real(11, width); this.real(21, height); this.pt(12, { x: 0, y: 0 });
+    list([14, 24, 34], 1e20); list([15, 25, 35], -1e20); this.real(146, 0);
+    this.pt(13, { x: 0, y: 0 }); this.pt(16, { x: 1, y: 0 }); this.pt(17, { x: 0, y: 1 }); this.g(76, 0);
+    this.g(330, this.records.get(block)!);
+    if (sheet) this.g(331, sheet.viewport);
+    if (sheet && sheet.layout.id > 0) {
+      const l = sheet.layout;
+      this.g(1001, APP); this.g(1070, l.frame ? 1 : 0);
+      for (const s of [l.title, l.author, l.date]) this.g(1000, encode(s).slice(0, 250));
+    }
+  }
 }
+
+interface SheetOut { layout: Layout; block: string; handle: string; viewport: string; entities: Entity[] }
 
 const linetypeName = (n: string): string => (n === 'CONTINUOUS' ? 'Continuous' : n);
 const lineweight = (mm: number): number => LW.reduce((a, b) => (Math.abs(b - mm * 100) < Math.abs(a - mm * 100) ? b : a));

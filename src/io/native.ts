@@ -1,4 +1,4 @@
-import { type BlockDef, DEFAULT_LAYER, DEFAULT_SETTINGS, type Entity, type Layer, type Settings } from '../document/types';
+import { type BlockDef, DEFAULT_LAYER, DEFAULT_SETTINGS, type Entity, type Layer, type Settings, type Sheet } from '../document/types';
 import { settled } from '../document/blockEdit';
 import type { Drawing } from '../document/document';
 
@@ -6,19 +6,20 @@ import type { Drawing } from '../document/document';
 export const MAGIC = 'cad-lite';
 /** Program nazywał się wcześniej Kreska; jego pliki mają tę samą budowę i nadal się otwierają. */
 const OLD_MAGIC = 'kreska';
-export const VERSION = 1;
+export const VERSION = 2;
 export const EXTENSION = '.cadlite';
 
-export interface DrawingData { settings: Settings; layers: Layer[]; blocks: BlockDef[]; entities: Entity[] }
+export interface DrawingData { settings: Settings; layers: Layer[]; blocks: BlockDef[]; entities: Entity[]; layouts: Sheet[] }
 
 type Raw = Record<string, unknown>;
 /** migrations[n] zamienia dane w wersji n na wersję n + 1. */
-const migrations: Record<number, (raw: Raw) => Raw> = {};
+const migrations: Record<number, (raw: Raw) => Raw> = {
+  // Wersja 2 dodała arkusze.
+  1: (raw) => ({ ...raw, layouts: [] }),
+};
 
 export function snapshot(doc: Drawing): DrawingData {
-  const { entities, blocks } = settled(doc);
-  // Kolejność w mapie zmienia się po undo; w pliku liczy się kolejność powstawania.
-  return { settings: doc.settings, layers: [...doc.layers.values()], blocks, entities: entities.sort((a, b) => a.id - b.id) };
+  return { settings: doc.modelSettings, layers: [...doc.layers.values()], ...settled(doc) };
 }
 
 export const save = (doc: Drawing): string => JSON.stringify({ format: MAGIC, version: VERSION, ...snapshot(doc) });
@@ -42,8 +43,12 @@ export function parse(text: string): DrawingData {
     blocks: list('blocks').filter((b) => typeof b['name'] === 'string' && Array.isArray(b['entities']) && isVec(b['base']))
       .map((b) => ({ ...b, entities: (b['entities'] as Raw[]).filter(isEntity) }) as unknown as BlockDef),
     entities,
+    layouts: list('layouts').filter(isLayout).map((l) => ({ ...l, entities: (l['entities'] as unknown[]).filter(isEntity) }) as unknown as Sheet),
   };
 }
+
+const isLayout = (l: Raw): boolean => num(l['id']) && (l['id'] as number) > 0 && num(l['order']) && (l['width'] as number) > 0 && (l['height'] as number) > 0
+  && ['name', 'title', 'author', 'date'].every((k) => typeof l[k] === 'string') && typeof l['frame'] === 'boolean' && Array.isArray(l['entities']);
 
 const num = (x: unknown): boolean => typeof x === 'number' && Number.isFinite(x);
 const isVec = (x: unknown): boolean => !!x && num((x as Raw)['x']) && num((x as Raw)['y']);
@@ -61,6 +66,7 @@ const SHAPE: Record<Entity['type'], (e: Raw) => boolean> = {
   hatch: (e) => Array.isArray(e['loops']) && (e['loops'] as unknown[]).every(isPath) && num(e['scale']) && num(e['angle']) && typeof e['pattern'] === 'string',
   dim: (e) => isVec(e['a']) && isVec(e['b']) && isVec(e['at']) && ['linear', 'aligned', 'radius', 'diameter', 'angular'].includes(e['kind'] as string),
   insert: (e) => isVec(e['p']) && typeof e['block'] === 'string' && num(e['sx']) && num(e['sy']) && num(e['rot']),
+  viewport: (e) => isVec(e['p']) && isVec(e['center']) && ['w', 'h', 'scale'].every((k) => num(e[k]) && (e[k] as number) > 0) && Array.isArray(e['hidden']) && typeof e['border'] === 'boolean',
 };
 
 export function isEntity(x: unknown): x is Entity {

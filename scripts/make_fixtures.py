@@ -52,3 +52,21 @@ for version in ("R12", "R2000", "R2010", "R2018"):
     doc.saveas(OUT / f"{name}.dxf")
     (OUT / f"{name}.json").write_text(json.dumps({"types": types, "text": text, "box": box}, ensure_ascii=False))
     print(name)
+
+# Arkusze: marginesy wydruku, dwa rzuty w różnych skalach, warstwa zamrożona w rzucie i arkusz w calach.
+doc = ezdxf.new("R2010", setup=True)
+doc.units = ezdxf.units.MM
+doc.layers.add("Meble", color=3)
+doc.modelspace().add_line((0, 0), (10000, 5000))
+plan = doc.layout("Layout1")
+doc.layouts.rename("Layout1", "Plan")
+plan.page_setup(size=(420, 297), margins=(7, 7, 7, 15), units="mm")
+vp = plan.add_viewport(center=(150, 100), size=(200, 100), view_center_point=(5000, 2500), view_height=5000, status=2)
+vp.frozen_layers = ["Meble"]
+plan.add_viewport(center=(320, 200), size=(80, 60), view_center_point=(12, 34), view_height=30, status=3)
+plan.add_text("Opis na papierze", height=5).set_placement((20, 10))
+inch = doc.layouts.new("Cale")
+inch.page_setup(size=(11, 8.5), margins=(0, 0, 0, 0), units="inch")
+inch.add_viewport(center=(5, 4), size=(4, 2), view_center_point=(0, 0), view_height=2540, status=2)
+doc.saveas(OUT / "ezdxf_layouts.dxf")
+print("ezdxf_layouts")

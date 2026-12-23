@@ -21,8 +21,9 @@ npm run dev
 | Zmiany | przesuń, kopiuj, obróć, skaluj, lustro, utnij, wydłuż, odsuń, zaokrąglij, fazuj, szyk, połącz, rozbij, usuń, uchwyty |
 | Opis | wymiar liniowy, dopasowany, promienia, średnicy, kąta; kreskowanie wskazanego obszaru z wyspami; skala opisu |
 | Struktura | warstwy (kolor, typ, grubość, widoczność, blokada, druk), bloki z edycją w miejscu, właściwości |
+| Arkusze | kartki A4–A0 z ramką i tabelką, rzuty w różnych skalach, warstwy osobno w każdym rzucie, rysowanie na papierze |
 | Precyzja | przyciąganie do 9 rodzajów punktów, ortho, śledzenie biegunowe, siatka, współrzędne z klawiatury |
-| Pliki | własny format `.cadlite` z numerem wersji, DXF (zapis R2004, odczyt od R12 do R2018), PDF w skali z ramką i tabelką |
+| Pliki | własny format `.cadlite` z numerem wersji, DXF z arkuszami (zapis R2004, odczyt od R12 do R2018), PDF w skali, także wielostronicowy |
 
 Pełna lista komend i skrótów jest w programie pod F1.
 
@@ -42,6 +43,7 @@ Zasady, których warto pilnować:
 
 - `geometry` i `document` nie importują niczego z `render`, `interaction` ani `ui`. Dzięki temu rdzeń testuje się bez przeglądarki.
 - Rysunek zmienia się wyłącznie przez `Transaction`. Rekordy są niezmienne, więc undo obejmuje też warstwy, bloki i ustawienia.
+- Model i arkusze to osobne przestrzenie. `doc.entities`, `doc.search` i `doc.settings` dotyczą otwartej zakładki, więc komendy działają na obu bez zmian. Kod, który potrzebuje modelu, podaje `MODEL`.
 - Komenda to generator: każde `yield` zadaje użytkownikowi pytanie. Nową komendę dopisuje się w `src/commands`.
 - Ekran, podgląd, PDF i DXF korzystają z tych samych funkcji `display` i `dimShape`, więc pokazują to samo.
 - Edycja bloku (`src/document/blockEdit.ts`) jest częścią stanu rysunku, więc cofanie przechodzi przez jej początek i koniec.
@@ -53,13 +55,16 @@ Zasady, których warto pilnować:
 pip install ezdxf pymupdf pillow
 mkdir -p out && CADLITE_OUT=out npm test
 python scripts/check_dxf.py out/kontrola.dxf out/podglad.png
+python scripts/check_dxf.py out/kontrola.dxf out/arkusz.png Kontrola
 ```
 
 `scripts/make_fixtures.py` tworzy w `ezdxf` pliki, na których testy sprawdzają import.
 
 ## Ograniczenia
 
-- Brak DWG, layoutów (paper space), 3D, więzów, xref i skryptów.
+- Brak DWG, 3D, więzów, xref i skryptów.
+- Wymiary i wzory linii mają w każdym rzucie tę samą wielkość na papierze. DXF tego nie zapisze: w innych programach wymiary mają wielkość z modelu.
+- Wymiary wstawia się w modelu, nie na arkuszu. Rzuty są prostokątne i nieobrócone.
 - DXF sprawdzono w `ezdxf`, a nie w samym AutoCAD-zie.
 - Splajny z DXF zamieniają się na polilinie, a nieznane wzory kreskowania na ANSI31. Program wypisuje to po wczytaniu.
 - Kreskowanie nie jest skojarzone z obrysem: po zmianie konturu trzeba je wstawić ponownie.

@@ -56,6 +56,9 @@ export class View {
     return true;
   }
 
+  /** Po zmianie zakładki poprzednie widoki dotyczą czego innego. */
+  forget(): void { this.past = []; }
+
   /** Odstęp siatki: potęga dziesiątki, gęstość co najmniej 9 pikseli. */
   gridStep(): number {
     return 10 ** Math.ceil(Math.log10(9 / this.scale));

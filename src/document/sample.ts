@@ -2,7 +2,9 @@ import { bulgeOf } from '../geometry/curves';
 import { findRegion } from '../geometry/region';
 import { type Vec, DEG, polar, v } from '../geometry/vec';
 import type { Drawing } from './document';
+import { settled } from './blockEdit';
 import { curvesOf } from './entity';
+import { addLayout, viewportDraft, viewportsOf } from './layout';
 import { DEFAULT_LAYER, DEFAULT_SETTINGS, type Draft, type Layer } from './types';
 
 const layer = (name: string, color: string, weight: number, linetype = 'CONTINUOUS'): Layer => ({ ...DEFAULT_LAYER, name, color, weight, linetype });
@@ -80,6 +82,13 @@ export function sampleDrawing(doc: Drawing): void {
     const text = (s: string, x: number, y: number, h: number, ha: 'left' | 'center' = 'center'): Draft => ({ type: 'text', p: v(x, y), text: s, h, rot: 0, ha, va: 'base' });
     on('Opis', text('A', -6, 92, 7), text('A', -6, -99, 7), text('A–A', S + 25, 108, 7), text('Ostre krawędzie stępić 0,5×45°\nMateriał: stal S235JR', -88, -118, 3.5, 'left'));
     on('Kontur', line(0, 90, 0, 101), line(0, -90, 0, -101));
+
+    // Arkusz: całość w 1:2 i powiększony szczegół bez wymiarów w 2:1
+    const sheet = addLayout(doc, tx, { title: 'Kołnierz', author: '', date: '' });
+    const [whole] = viewportsOf(doc, sheet.id);
+    tx.replace({ ...whole!, p: v(145, 175), w: 240, h: 200, scale: 2, center: v(78, 0) });
+    tx.add({ ...viewportDraft({ x: 285, y: 95, w: 110, h: 90 }, { scale: 0.5, center: v(S + 24, 50) }), hidden: ['Wymiary'], border: true, layer: 'Opis' }, sheet.id);
+    tx.add({ type: 'text', p: v(285, 190), text: 'Szczegół zaokrąglenia, skala 2:1', h: 3.5, rot: 0, ha: 'left', va: 'base', layer: 'Opis' }, sheet.id);
   });
-  doc.load({ entities: [...doc.entities.values()], layers: [...doc.layers.values()], blocks: [...doc.blocks.values()], settings: doc.settings });
+  doc.load({ ...settled(doc), layers: [...doc.layers.values()], settings: doc.modelSettings });
 }

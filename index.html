@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Cad-lite</title>
-<meta name="claude:search" content="Edytor CAD 2D w przeglądarce, w stylu AutoCAD LT i LibreCAD. Rysujesz linie, polilinie, okręgi i łuki, dodajesz wymiary, kreskowanie i bloki, pracujesz na warstwach i z linią komend. Czyta i zapisuje DXF, drukuje do PDF w skali. Biała kartka, bordowy pasek, z boku narzędzia i warstwy.">
+<meta name="claude:search" content="Edytor CAD 2D w przeglądarce, w stylu AutoCAD LT i LibreCAD. Rysujesz linie, polilinie, okręgi i łuki, dodajesz wymiary, kreskowanie i bloki, pracujesz na warstwach i z linią komend. Składasz arkusze z rzutami w różnych skalach, czytasz i zapisujesz DXF, drukujesz do PDF. Biała kartka, bordowy pasek, z boku narzędzia i warstwy.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
@@ -21,12 +21,14 @@
   <canvas id="gl"></canvas>
   <canvas id="overlay" tabindex="0" aria-label="Obszar rysunku"></canvas>
   <div id="view-tools" role="toolbar" aria-label="Widok"></div>
-  <div id="block-bar" role="region" aria-label="Edycja bloku" hidden></div>
+  <div id="block-bar" class="bar" role="region" aria-label="Edycja bloku" hidden></div>
+  <div id="view-bar" class="bar" role="region" aria-label="Widok w rzucie" hidden></div>
   <div id="cursor-note" hidden></div>
   <div id="toast" role="status" aria-live="polite" hidden></div>
 </main>
 <aside id="panel" aria-label="Warstwy i właściwości"></aside>
 <section id="command" aria-label="Linia komend">
+  <div id="tabs" role="tablist" aria-label="Model i arkusze"></div>
   <ol id="history" aria-live="polite"></ol>
   <ul id="suggest" role="listbox" aria-label="Podpowiedzi" hidden></ul>
   <div id="prompt-row">

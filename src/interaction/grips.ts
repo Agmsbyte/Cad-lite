@@ -1,13 +1,21 @@
 import { type Vec, add, dist, len, lerp, mul, normAngle, perp, polar, sub } from '../geometry/vec';
-import { arcCurve, transform } from '../document/entity';
+import { arcCurve, transform, viewportCorners } from '../document/entity';
 import { translation } from '../geometry/mat';
 import { arcFrom3, bulgeOf, pathCurves, pointAt } from '../geometry/curves';
-import type { Entity } from '../document/types';
+import type { Entity, ViewportEnt } from '../document/types';
 
 /** Uchwyt: punkt na obiekcie i przepis, jak zmienia go przeciągnięcie. */
 export interface Grip { p: Vec; move: (to: Vec) => Entity; shape: 'point' | 'side' }
 
-export function gripsOf(e: Entity): Grip[] {
+/** Okno między narożnikami a i b. Środek widoku przesuwa się tak, żeby zawartość została w tym samym miejscu kartki. */
+export function resizeViewport(e: ViewportEnt, a: Vec, b: Vec, factor = 1): ViewportEnt {
+  const [w, h] = [Math.max(Math.abs(b.x - a.x), 1), Math.max(Math.abs(b.y - a.y), 1)];
+  const p = lerp(a, b, 0.5);
+  return { ...e, p, w, h, center: { x: e.center.x + (p.x - e.p.x) / factor, y: e.center.y + (p.y - e.p.y) / factor } };
+}
+
+/** factor = ile mm papieru ma jednostka modelu; potrzebny tylko rzutom. */
+export function gripsOf(e: Entity, factor = 1): Grip[] {
   const shift = (from: Vec): Grip => ({ p: from, shape: 'point', move: (to) => transform(e, translation(sub(to, from))) });
   switch (e.type) {
     case 'line': return [
@@ -79,6 +87,13 @@ export function gripsOf(e: Entity): Grip[] {
         })),
       ];
     }
+    case 'viewport': return [
+      shift(e.p),
+      // Narożnik zmienia rozmiar okna, przeciwległy zostaje na miejscu, a model na papierze się nie przesuwa.
+      ...viewportCorners(e).map((p, i): Grip => ({
+        p, shape: 'point', move: (to) => resizeViewport(e, viewportCorners(e)[(i + 2) % 4]!, to, factor),
+      })),
+    ];
     case 'point': case 'text': case 'insert': return [shift(e.p)];
     case 'dim': return [
       { p: e.a, shape: 'point', move: (a) => ({ ...e, a }) },

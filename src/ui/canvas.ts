@@ -1,14 +1,16 @@
 import { type Vec, DEG, angleOf, dist, normAngle, sub } from '../geometry/vec';
 import { apply } from '../geometry/mat';
 import type { Drawing } from '../document/document';
-import type { Draft, Entity } from '../document/types';
+import { SCALES, fitModel, layoutFrame, viewportContext, viewportFactor, viewportRect, viewportsOf } from '../document/layout';
+import { type Draft, type Entity, MODEL, type ViewportEnt } from '../document/types';
+import { containsPoint } from '../geometry/bbox';
 import type { CommandManager, Selection } from '../interaction/command';
 import { type Grip, gripsOf } from '../interaction/grips';
 import { PICK_PX, SNAPS, type SnapHit, type SnapKind, constrain, findSnap, toGrid } from '../interaction/snap';
 import { pickAt, pickBox } from '../interaction/pick';
 import type { View } from '../interaction/view';
 import { drawOnCanvas } from '../render/canvas2d';
-import { Renderer, type Theme } from '../render/renderer';
+import { Renderer, type SheetView, type Theme, viewportCamera } from '../render/renderer';
 import { formatNumber } from '../document/dimension';
 import { $ } from './dom';
 
@@ -26,7 +28,13 @@ export class CanvasView {
   private readonly top = $<HTMLCanvasElement>('overlay');
   private readonly note = $('cursor-note');
   private readonly g: CanvasRenderingContext2D;
-  private colors!: Colors;
+  private modelColors!: Colors;
+  /** Kartka jest biała w obu motywach, bo ma wyglądać jak wydruk. */
+  private paperColors!: Colors;
+  private get colors(): Colors { return this.doc.layout ? this.paperColors : this.modelColors; }
+  /** Ustawianie widoku w rzucie: live to rzut w trakcie zmian, jeszcze niezapisany. */
+  private adjust: { start: ViewportEnt; live: ViewportEnt; wheel: number } | null = null;
+  onAdjust: () => void = () => {};
   private dpr = 1;
   private frame = 0;
   private sceneDirty = true;
@@ -55,6 +63,14 @@ export class CanvasView {
     this.readColors();
     try { this.renderer = new Renderer(this.gl, doc, this.colors, () => this.redraw()); } catch { this.renderer = null; }
     doc.onChange(() => { this.hover = null; this.redraw(); });
+    doc.onActivate(() => {
+      this.adjust = null;
+      this.grip = null;
+      this.windowStart = null;
+      this.hover = null;
+      this.renderer?.setTheme(this.colors);
+      this.onAdjust();
+    });
     sel.onChange(() => { this.renderer?.setSelection(sel.ids); this.redraw(); });
     new ResizeObserver(() => this.resize()).observe(this.top.parentElement!);
     const themed = () => { this.readColors(); this.renderer?.setTheme(this.colors); this.redraw(); };
@@ -75,7 +91,9 @@ export class CanvasView {
       px.fillRect(0, 0, 1, 1);
       return `#${[...px.getImageData(0, 0, 1, 1).data].slice(0, 3).map((n) => n.toString(16).padStart(2, '0')).join('')}`;
     };
-    this.colors = { bg: read('sheet'), fg: read('sheet-ink'), grid: read('grid'), gridMajor: read('grid-major'), axis: read('axis'), select: read('select'), snap: read('snap') };
+    const [desk, shadow] = [read('desk'), read('desk-shadow')];
+    this.paperColors = { desk, shadow, bg: '#ffffff', fg: '#141211', grid: '#f0eeeb', gridMajor: '#dedad5', axis: '#dedad5', select: '#c4006e', snap: '#c25700' };
+    this.modelColors = { desk, shadow, bg: read('sheet'), fg: read('sheet-ink'), grid: read('grid'), gridMajor: read('grid-major'), axis: read('axis'), select: read('select'), snap: read('snap') };
     probe.remove();
   }
 
@@ -99,13 +117,88 @@ export class CanvasView {
     if (this.sceneDirty) {
       this.sceneDirty = false;
       if (this.renderer) {
-        this.renderer.showGrid = this.modes.grid;
+        // Na kartce siatka tylko przeszkadza, chyba że ktoś do niej przyciąga.
+        this.renderer.showGrid = this.modes.grid && (!this.doc.layout || this.modes.snapGrid);
         this.renderer.showWeights = this.modes.weights;
-        if (this.renderer.draw(this.view, this.dpr)) this.redraw();
+        if (this.renderer.draw(this.view, this.dpr, this.sheet())) this.redraw();
       }
     }
     this.paintOverlay();
   }
+
+  /** Otwarty arkusz z ramką i rzutami; w modelu null. */
+  private sheet(): SheetView | null {
+    const { layout } = this.doc;
+    if (!layout) return null;
+    const { adjust } = this;
+    const frame = layoutFrame(this.doc, layout).map((d, i) => ({ layer: '', color: null, linetype: null, weight: null, ...d, id: -1 - i }) as Entity);
+    return { layout, frame, viewports: viewportsOf(this.doc, layout.id).map((vp) => (adjust?.start.id === vp.id ? adjust.live : vp)) };
+  }
+
+  // ── Widok w rzucie ────────────────────────────────────────────────────────
+
+  get adjusting(): ViewportEnt | null { return this.adjust?.live ?? null; }
+
+  beginAdjust(id: number): void {
+    const vp = this.doc.entities.get(id);
+    if (vp?.type !== 'viewport') return;
+    this.endAdjust(true);
+    this.escape();
+    this.sel.clear();
+    this.adjust = { start: vp, live: vp, wheel: 0 };
+    this.top.classList.add('pan');
+    this.onAdjust();
+    this.redraw();
+  }
+
+  /** Kończy ustawianie widoku: zapisuje je jednym krokiem undo albo wraca do poprzedniego. */
+  endAdjust(keep: boolean): boolean {
+    const a = this.adjust;
+    if (!a) return false;
+    this.adjust = null;
+    this.top.classList.toggle('pan', this.hand);
+    if (keep && a.live !== a.start && this.doc.entities.has(a.start.id)) {
+      const { center, scale } = a.live;
+      this.doc.transact('Widok rzutu', (tx) => tx.modify(a.start.id, (e) => ({ ...e, center, scale }) as ViewportEnt));
+    }
+    this.onAdjust();
+    this.redraw();
+    return true;
+  }
+
+  private setLive(patch: Partial<Pick<ViewportEnt, 'center' | 'scale'>>): void {
+    if (!this.adjust) return;
+    this.adjust.live = { ...this.adjust.live, ...patch };
+    this.onAdjust();
+    this.redraw();
+  }
+
+  /** Zmienia skalę, zostawiając w miejscu punkt modelu widoczny w punkcie papieru at. */
+  adjustScale(scale: number, at?: Vec): void {
+    const vp = this.adjust?.live;
+    if (!vp) return;
+    const p = at ?? vp.p;
+    const model = this.doc.modelSettings;
+    const [k0, k1] = [viewportFactor(vp, model), viewportFactor({ ...vp, scale }, model)];
+    this.setLive({ scale, center: { x: vp.center.x + (p.x - vp.p.x) * (1 / k0 - 1 / k1), y: vp.center.y + (p.y - vp.p.y) * (1 / k0 - 1 / k1) } });
+  }
+
+  adjustFit(): void { if (this.adjust) this.setLive(fitModel(this.doc, this.adjust.live)); }
+
+  /** Następna znormalizowana skala: dir > 0 przybliża. */
+  private stepScale(dir: number, at: Vec): void {
+    const now = this.adjust!.live.scale;
+    const next = dir > 0 ? [...SCALES].reverse().find((s) => s < now * 0.999) : SCALES.find((s) => s > now * 1.001);
+    if (next) this.adjustScale(next, at);
+  }
+
+  private panLive(dx: number, dy: number): void {
+    const vp = this.adjust!.live;
+    const k = viewportFactor(vp, this.doc.modelSettings) * this.view.scale;
+    this.setLive({ center: { x: vp.center.x - dx / k, y: vp.center.y + dy / k } });
+  }
+
+  private inLive(screen: Vec): boolean { return !!this.adjust && containsPoint(viewportRect(this.adjust.live), this.view.toWorld(screen)); }
 
   // ── Kursor ────────────────────────────────────────────────────────────────
 
@@ -143,7 +236,7 @@ export class CanvasView {
           this.guide = c.angle;
         }
       }
-    } else if (!this.windowStart && !this.press?.panning && !this.hand) {
+    } else if (!this.windowStart && !this.press?.panning && !this.hand && !this.adjust) {
       // Komendy mogą wskazywać tło edytowanego bloku (np. jako krawędź), ale zaznaczyć go nie można.
       const accept = ask?.kind === 'pick' ? ask.accept : (e: Entity) => this.doc.inScope(e);
       this.hover = pickAt(this.doc, raw, (this.touch ? 18 : PICK_PX) / this.view.scale, accept);
@@ -166,6 +259,15 @@ export class CanvasView {
     c.addEventListener('wheel', (e) => {
       e.preventDefault();
       const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
+      if (this.adjust && this.inLive(this.at(e))) {
+        // Skala przeskakuje po znormalizowanych wartościach; gładzik wysyła wiele drobnych ruchów, więc je sumujemy.
+        this.adjust.wheel += e.deltaY * unit * (e.ctrlKey ? 5 : 1);
+        if (Math.abs(this.adjust.wheel) < 60) return;
+        const dir = -Math.sign(this.adjust.wheel);
+        this.adjust.wheel = 0;
+        this.stepScale(dir, this.view.toWorld(this.at(e)));
+        return;
+      }
       if (e.shiftKey) this.view.pan(-(e.deltaX + e.deltaY) * unit, 0);
       else this.view.zoomAt(this.at(e), Math.exp(-Math.max(-240, Math.min(240, e.deltaY * unit)) * (e.ctrlKey ? 0.01 : 0.0018)));
       this.track(this.at(e));
@@ -181,6 +283,10 @@ export class CanvasView {
       const hit = pickAt(this.doc, this.view.toWorld(this.at(e)), PICK_PX / this.view.scale, (x) => this.doc.inScope(x));
       // Pierwsze kliknięcie mogło już chwycić uchwyt albo otworzyć okno.
       this.escape();
+      const p = this.view.toWorld(this.at(e));
+      const vp = this.doc.layout && !this.adjust && (!hit || hit.type === 'viewport') ? viewportsOf(this.doc, this.doc.active).reverse().find((x) => containsPoint(viewportRect(x), p)) : undefined;
+      if (vp) { this.beginAdjust(vp.id); return; }
+      if (this.adjust) return;
       if (hit) { this.sel.replace([hit.id]); this.onEdit(hit); }
     });
     c.addEventListener('auxclick', (e) => { if (e.button === 1 && e.detail === 2) this.cad.run('ZOOM'); });
@@ -204,6 +310,12 @@ export class CanvasView {
       if (this.touches.size > 2) return;
     } else this.top.focus({ preventScroll: true });
     this.track(at);
+    if (this.adjust && e.button !== 1) {
+      // Przeciąganie w rzucie przesuwa model, a kliknięcie poza nim kończy ustawianie.
+      if (e.button === 0 && this.inLive(at)) this.press = { at, button: 0, panning: true, touch: this.touch, opened: true };
+      else this.endAdjust(true);
+      return;
+    }
     if (e.button === 2) {
       // Prawy przycisk zatwierdza jak Enter.
       if (this.windowStart) { this.windowStart = null; this.refresh(); }
@@ -259,6 +371,12 @@ export class CanvasView {
       if (this.pinch) {
         const next = this.pinchState();
         if (!next) return;
+        if (this.adjust && this.inLive(next.c)) {
+          this.panLive(next.c.x - this.pinch.c.x, next.c.y - this.pinch.c.y);
+          const ratio = next.d / Math.max(1, this.pinch.d);
+          if (ratio > 1.35 || ratio < 0.74) { this.stepScale(ratio > 1 ? 1 : -1, this.view.toWorld(next.c)); this.pinch = next; } else this.pinch = { d: this.pinch.d, c: next.c };
+          return;
+        }
         this.view.pan(next.c.x - this.pinch.c.x, next.c.y - this.pinch.c.y);
         this.view.zoomAt(next.c, next.d / Math.max(1, this.pinch.d));
         this.pinch = next;
@@ -275,7 +393,8 @@ export class CanvasView {
       p.opened = true;
     }
     if (p?.panning) {
-      this.view.pan(at.x - p.at.x, at.y - p.at.y);
+      if (this.adjust && p.button === 0) this.panLive(at.x - p.at.x, at.y - p.at.y);
+      else this.view.pan(at.x - p.at.x, at.y - p.at.y);
       p.at = at;
       this.track(at);
       this.redraw();
@@ -328,6 +447,7 @@ export class CanvasView {
 
   /** Esc na płótnie: przerywa uchwyt i okno. Zwraca true, gdy było co przerwać. */
   escape(): boolean {
+    if (this.adjust) return this.endAdjust(false);
     const busy = !!this.grip || !!this.windowStart;
     this.grip = null;
     this.windowStart = null;
@@ -347,7 +467,7 @@ export class CanvasView {
 
   private grips(): { entity: Entity; grip: Grip }[] {
     if (this.sel.size > MAX_GRIP_OBJECTS || this.cad.active) return [];
-    return this.sel.entities.flatMap((entity) => gripsOf(entity).map((grip) => ({ entity, grip })));
+    return this.sel.entities.flatMap((entity) => gripsOf(entity, entity.type === 'viewport' ? viewportFactor(entity, this.doc.modelSettings) : 1).map((grip) => ({ entity, grip })));
   }
 
   // ── Warstwa podglądu ──────────────────────────────────────────────────────
@@ -358,6 +478,7 @@ export class CanvasView {
     g.clearRect(0, 0, view.width, view.height);
     const look = { fg: c.fg, bg: c.bg };
     if (!this.renderer) {
+      this.paintSheet();
       const seen = this.doc.search(view.box());
       g.globalAlpha = 0.28;
       drawOnCanvas(g, view, this.doc, seen.filter((e) => !this.doc.inScope(e)), { ...look, weights: this.modes.weights });
@@ -411,7 +532,51 @@ export class CanvasView {
       paintMarker(g, 'nod', base, c.snap);
     }
 
+    if (this.adjust) {
+      const r = viewportRect(this.adjust.live);
+      const [a, b] = [view.toScreen({ x: r.minX, y: r.maxY }), view.toScreen({ x: r.maxX, y: r.minY })];
+      // Reszta kartki przygasa, żeby było widać, które okno się ustawia.
+      g.fillStyle = c.desk;
+      g.globalAlpha = 0.55;
+      g.beginPath();
+      g.rect(0, 0, view.width, view.height);
+      g.rect(a.x, a.y, b.x - a.x, b.y - a.y);
+      g.fill('evenodd');
+      g.globalAlpha = 1;
+      g.strokeStyle = c.snap;
+      g.lineWidth = 2;
+      g.strokeRect(a.x, a.y, b.x - a.x, b.y - a.y);
+    }
+
     this.paintCursor();
+  }
+
+  /** Kartka i rzuty na zwykłym płótnie, gdy nie ma WebGL2. */
+  private paintSheet(): void {
+    const sheet = this.sheet();
+    if (!sheet) return;
+    const { g, view, colors: c } = this;
+    const at = (x: number, y: number) => view.toScreen({ x, y });
+    const rect = (r: { minX: number; minY: number; maxX: number; maxY: number }): [number, number, number, number] => {
+      const [a, b] = [at(r.minX, r.maxY), at(r.maxX, r.minY)];
+      return [a.x, a.y, b.x - a.x, b.y - a.y];
+    };
+    g.fillStyle = c.desk;
+    g.fillRect(0, 0, view.width, view.height);
+    g.fillStyle = c.bg;
+    g.fillRect(...rect({ minX: 0, minY: 0, maxX: sheet.layout.width, maxY: sheet.layout.height }));
+    const look = { fg: c.fg, bg: c.bg, weights: this.modes.weights, perMm: view.scale };
+    for (const vp of sheet.viewports) {
+      const camera = viewportCamera(view, vp, this.doc.modelSettings);
+      if (!camera) continue;
+      g.save();
+      g.beginPath();
+      g.rect(...rect(viewportRect(vp)));
+      g.clip();
+      drawOnCanvas(g, { ...camera, width: view.width, height: view.height }, viewportContext(this.doc, vp), this.doc.search(camera.box(), MODEL), look);
+      g.restore();
+    }
+    drawOnCanvas(g, view, this.doc, sheet.frame, look);
   }
 
   private paintCursor(): void {
@@ -431,7 +596,7 @@ export class CanvasView {
     }
     if (this.snap) paintMarker(g, this.snap.kind, s, c.snap);
 
-    if (!this.hand && !this.press?.panning && (!this.touch || this.wantsPoint)) {
+    if (!this.hand && !this.adjust && !this.press?.panning && (!this.touch || this.wantsPoint)) {
       const arm = this.wantsPoint ? 26 : 16;
       const box = this.wantsPoint ? 0 : 4;
       g.strokeStyle = c.fg;

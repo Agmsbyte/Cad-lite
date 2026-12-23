@@ -1,14 +1,16 @@
 import { type Curve, type Path, type PVertex, arc, curvesToPath, seg } from '../geometry/curves';
-import { scaling } from '../geometry/mat';
+import { compose, scaling, translation } from '../geometry/mat';
 import { type Vec, DEG, TAU, add, angleOf, dist, len, mid, mul, norm, normAngle, polar, projectT, lerp, sub } from '../geometry/vec';
 import { ellipsePoints, strip, transform } from '../document/entity';
 import { LINE_SPACING } from '../document/strokeFont';
 import {
-  type BlockDef, DEFAULT_LAYER, DEFAULT_SETTINGS, type Draft, type EllipseEnt, type Entity, type HAlign, type Layer, type Settings, UNIT_MM, type Units,
+  type BlockDef, DEFAULT_LAYER, DEFAULT_SETTINGS, type Draft, type EllipseEnt, type Entity, type HAlign, type Layer, type Settings, type Sheet, UNIT_MM, type Units,
 } from '../document/types';
 import { HATCHES, LINETYPES, WEIGHTS } from '../render/patterns';
 import { aciToColor } from './aci';
-import { APP, OLD_APP } from './dxfWrite';
+import { APP, FRAME_MARK, NO_PLOT, OLD_APP } from './dxfWrite';
+import { Drawing } from '../document/document';
+import { layoutFrame } from '../document/layout';
 import { type DrawingData, isEntity } from './native';
 
 export interface DxfResult extends DrawingData {
@@ -66,6 +68,13 @@ class Reader {
   private readonly blocks = new Map<string, BlockDef>();
   private readonly skipped = new Map<string, number>();
   private readonly notes = new Set<string>();
+  /** Nazwy warstw i bloków według uchwytów z pliku. */
+  private readonly layerByHandle = new Map<string, string>();
+  private readonly blockByHandle = new Map<string, string>();
+  /** Zawartość przestrzeni papieru według nazwy bloku; *PAPER_SPACE to aktywny arkusz. */
+  private readonly paper = new Map<string, Entity[]>();
+  private readonly frames = new Set<Entity>();
+  private readonly layoutRecs: Rec[] = [];
   private dimStyle: string | null = null;
   private id = 1;
 
@@ -126,17 +135,22 @@ class Reader {
         case 'TABLES': this.readTables(); break;
         case 'BLOCKS': this.readBlocks(); break;
         case 'ENTITIES': entities = entities.concat(this.readEntities('ENDSEC')); break;
+        case 'OBJECTS': this.readObjects(); break;
         default: break;
       }
     }
     if (!sections) throw new Error('To nie jest plik DXF');
+    const settings = this.settings();
+    const layouts = this.sheets(settings);
+    const drawn = [...entities, ...layouts.flatMap((l) => l.entities)];
     // Nieużywane bloki z podkreśleniem to groty strzałek wymiarowych, a nie bloki użytkownika.
-    const used = new Set([...entities, ...[...this.blocks.values()].flatMap((b) => b.entities)].map((e) => (e.type === 'insert' ? e.block : '')));
+    const used = new Set([...drawn, ...[...this.blocks.values()].flatMap((b) => b.entities)].map((e) => (e.type === 'insert' ? e.block : '')));
     for (const name of [...this.blocks.keys()]) if (name.startsWith('_') && !used.has(name)) this.blocks.delete(name);
-    for (const e of [...entities, ...[...this.blocks.values()].flatMap((b) => b.entities)])
-      if (!this.layers.has(e.layer)) this.layers.set(e.layer, { ...DEFAULT_LAYER, name: e.layer });
+    const everything = [...drawn, ...[...this.blocks.values()].flatMap((b) => b.entities)];
+    for (const e of everything) if (!this.layers.has(e.layer)) this.layers.set(e.layer, { ...DEFAULT_LAYER, name: e.layer });
+    if (settings.currentLayer !== NO_PLOT && !everything.some((e) => e.layer === NO_PLOT)) this.layers.delete(NO_PLOT);
     if (this.skipped.size) this.notes.add(`Pominięto nieobsługiwane obiekty: ${[...this.skipped].map(([k, n]) => `${k} (${n})`).join(', ')}`);
-    return { settings: this.settings(), layers: [...this.layers.values()], blocks: [...this.blocks.values()], entities, notes: [...this.notes] };
+    return { settings, layers: [...this.layers.values()], blocks: [...this.blocks.values()], entities, layouts, notes: [...this.notes] };
   }
 
   private readHeader(r: Rec): void {
@@ -173,9 +187,11 @@ class Reader {
   private readTables(): void {
     for (let r = this.rec(); r && r.type !== 'ENDSEC' && r.type !== 'EOF'; r = this.rec()) {
       const name = decode(r.str(2) ?? '');
+      if (r.type === 'BLOCK_RECORD') this.blockByHandle.set(r.str(5)?.trim() ?? '', name);
       if (r.type === 'LTYPE') this.dashed.set(name.toUpperCase(), r.all(49).length);
       else if (r.type === 'DIMSTYLE') this.styles.set(name.toUpperCase(), r);
       else if (r.type === 'LAYER' && name) {
+        this.layerByHandle.set(r.str(5)?.trim() ?? '', name);
         const aci = r.num(62, 7);
         const flags = r.num(70);
         this.layers.set(name, {
@@ -192,7 +208,9 @@ class Reader {
     for (let r = this.rec(); r && r.type !== 'ENDSEC' && r.type !== 'EOF'; r = this.rec()) {
       if (r.type !== 'BLOCK') continue;
       const name = decode(r.str(2) ?? '');
-      const entities = this.readEntities('ENDBLK');
+      const onPaper = /^\*PAPER_SPACE/i.test(name);
+      const entities = this.readEntities('ENDBLK', onPaper);
+      if (onPaper) this.paper.set(name.toUpperCase(), [...(this.paper.get(name.toUpperCase()) ?? []), ...entities]);
       // Bloki *D odtwarzamy z wymiarów, a *Model_Space i *Paper_Space to układy, nie bloki.
       if (name && !/^\*(D|MODEL|PAPER)/i.test(name)) this.blocks.set(name, { name, base: r.pt(10), entities });
       else if (/^\*D/i.test(name)) this.dimBlocks.set(name.toUpperCase(), entities);
@@ -200,14 +218,20 @@ class Reader {
   }
   private readonly dimBlocks = new Map<string, Entity[]>();
 
-  private readEntities(end: string): Entity[] {
+  private readEntities(end: string, onPaper = false): Entity[] {
     const out: Entity[] = [];
+    let target = out;
     for (let r = this.rec(); r; r = this.rec()) {
       if (r.type === end) break;
       if (r.type === 'ENDSEC' || r.type === 'EOF' || r.type === 'BLOCK') { this.peeked = { code: 0, value: r.type }; break; }
       let drafts: Draft[] | null;
+      const paper = onPaper || (end === 'ENDSEC' && r.num(67) === 1);
+      if (paper && !onPaper) {
+        target = this.paper.get('*PAPER_SPACE') ?? [];
+        this.paper.set('*PAPER_SPACE', target);
+      } else target = out;
       if (r.type === 'POLYLINE') drafts = this.oldPolyline(r);
-      else if (r.num(67) === 1 && end === 'ENDSEC') continue;
+      else if (r.type === 'VIEWPORT') drafts = paper ? this.viewport(r) : [];
       else drafts = this.convert(r);
       if (!drafts) { this.skipped.set(r.type, (this.skipped.get(r.type) ?? 0) + 1); continue; }
       const common = this.common(r);
@@ -215,12 +239,91 @@ class Reader {
         // Obiekty „od spodu” (oś Z w dół) mają odwróconą oś X.
         if (r.num(230, 1) < 0 && ['CIRCLE', 'ARC', 'LWPOLYLINE', 'POLYLINE', 'INSERT', 'TEXT', 'HATCH', 'SOLID'].includes(r.type))
           d = strip(transform({ layer: '0', color: null, linetype: null, weight: null, ...d, id: 0 } as Entity, scaling(-1, 1)));
-        const e = { ...d, ...common, ...(d.layer !== undefined && d.layer !== '0' && { layer: d.layer }), id: this.id++ } as Entity;
-        if (isEntity(e)) out.push(e);
+        const e = { ...d, ...common, ...(d.layer !== undefined && (d.layer !== '0' || d.type === 'viewport') && { layer: d.layer }), id: this.id++ } as Entity;
+        if (isEntity(e)) {
+          target.push(e);
+          if (r.str(1001)?.trim() === APP && r.str(1000)?.trim() === FRAME_MARK) this.frames.add(e);
+        }
         else this.skipped.set(`${r.type} z błędnymi danymi`, (this.skipped.get(`${r.type} z błędnymi danymi`) ?? 0) + 1);
       }
     }
     return out;
+  }
+
+  // ── Arkusze ───────────────────────────────────────────────────────────────
+
+  private readObjects(): void {
+    for (let r = this.rec(); r && r.type !== 'ENDSEC' && r.type !== 'EOF'; r = this.rec()) if (r.type === 'LAYOUT') this.layoutRecs.push(r);
+  }
+
+  private viewport(r: Rec): Draft[] {
+    // Okno nr 1 to widok samej kartki, a status 0 oznacza okno wyłączone.
+    if (r.num(69, 1) === 1 || r.num(68, 1) === 0) return [];
+    const [w, h, height] = [r.num(40), r.num(41), r.num(45)];
+    if (!(w > 0 && h > 0 && height > 0)) return [];
+    if (Math.abs(r.num(16)) > 1e-6 || Math.abs(r.num(26)) > 1e-6) { this.notes.add('Pominięto rzuty 3D: program pokazuje tylko widok z góry'); return []; }
+    if (Math.abs(r.num(51)) > 1e-6) this.notes.add('Rzuty obrócone wczytano bez obrotu');
+    const target = r.pt(17);
+    const own = r.str(1001)?.trim() === APP;
+    return [{
+      type: 'viewport', p: r.pt(10), w, h, center: add(target, r.pt(12)),
+      // Do chwili poznania jednostek rysunku scale przechowuje wysokość widoku w modelu.
+      scale: height, hidden: r.tags.filter((t) => t.code === 331 || t.code === 341).map((t) => this.layerByHandle.get(t.value.trim())).filter((n): n is string => !!n),
+      border: own ? r.num(1070) === 1 : decode(r.str(8) ?? '0').toUpperCase() !== NO_PLOT.toUpperCase(),
+      ...(own && { layer: decode(r.str(1000) ?? '0') }),
+    }];
+  }
+
+  /** Składa arkusze z obiektów LAYOUT i zawartości bloków *Paper_Space. Puste pomija. */
+  private sheets(settings: Settings): Sheet[] {
+    const out: { sheet: Sheet; frame: Entity[] }[] = [];
+    const used = new Set<string>();
+    for (const rec of this.layoutRecs) {
+      const at = rec.tags.findIndex((t) => t.code === 100 && t.value.trim() === 'AcDbLayout');
+      if (at < 0) continue;
+      const own = new Rec('LAYOUT', rec.tags.slice(at));
+      const plot = new Rec('PLOT', rec.tags.slice(0, at));
+      const block = (this.blockByHandle.get(own.str(330)?.trim() ?? '') ?? '').toUpperCase();
+      const name = decode(own.str(1) ?? '');
+      if (!block.startsWith('*PAPER_SPACE') || used.has(block)) continue;
+      used.add(block);
+      const found = this.paper.get(block) ?? [];
+      if (!found.length) continue;
+
+      // Rozmiar kartki jest zapisany w mm, przed obrotem wydruku o wielokrotność 90°.
+      const turn = ((Math.round(plot.num(73)) % 4) + 4) % 4;
+      const size = [plot.num(44) || 420, plot.num(45) || 297] as const;
+      const [width, height] = turn % 2 ? [size[1], size[0]] : size;
+      // Początek układu papieru leży w rogu pola wydruku, a nasz w rogu kartki.
+      const margins = [plot.num(40), plot.num(41), plot.num(42), plot.num(43)];
+      const k = plot.num(72, 1) === 0 ? 25.4 : 1;
+      const shift = { x: margins[turn]!, y: margins[(turn + 1) % 4]! };
+      const m = compose(translation(shift), scaling(k));
+      const place = (e: Entity): Entity => {
+        const t = k === 1 && !shift.x && !shift.y ? e : transform(e, m);
+        // Skala rzutu: ile razy widok w modelu (w mm) jest większy od okna na papierze (w mm).
+        return t.type === 'viewport' && e.type === 'viewport' ? { ...t, scale: round((e.scale * UNIT_MM[settings.units]) / t.h) } : t;
+      };
+      const mine = own.str(1001)?.trim() === APP;
+      const [title, author, date] = own.tags.filter((t) => t.code === 1000).map((t) => decode(t.value));
+      const marked = mine && own.num(1070) === 1 ? found.filter((e) => this.frames.has(e)) : [];
+      out.push({
+        sheet: {
+          id: this.id++, name: name || `Arkusz ${out.length + 1}`, order: own.num(71, out.length + 1), width: round(width), height: round(height),
+          frame: marked.length > 0, title: title ?? '', author: author ?? '', date: date ?? '', entities: found.filter((e) => !marked.includes(e)).map(place),
+        }, frame: marked,
+      });
+    }
+    if (!this.layoutRecs.length && this.paper.size) this.notes.add('Pominięto arkusz: w tej wersji DXF nie ma opisu kartki');
+
+    // Ramkę odtwarzamy z danych arkusza tylko wtedy, gdy nikt jej nie zmienił w innym programie.
+    const probe = new Drawing();
+    probe.load({ entities: [], blocks: [], layers: this.layers.values(), settings, layouts: out.map((o) => o.sheet) });
+    const words = (list: readonly (Entity | Draft)[]): string => list.map((e) => (e.type === 'text' ? e.text : e.type)).sort().join('|');
+    return out.map(({ sheet, frame }) => {
+      if (!sheet.frame || words(frame) === words(layoutFrame(probe, sheet))) return sheet;
+      return { ...sheet, frame: false, entities: [...frame, ...sheet.entities] };
+    });
   }
 
   private common(r: Rec): Pick<Entity, 'layer' | 'color' | 'linetype' | 'weight'> {
@@ -272,7 +375,7 @@ class Reader {
       case 'ATTDEF': return [];
       case 'MTEXT': return this.mtext(r);
       case 'INSERT': return this.insert(r);
-      case 'SEQEND': case 'VIEWPORT': return [];
+      case 'SEQEND': return [];
       case 'SPLINE': return this.spline(r);
       case 'HATCH': return this.hatch(r);
       case 'DIMENSION': return this.dimension(r);
