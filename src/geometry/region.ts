@@ -1,40 +1,55 @@
 import { type Curve, type Path, curvesToPath, endOf, flatten, lengthOf, pointAt, reversed, signedArea, startOf, subCurve, tangentAt } from './curves';
 import { insideLoops } from './clip';
-import { simplify, splitAll } from './offset';
+import { simplify, splitIndexed } from './offset';
 import { type Vec, angleOf, dist, normAngle, tolFor, TAU } from './vec';
 
-export interface Region { outer: Path; holes: Path[] }
+export interface Region {
+  outer: Path; holes: Path[];
+  /** Numery krzywych wejściowych, z których powstał obrys razem z wyspami. */
+  sources: ReadonlySet<number>;
+}
 
-interface Half { curve: Curve; from: number; to: number; twin: number; angle: number; bend: number; next: number }
+interface Half { curve: Curve; from: number; to: number; twin: number; angle: number; bend: number; next: number; sources: readonly number[] }
+interface Face { curves: Curve[]; area: number; loop: Vec[]; comp: number; sources: Set<number> }
 
-/**
- * Najmniejszy zamknięty obszar wokół punktu seed, złożony z dowolnych przecinających się krzywych.
- * Krzywe → podział w przecięciach → graf planarny → ściany → ta, w której leży seed, plus wyspy.
- */
+/** Najmniejszy zamknięty obszar wokół punktu seed, złożony z dowolnych przecinających się krzywych. */
 export function findRegion(curves: readonly Curve[], seed: Vec): Region | null {
-  const pieces: Curve[] = [];
-  for (const c of splitAll(curves)) {
+  const { faces, region, tol } = arrangement(curves);
+  let outer: Face | null = null;
+  for (const f of faces) if (f.area > tol * tol && insideLoops(seed, [f.loop]) && (!outer || f.area < outer.area)) outer = f;
+  return outer && region(outer);
+}
+
+/** Wszystkie zamknięte obszary, na które krzywe dzielą płaszczyznę. */
+export function allRegions(curves: readonly Curve[]): Region[] {
+  const { faces, region, tol } = arrangement(curves);
+  return faces.filter((f) => f.area > tol * tol).map(region);
+}
+
+/** Krzywe → podział w przecięciach → graf planarny → ściany; region() dokłada do ściany leżące w niej wyspy. */
+function arrangement(curves: readonly Curve[]): { faces: Face[]; region: (face: Face) => Region; tol: number } {
+  const pieces: { c: Curve; source: number }[] = [];
+  for (const { curve: c, source } of splitIndexed(curves)) {
     // Długi łuk dzielimy, żeby każda krawędź miała dwa różne końce.
-    if (c.t === 'arc' && Math.abs(c.sweep) > Math.PI) pieces.push(subCurve(c, 0, 0.5), subCurve(c, 0.5, 1));
-    else pieces.push(c);
+    if (c.t === 'arc' && Math.abs(c.sweep) > Math.PI) pieces.push({ c: subCurve(c, 0, 0.5), source }, { c: subCurve(c, 0.5, 1), source });
+    else pieces.push({ c, source });
   }
 
   let size = 1;
-  for (const c of pieces) size = Math.max(size, Math.abs(startOf(c).x), Math.abs(startOf(c).y));
+  for (const { c } of pieces) size = Math.max(size, Math.abs(startOf(c).x), Math.abs(startOf(c).y));
   const tol = Math.max(1e-7, tolFor(size) * 1000);
   const nodeAt = nodeTable(tol);
 
-  let edges = pieces
-    .map((c) => ({ c, a: nodeAt(startOf(c)), b: nodeAt(endOf(c)) }))
-    .filter((e) => lengthOf(e.c) > tol && !(e.a === e.b));
-
-  // Pokrywające się krawędzie zostają raz.
-  const seen = new Set<string>();
-  edges = edges.filter((e) => {
-    const m = nodeAt(pointAt(e.c, 0.5));
-    const key = `${Math.min(e.a, e.b)}/${Math.max(e.a, e.b)}/${m}`;
-    return seen.has(key) ? false : (seen.add(key), true);
-  });
+  // Pokrywające się krawędzie zostają raz, ale pamiętają wszystkie swoje źródła.
+  const unique = new Map<string, { c: Curve; a: number; b: number; sources: number[] }>();
+  for (const { c, source } of pieces) {
+    const [a, b] = [nodeAt(startOf(c)), nodeAt(endOf(c))];
+    if (!(lengthOf(c) > tol) || a === b) continue;
+    const key = `${Math.min(a, b)}/${Math.max(a, b)}/${nodeAt(pointAt(c, 0.5))}`;
+    const old = unique.get(key);
+    if (old) old.sources.push(source); else unique.set(key, { c, a, b, sources: [source] });
+  }
+  let edges = [...unique.values()];
 
   // Ślepe końce nie ograniczają żadnego obszaru.
   for (;;) {
@@ -44,14 +59,12 @@ export function findRegion(curves: readonly Curve[], seed: Vec): Region | null {
     if (kept.length === edges.length) break;
     edges = kept;
   }
-  if (!edges.length) return null;
 
   const half: Half[] = [];
   const outgoing = new Map<number, number[]>();
   for (const e of edges) {
     const i = half.length;
-    const back = reversed(e.c);
-    half.push(makeHalf(e.c, e.a, e.b, i + 1), makeHalf(back, e.b, e.a, i));
+    half.push(makeHalf(e.c, e.a, e.b, i + 1, e.sources), makeHalf(reversed(e.c), e.b, e.a, i, e.sources));
     for (const [n, h] of [[e.a, i], [e.b, i + 1]] as const) {
       const list = outgoing.get(n);
       if (list) list.push(h); else outgoing.set(n, [h]);
@@ -70,31 +83,30 @@ export function findRegion(curves: readonly Curve[], seed: Vec): Region | null {
 
   const comp = components(edges);
   const done = new Uint8Array(half.length);
-  const faces: { curves: Curve[]; area: number; loop: Vec[]; comp: number }[] = [];
+  const faces: Face[] = [];
   for (let i = 0; i < half.length; i++) {
     if (done[i]) continue;
     const loop: Curve[] = [];
-    for (let h = i; !done[h]; h = half[h]!.next) { done[h] = 1; loop.push(half[h]!.curve); }
+    const sources = new Set<number>();
+    for (let h = i; !done[h]; h = half[h]!.next) { done[h] = 1; loop.push(half[h]!.curve); half[h]!.sources.forEach((s) => sources.add(s)); }
     const pts: Vec[] = [];
     for (const c of loop) pts.push(...flatten(c, Math.max(tol, lengthOf(c) * 1e-4), true));
-    faces.push({ curves: loop, area: signedArea(loop), loop: pts, comp: comp(half[i]!.from) });
+    faces.push({ curves: loop, area: signedArea(loop), loop: pts, comp: comp(half[i]!.from), sources });
   }
 
-  let outer: (typeof faces)[number] | null = null;
-  for (const f of faces) if (f.area > tol * tol && insideLoops(seed, [f.loop]) && (!outer || f.area < outer.area)) outer = f;
-  if (!outer) return null;
-
-  const face = outer;
-  const inner = faces.filter((f) => f.area < -tol * tol && f.comp !== face.comp && insideLoops(f.loop[0]!, [face.loop]));
-  const holes = inner.filter((f) => !inner.some((g) => g !== f && Math.abs(g.area) > Math.abs(f.area) && insideLoops(f.loop[0]!, [g.loop])));
   const toPath = (c: Curve[]): Path => curvesToPath(simplify(c, true), true);
-  return { outer: toPath(face.curves), holes: holes.map((h) => toPath(h.curves)) };
+  const region = (face: Face): Region => {
+    const inner = faces.filter((f) => f.area < -tol * tol && f.comp !== face.comp && insideLoops(f.loop[0]!, [face.loop]));
+    const holes = inner.filter((f) => !inner.some((g) => g !== f && Math.abs(g.area) > Math.abs(f.area) && insideLoops(f.loop[0]!, [g.loop])));
+    return { outer: toPath(face.curves), holes: holes.map((h) => toPath(h.curves)), sources: new Set([face, ...holes].flatMap((f) => [...f.sources])) };
+  };
+  return { faces, region, tol };
 }
 
-function makeHalf(curve: Curve, from: number, to: number, twin: number): Half {
+function makeHalf(curve: Curve, from: number, to: number, twin: number, sources: readonly number[]): Half {
   const a = normAngle(angleOf(tangentAt(curve, 0)));
   return {
-    curve, from, to, twin, next: -1,
+    curve, from, to, twin, sources, next: -1,
     angle: TAU - a < 1e-7 ? 0 : a,
     bend: curve.t === 'arc' ? Math.sign(curve.sweep) / curve.r : 0,
   };

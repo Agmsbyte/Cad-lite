@@ -70,8 +70,10 @@ function rawOffset(src: readonly Curve[], closed: boolean, d: number): Curve[] {
   return out;
 }
 
-/** Podział wszystkich krzywych w punktach wzajemnych przecięć. */
-export function splitAll(curves: readonly Curve[]): Curve[] {
+export const splitAll = (curves: readonly Curve[]): Curve[] => splitIndexed(curves).map((p) => p.curve);
+
+/** Podział wszystkich krzywych w punktach wzajemnych przecięć; source to numer krzywej, z której pochodzi kawałek. */
+export function splitIndexed(curves: readonly Curve[]): { curve: Curve; source: number }[] {
   const cuts = curves.map(() => [0, 1]);
   const boxes = curves.map((c) => inflate(curveBox(c), 1e-7));
   const order = curves.map((_, i) => i).sort((i, j) => boxes[i]!.minX - boxes[j]!.minX);
@@ -87,7 +89,7 @@ export function splitAll(curves: readonly Curve[]): Curve[] {
       }
     }
   }
-  const out: Curve[] = [];
+  const out: { curve: Curve; source: number }[] = [];
   curves.forEach((c, i) => {
     const ts = cuts[i]!.sort((x, y) => x - y);
     const l = lengthOf(c);
@@ -96,7 +98,7 @@ export function splitAll(curves: readonly Curve[]): Curve[] {
     for (const t of ts) {
       if ((t - from) * l <= tol) continue;
       const to = (1 - t) * l <= tol ? 1 : t;
-      out.push(subCurve(c, from, to));
+      out.push({ curve: subCurve(c, from, to), source: i });
       from = to;
       if (to === 1) break;
     }

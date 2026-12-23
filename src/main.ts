@@ -461,6 +461,8 @@ function refreshBlockBar(): void {
     h('button', { type: 'button', class: 'btn', onclick: () => closeBlock(false) }, 'Odrzuć'));
 }
 
+doc.onNotice((m) => { line.print(m); toast(m); });
+
 function refreshNote(): void {
   if (!doc.session) delete $('block-bar').dataset['block'];
   refreshBlockBar();

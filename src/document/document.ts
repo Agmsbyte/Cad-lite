@@ -2,13 +2,15 @@ import RBush from 'rbush';
 import type { BBox } from '../geometry/bbox';
 import type { BlockSession } from './blockEdit';
 import { type Context, boundsOf } from './entity';
+import { refreshHatches } from './hatch';
 import {
   type BlockDef, DEFAULT_LAYER, DEFAULT_SETTINGS, type Draft, type Entity, type EntityId, type Layer, type Layout, type Linetype, MODEL, type Settings, type Sheet, paperMm,
 } from './types';
 
 /** Jedna zmiana rekordu: brak before = dodanie, brak after = usunięcie. */
+export interface EntityChange { t: 'entity'; key: EntityId; space: number; before?: Entity; after?: Entity }
 type Change =
-  | { t: 'entity'; key: EntityId; space: number; before?: Entity; after?: Entity }
+  | EntityChange
   | { t: 'layer'; key: string; before?: Layer; after?: Layer }
   | { t: 'block'; key: string; before?: BlockDef; after?: BlockDef }
   | { t: 'layout'; key: number; before?: Layout; after?: Layout }
@@ -36,10 +38,22 @@ class Space {
   readonly entities = new Map<EntityId, Entity>();
   readonly items = new Map<EntityId, Item>();
   readonly index = new RBush<Item>(16);
+  /** Obiekt obrysu → kreskowania, które od niego zależą. */
+  readonly links = new Map<EntityId, Set<EntityId>>();
 
   put(id: EntityId, e: Entity | undefined, ctx: Context): void {
     this.unindex(id);
-    if (e) { this.entities.set(id, e); this.reindex(e, ctx); } else this.entities.delete(id);
+    this.link(this.entities.get(id), false);
+    if (e) { this.entities.set(id, e); this.link(e, true); this.reindex(e, ctx); } else this.entities.delete(id);
+  }
+
+  private link(e: Entity | undefined, on: boolean): void {
+    if (e?.type !== 'hatch' || !e.assoc) return;
+    for (const id of e.assoc) {
+      const set = this.links.get(id);
+      if (on) { if (set) set.add(e.id); else this.links.set(id, new Set([e.id])); }
+      else if (set) { set.delete(e.id); if (!set.size) this.links.delete(id); }
+    }
   }
 
   reindex(e: Entity, ctx: Context): void {
@@ -57,6 +71,7 @@ class Space {
   load(list: Iterable<Entity>, ctx: Context): void {
     for (const e of list) {
       this.entities.set(e.id, e);
+      this.link(e, true);
       this.items.set(e.id, { ...boundsOf(e, ctx), id: e.id });
     }
     this.index.load([...this.items.values()]);
@@ -88,6 +103,7 @@ export class Drawing {
   private undoStack: UndoRecord[] = [];
   private redoStack: UndoRecord[] = [];
   private listeners = new Set<(e: ChangeEvent) => void>();
+  private notices = new Set<(message: string) => void>();
   private switches = new Set<(to: number, from: number) => void>();
   private open: Transaction | null = null;
   /** Rośnie przy każdej zatwierdzonej zmianie; pozwala wykryć niezapisane zmiany. */
@@ -97,6 +113,9 @@ export class Drawing {
     this.listeners.add(fn);
     return () => this.listeners.delete(fn);
   }
+  /** Komunikaty o skutkach ubocznych, np. o kreskowaniu, które straciło obrys. */
+  onNotice(fn: (message: string) => void): void { this.notices.add(fn); }
+  notice(message: string): void { for (const fn of this.notices) fn(message); }
   /** Zmiana zakładki. */
   onActivate(fn: (to: number, from: number) => void): void { this.switches.add(fn); }
 
@@ -135,6 +154,10 @@ export class Drawing {
     yield* this.model.entities.values();
     for (const id of this.layouts.keys()) yield* this.at(id).entities.values();
   }
+  get spaces(): number[] { return [MODEL, ...this.layouts.keys()]; }
+  /** Kreskowania zależne od obiektu i wszystkie obiekty, od których coś zależy. */
+  hatchesOf(space: number, id: EntityId): Iterable<EntityId> { return this.at(space).links.get(id) ?? []; }
+  boundaries(space: number): Iterable<EntityId> { return this.at(space).links.keys(); }
   get isEmpty(): boolean { return !this.model.entities.size && !this.layouts.size; }
   spaceOf(id: EntityId): number | null {
     for (const s of [this.space, MODEL, ...this.layouts.keys()]) if (this.at(s).entities.has(id)) return s;
@@ -233,7 +256,7 @@ export class Drawing {
   load(data: { entities: Iterable<Entity>; layers: Iterable<Layer>; blocks: Iterable<BlockDef>; settings: Settings; layouts?: Iterable<Sheet>; linetypes?: Iterable<Linetype> }): void {
     if (this.open) this.open.rollback();
     const { model } = this;
-    model.entities.clear(); model.items.clear(); model.index.clear(); this.sheets.clear();
+    model.entities.clear(); model.items.clear(); model.index.clear(); model.links.clear(); this.sheets.clear();
     this.layers.clear(); this.blocks.clear(); this.layouts.clear(); this.linetypes.clear();
     for (const t of data.linetypes ?? []) this.linetypes.set(t.name, t);
     this.undoStack = []; this.redoStack = []; this.session = null;
@@ -383,8 +406,15 @@ export class Transaction {
 
   commit(): void {
     if (this.done) return;
+    const all = [...this.changes.values()];
+    let lost = 0;
+    // Kreskowanie jest dodatkiem do zmiany użytkownika; jego kłopoty nie mogą jej zablokować.
+    try {
+      lost = refreshHatches(this.doc, this, all.filter((c): c is EntityChange => c.t === 'entity'), all.flatMap((c) => (c.t === 'block' && c.before && c.after ? [c.key] : [])));
+    } catch (e) { console.warn('Nie udało się odświeżyć kreskowania', e); }
     this.done = true;
     this.finish([...this.changes.values()]);
+    if (lost) this.doc.notice(lost === 1 ? 'Kreskowanie straciło powiązanie z obrysem' : `Kreskowania (${lost}) straciły powiązanie z obrysem`);
   }
 
   rollback(): void {

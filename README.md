@@ -19,7 +19,7 @@ npm run dev
 |---|---|
 | Rysowanie | linia, polilinia z łukami, okrąg, łuk, prostokąt, wielokąt, elipsa, punkt, tekst |
 | Zmiany | przesuń, kopiuj, obróć, skaluj, lustro, utnij, wydłuż, odsuń, zaokrąglij, fazuj, szyk, połącz, rozbij, usuń, uchwyty |
-| Opis | wymiar liniowy, dopasowany, promienia, średnicy, kąta; kreskowanie wskazanego obszaru z wyspami; skala opisu |
+| Opis | wymiar liniowy, dopasowany, promienia, średnicy, kąta; kreskowanie z wyspami, skojarzone z obrysem; skala opisu |
 | Struktura | warstwy (kolor, typ, grubość, widoczność, blokada, druk), bloki z edycją w miejscu, właściwości |
 | Arkusze | kartki A4–A0 z ramką i tabelką, rzuty w różnych skalach, warstwy osobno w każdym rzucie, rysowanie na papierze |
 | Precyzja | przyciąganie do 9 rodzajów punktów, ortho, śledzenie biegunowe, siatka, współrzędne z klawiatury |
@@ -46,6 +46,7 @@ Zasady, których warto pilnować:
 - Model i arkusze to osobne przestrzenie. `doc.entities`, `doc.search` i `doc.settings` dotyczą otwartej zakładki, więc komendy działają na obu bez zmian. Kod, który potrzebuje modelu, podaje `MODEL`.
 - Komenda to generator: każde `yield` zadaje użytkownikowi pytanie. Nową komendę dopisuje się w `src/commands`.
 - Ekran, podgląd, PDF i DXF korzystają z tych samych funkcji `display` i `dimShape`, więc pokazują to samo.
+- Kreskowanie pamięta obiekty obrysu (`assoc`). `Transaction.commit` przelicza je w tej samej transakcji (`src/document/hatch.ts`), więc cofają się razem z obrysem. Kopie tworzy `copyEntities`, bo przepina powiązania.
 - Edycja bloku (`src/document/blockEdit.ts`) jest częścią stanu rysunku, więc cofanie przechodzi przez jej początek i koniec.
 - Zmiana struktury pliku podnosi `VERSION` w `src/io/native.ts` i dodaje migrację.
 
@@ -70,7 +71,7 @@ python scripts/check_dxf.py out/kontrola.dxf out/arkusz.png Kontrola
 - Linie konstrukcyjne (XLINE, RAY) po wczytaniu mają długość rysunku, a multilinie, tabele i odnośniki są zwykłymi obiektami.
 - Gdy wymiar w pliku ma inny zapis niż w programie (stopy i cale, tolerancje), zostaje tekst z pliku i nie zmienia się razem z geometrią.
 - Splajny z DXF zamieniają się na polilinie.
-- Kreskowanie nie jest skojarzone z obrysem: po zmianie konturu trzeba je wstawić ponownie.
+- Kreskowanie podąża za obrysem po zakończeniu komendy, a nie w trakcie przeciągania. Kreskowania z DXF, które mają kilka rozłącznych pól albo omijają ramkę tekstu, wczytują się bez powiązania. Obrys z krzywych (elipsy, bloki rozciągnięte) jest przybliżony odcinkami.
 - Rozciągnięty blok (różne skale X i Y) pokazuje się podczas edycji bez zniekształcenia. Punktu bazowego i nazwy bloku nie da się zmienić.
 - Utnij i wydłuż nie działają na elipsach, a zaokrąglij i fazuj na łukach.
 - Teksty interfejsu są po polsku w kodzie, bez osobnego pliku tłumaczeń.

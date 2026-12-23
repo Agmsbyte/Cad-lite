@@ -1,8 +1,8 @@
 import { type PVertex, arcFrom3, bulgeCurve, bulgeOf, circleFrom3, closestPoint, distanceTo, tangentAt, tangentBulge } from '../geometry/curves';
-import { findRegion } from '../geometry/region';
 import { type Vec, TAU, add, angleOf, cross, dist, mid, mul, normAngle, perp, polar, sub, dot, norm } from '../geometry/vec';
 import { linearAngle } from '../document/dimension';
-import { arcCurve, curvesOf } from '../document/entity';
+import { arcCurve } from '../document/entity';
+import { canBound, outlineAt } from '../document/hatch';
 import { fitModel, scaleLabel, viewportDraft } from '../document/layout';
 import { type Draft, type HatchEnt, paperUnit } from '../document/types';
 import { type CommandContext, type CommandDef, type Script, askEntity, askNumber, askObjects, askPoint, askText, needPoint } from '../interaction/command';
@@ -220,11 +220,13 @@ function* drawHatch(ctx: CommandContext): Script {
   });
   for (;;) {
     const { pattern } = style();
-    const p = yield* askPoint(`Punkt wewnątrz obszaru (${HATCHES[pattern]!.label})`, {
+    const linked = vars['hatchLinked'] !== 0;
+    const p = yield* askPoint(`Punkt wewnątrz obszaru (${HATCHES[pattern]!.label}${linked ? '' : ', bez powiązania'})`, {
       noSnap: true,
-      keywords: [{ key: 'W', label: 'Wzór' }, { key: 'S', label: 'Skala' }, { key: 'K', label: 'Kąt' }, { key: 'O', label: 'Obiekty' }],
+      keywords: [{ key: 'W', label: 'Wzór' }, { key: 'S', label: 'Skala' }, { key: 'K', label: 'Kąt' }, { key: 'O', label: 'Obiekty' }, { key: 'P', label: linked ? 'Powiązane: tak' : 'Powiązane: nie' }],
     });
     if (p === null) return;
+    if (p === 'P') { vars['hatchLinked'] = linked ? 0 : 1; continue; }
     if (p === 'W') {
       const names = Object.keys(HATCHES);
       const a = yield { kind: 'text', prompt: 'Wzór kreskowania', def: pattern, keywords: names.map((n) => ({ key: n, label: HATCHES[n]!.label })) };
@@ -241,22 +243,20 @@ function* drawHatch(ctx: CommandContext): Script {
       const picked = yield* askObjects(ctx, 'Wybierz zamknięte obiekty i naciśnij Enter');
       let n = 0;
       for (const e of picked) {
-        if (e.type === 'polyline' && e.closed) { ctx.tx.add({ type: 'hatch', loops: [{ pts: e.pts, closed: true }], ...style() }); n++; }
+        if (e.type === 'polyline' && e.closed) { ctx.tx.add({ type: 'hatch', loops: [{ pts: e.pts, closed: true }], ...style(), ...(linked && { assoc: [e.id] }) }); n++; }
         else if (e.type === 'circle') {
           const b = bulgeOf(Math.PI);
-          ctx.tx.add({ type: 'hatch', loops: [{ closed: true, pts: [{ ...polar(e.c, 0, e.r), bulge: b }, { ...polar(e.c, Math.PI, e.r), bulge: b }] }], ...style() });
+          ctx.tx.add({ type: 'hatch', loops: [{ closed: true, pts: [{ ...polar(e.c, 0, e.r), bulge: b }, { ...polar(e.c, Math.PI, e.r), bulge: b }] }], ...style(), ...(linked && { assoc: [e.id] }) });
           n++;
         }
       }
       ctx.print(n ? `Zakreskowano obiekty: ${n}` : 'Zaznacz okręgi lub zamknięte polilinie');
       ctx.selection.clear();
     } else if (typeof p !== 'string') {
-      const edges = doc.search(view.box())
-        .filter((e) => doc.isVisible(e) && !['text', 'dim', 'hatch', 'point', 'viewport'].includes(e.type))
-        .flatMap((e) => curvesOf(e, doc, 0.5 / view.scale));
-      if (edges.length > 6000) { ctx.print('Za dużo obiektów w widoku. Przybliż obszar i spróbuj ponownie'); continue; }
-      const region = findRegion(edges, p);
-      if (region) ctx.tx.add({ type: 'hatch', loops: [region.outer, ...region.holes], ...style() });
+      const near = doc.search(view.box()).filter((e) => doc.isVisible(e) && canBound(e));
+      if (near.length > 6000) { ctx.print('Za dużo obiektów w widoku. Przybliż obszar i spróbuj ponownie'); continue; }
+      const found = outlineAt(near, doc, p);
+      if (found) ctx.tx.add({ type: 'hatch', loops: found.loops, ...style(), ...(linked && { assoc: found.ids }) });
       else ctx.print('Nie znaleziono zamkniętego obszaru wokół tego punktu');
     }
   }

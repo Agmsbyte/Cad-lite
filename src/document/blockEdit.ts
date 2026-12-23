@@ -1,6 +1,7 @@
 import { type Mat, IDENTITY, inverse } from '../geometry/mat';
 import type { Drawing, Transaction } from './document';
-import { insertMatrix, strip, transform } from './entity';
+import { insertMatrix, transform } from './entity';
+import { copyEntities } from './hatch';
 import { type BlockDef, type Entity, type EntityId, type InsertEnt, MODEL, type Sheet } from './types';
 
 /**
@@ -46,10 +47,7 @@ export function beginBlockEdit(doc: Drawing, tx: Transaction, block: string, ins
   const source = new Map<EntityId, { placed: Entity; original: Entity }>();
   tx.setSession({ block, space: doc.active, insert, firstId: doc.nextEntityId, matrix, source });
   if (insert) tx.erase(insert.id);
-  for (const original of def.entities) {
-    const placed = tx.add(strip(transform(original, matrix)));
-    source.set(placed.id, { placed, original });
-  }
+  copyEntities(tx, def.entities, matrix).forEach((placed, i) => source.set(placed.id, { placed, original: def.entities[i]! }));
 }
 
 const contents = (doc: Drawing, s: BlockSession): Entity[] =>
@@ -71,7 +69,11 @@ function rebuilt(doc: Drawing, s: BlockSession): BlockDef {
     ...doc.blocks.get(s.block)!,
     entities: contents(doc, s).map((e) => {
       const kept = s.source.get(e.id);
-      return kept?.placed === e ? kept.original : transform(e, back);
+      if (kept?.placed === e) return kept.original;
+      // Obiekt zachowuje swój identyfikator w bloku, żeby kreskowania nadal trafiały w swój obrys.
+      const inBlock = (id: EntityId) => s.source.get(id)?.original.id ?? id;
+      const next = transform(e, back);
+      return { ...next, id: inBlock(e.id), ...(next.type === 'hatch' && next.assoc && { assoc: next.assoc.map(inBlock) }) };
     }),
   };
 }

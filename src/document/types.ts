@@ -46,6 +46,8 @@ export interface HatchEnt extends Common {
   readonly pattern: string; readonly scale: number; readonly angle: number;
   /** Definicja wzoru spoza biblioteki programu, np. z wczytanego DXF. */
   readonly lines?: readonly HatchLine[];
+  /** Obiekty, z których powstał obrys. Po ich zmianie kreskowanie liczy się od nowa. */
+  readonly assoc?: readonly EntityId[];
 }
 export type DimKind = 'linear' | 'aligned' | 'radius' | 'diameter' | 'angular';
 /**

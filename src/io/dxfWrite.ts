@@ -4,6 +4,7 @@ import { isEmpty } from '../geometry/bbox';
 import { dimShape, dimValue } from '../document/dimension';
 import type { Drawing } from '../document/document';
 import { type Context, explode } from '../document/entity';
+import { interiorPoint, loopSources } from '../document/hatch';
 import { layoutFrame, viewportFactor } from '../document/layout';
 import { LINE_SPACING } from '../document/strokeFont';
 import { type BlockDef, DEFAULT_LAYER, type DimEnt, type Entity, type HatchEnt, type Layout, MODEL, type Units, paperMm, paperUnit } from '../document/types';
@@ -37,6 +38,10 @@ class Writer {
   private dimBlocks: { name: string; def: BlockDef }[] = [];
   private dimNames = new Map<DimEnt, string>();
   private readonly layerHandles = new Map<string, string>();
+  /** Uchwyty obiektów, do których ktoś się odwołuje, i kreskowania zależne od każdego obrysu. */
+  private readonly known = new Map<number, string>();
+  private readonly dependants = new Map<number, number[]>();
+  private readonly siblings = new Map<number, { list: ReadonlyMap<number, Entity>; ctx: Context }>();
   private readonly sheets: SheetOut[];
 
   constructor(private readonly doc: Drawing) {
@@ -70,7 +75,7 @@ class Writer {
         if (e.type !== 'dim') continue;
         const name = `*D${n++}`;
         this.dimNames.set(e, name);
-        const parts = (explode(e, ctx) ?? []).map((d, i) => ({ layer: e.layer, color: null, linetype: null, weight: null, ...d, id: i }) as Entity);
+        const parts = (explode(e, ctx) ?? []).map((d, i) => ({ layer: e.layer, color: null, linetype: null, weight: null, ...d, id: -1 - i }) as Entity);
         this.dimBlocks.push({ name, def: { name, base: { x: 0, y: 0 }, entities: parts } });
       }
     };
@@ -78,6 +83,22 @@ class Writer {
     collect(doc.entitiesOf(MODEL).values(), base);
     for (const b of doc.blocks.values()) collect(b.entities, base);
     for (const s of this.sheets) collect(s.entities, doc.contextOf(s.layout.id));
+
+    // Kreskowanie i jego obrys wskazują na siebie nawzajem, więc uchwyty muszą być znane przed zapisem.
+    const link = (list: ReadonlyMap<number, Entity>, ctx: Context) => {
+      for (const h of list.values()) {
+        if (h.type !== 'hatch' || !h.assoc) continue;
+        this.siblings.set(h.id, { list, ctx });
+        this.known.set(h.id, this.handle());
+        for (const id of h.assoc) {
+          if (!this.known.has(id)) this.known.set(id, this.handle());
+          this.dependants.set(id, [...(this.dependants.get(id) ?? []), h.id]);
+        }
+      }
+    };
+    link(doc.entitiesOf(MODEL), base);
+    for (const b of doc.blocks.values()) link(new Map(b.entities.map((e) => [e.id, e])), base);
+    for (const s of this.sheets) link(new Map(s.entities.map((e) => [e.id, e])), doc.contextOf(s.layout.id));
 
     this.header();
     this.g(0, 'SECTION'); this.g(2, 'CLASSES'); this.g(0, 'ENDSEC');
@@ -284,7 +305,10 @@ class Writer {
   }
 
   private common(type: string, e: Entity, owner: string, cls: string | null): void {
-    this.g(0, type); this.g(5, this.handle()); this.g(330, owner); this.g(100, 'AcDbEntity');
+    this.g(0, type); this.g(5, this.known.get(e.id) ?? this.handle());
+    const hatches = this.dependants.get(e.id);
+    if (hatches) { this.g(102, '{ACAD_REACTORS'); for (const h of hatches) this.g(330, this.known.get(h)!); this.g(102, '}'); }
+    this.g(330, owner); this.g(100, 'AcDbEntity');
     if (this.onPaper) this.g(67, 1);
     this.g(8, tableName(e.layer));
     if (e.linetype) this.g(6, linetypeName(e.linetype));
@@ -360,12 +384,16 @@ class Writer {
     this.common('HATCH', e, owner, 'AcDbHatch');
     this.pt(10, { x: 0, y: 0 });
     this.real(210, 0); this.real(220, 0); this.real(230, 1);
-    this.g(2, solid ? 'SOLID' : encode(e.pattern)); this.g(70, solid ? 1 : 0); this.g(71, 0); this.g(91, e.loops.length);
+    this.g(2, solid ? 'SOLID' : encode(e.pattern)); this.g(70, solid ? 1 : 0); this.g(71, e.assoc ? 1 : 0); this.g(91, e.loops.length);
+    const near = e.assoc && this.siblings.get(e.id);
+    const sources = near ? loopSources(e, near.list, near.ctx) : [];
     e.loops.forEach((l: Path, i) => {
       this.g(92, i === 0 ? 3 : 18);
       this.g(72, l.pts.some((p) => p.bulge) ? 1 : 0); this.g(73, 1); this.g(93, l.pts.length);
       for (const p of l.pts) { this.real(10, p.x); this.real(20, p.y); if (l.pts.some((q) => q.bulge)) this.real(42, p.bulge ?? 0); }
-      this.g(97, 0);
+      const from = (sources[i] ?? []).map((id) => this.known.get(id)).filter((x): x is string => !!x);
+      this.g(97, from.length);
+      for (const x of from) this.g(330, x);
     });
     this.g(75, 0); this.g(76, 1);
     if (!solid) {
@@ -380,7 +408,9 @@ class Writer {
         for (const d of f.dashes) this.real(49, d * e.scale);
       }
     }
-    this.g(98, 0);
+    const seed = e.assoc && interiorPoint(e.loops);
+    this.g(98, seed ? 1 : 0);
+    if (seed) { this.real(10, seed.x); this.real(20, seed.y); }
   }
 
   private dimension(e: DimEnt, owner: string, space: number): void {

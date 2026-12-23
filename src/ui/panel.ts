@@ -1,6 +1,7 @@
 import type { Drawing, Transaction } from '../document/document';
 import { formatNumber } from '../document/dimension';
 import { insertable } from '../document/blockEdit';
+import { attached } from '../document/hatch';
 import { PAPERS, SCALES, fitModel, paperName, resizeLayout, scaleLabel } from '../document/layout';
 import { measure } from '../document/entity';
 import type { View } from '../interaction/view';
@@ -170,6 +171,13 @@ export class Panel {
         ...this.choice('p-pat', 'Wzór', e.pattern, Object.entries(HATCHES).map(([k, t]) => [k, t.label] as const), (pattern) => { const { lines: _, ...rest } = e; put({ ...rest, pattern }); }),
         ...this.number('p-hs', 'Skala', e.scale, (n) => n > 0 && put({ ...e, scale: n }), { min: 0 }),
         ...this.number('p-ang', 'Kąt [°]', e.angle / DEG, (a) => put({ ...e, angle: a * DEG })), ...totals.slice(2),
+        ...row('Obrys', e.assoc ? `powiązany (${e.assoc.length})` : 'bez powiązania'),
+        h('div', { class: 'buttons wide' }, ...(e.assoc
+          ? [
+            h('button', { type: 'button', class: 'btn', onclick: () => this.sel.replace(e.assoc!) }, 'Zaznacz obrys'),
+            h('button', { type: 'button', class: 'btn', title: 'Kreskowanie przestanie podążać za obrysem', onclick: () => { const { assoc: _, ...rest } = e; put(rest as Entity); } }, 'Odłącz'),
+          ]
+          : [h('button', { type: 'button', class: 'btn', onclick: () => { const next = attached(this.doc, e); if (next) put(next); else this.say('Wokół tego kreskowania nie ma zamkniętego obrysu'); } }, 'Powiąż z obrysem')])),
       ];
       case 'insert': return [
         ...row('Blok', e.block), h('button', { type: 'button', class: 'btn wide', disabled: !this.doc.isEditable(e), onclick: () => this.cad.run('BEDIT') }, 'Edytuj blok'), ...xy('p-p', 'Punkt', e.p, (p) => put({ ...e, p })),

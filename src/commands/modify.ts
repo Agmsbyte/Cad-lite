@@ -4,6 +4,7 @@ import { type Vec, TAU, angleOf, dist, sub, v } from '../geometry/vec';
 import { beginBlockEdit, blockProblem, endBlockEdit, insertable, isStretched } from '../document/blockEdit';
 import { boundsOf, explode, measure, strip, transform } from '../document/entity';
 import { formatNumber } from '../document/dimension';
+import { copyEntities, relink } from '../document/hatch';
 import { type Draft, type Entity, UNIT_MM } from '../document/types';
 import { type CommandContext, type CommandDef, type Script, askEntity, askNumber, askObjects, askPoint, askText, needPoint } from '../interaction/command';
 import { chamferLines, edgesNear, extend, filletLines, isTrimmable, join, offset, roundPath, sharedVertex, trim } from './edit';
@@ -32,7 +33,7 @@ function* copy(ctx: CommandContext): Script {
   for (let first = true; ; first = false) {
     const b = yield* askPoint(first ? 'Punkt docelowy' : 'Następna kopia (Enter kończy)', { base: a, preview: (q) => ghost(list, translation(sub(q, a))) });
     if (!b || typeof b === 'string') return;
-    for (const e of list) ctx.tx.add(strip(transform(e, translation(sub(b, a)))));
+    copyEntities(ctx.tx, list, translation(sub(b, a)));
   }
 }
 
@@ -91,7 +92,7 @@ function* mirror(ctx: CommandContext): Script {
 }
 
 function apply(ctx: CommandContext, list: readonly Entity[], m: Mat, keep: boolean): void {
-  for (const e of list) if (keep) ctx.tx.add(strip(transform(e, m))); else ctx.tx.replace(transform(e, m));
+  if (keep) copyEntities(ctx.tx, list, m); else for (const e of list) ctx.tx.replace(transform(e, m));
 }
 
 function* trimCmd(ctx: CommandContext): Script {
@@ -219,7 +220,10 @@ function* explodeCmd(ctx: CommandContext): Script {
     const parts = explode(e, ctx.doc);
     if (!parts) continue;
     ctx.tx.erase(e.id);
-    ctx.tx.addMany(parts);
+    const made = ctx.tx.addMany(parts);
+    // Kreskowania z bloku wiążą się z obiektami, które powstały razem z nimi.
+    const def = e.type === 'insert' ? ctx.doc.blocks.get(e.block)!.entities : [];
+    relink(ctx.tx, made, new Map(def.length === made.length ? def.map((c, i) => [c.id, made[i]!.id]) : []));
     n++;
   }
   if (list.length) ctx.print(n ? `Rozbito: ${n}` : 'Tych obiektów nie da się rozbić');
@@ -321,23 +325,23 @@ function* blockClose(ctx: CommandContext): Script {
 }
 
 /** Schowek wewnętrzny: obiekty i punkt odniesienia. */
-let clipboard: { items: Draft[]; base: Vec } | null = null;
+let clipboard: { items: Entity[]; base: Vec } | null = null;
 
 export function copyToClipboard(ctx: Pick<CommandContext, 'doc' | 'selection'>): number {
   const list = ctx.selection.entities;
   if (!list.length) return 0;
   const boxes = list.map((e) => boundsOf(e, ctx.doc));
-  clipboard = { items: list.map(strip), base: v(Math.min(...boxes.map((b) => b.minX)), Math.min(...boxes.map((b) => b.minY))) };
+  clipboard = { items: list, base: v(Math.min(...boxes.map((b) => b.minX)), Math.min(...boxes.map((b) => b.minY))) };
   return list.length;
 }
 
 function* paste(ctx: CommandContext): Script {
   if (!clipboard) { ctx.print('Schowek jest pusty'); return; }
   const { items, base } = clipboard;
-  const list = items.map((d, i) => ({ layer: '0', color: null, linetype: null, weight: null, ...d, id: -i - 1 }) as Entity);
-  const p = yield* askPoint('Punkt wklejenia', { preview: (q) => ghost(list, translation(sub(q, base))) });
+  const p = yield* askPoint('Punkt wklejenia', { preview: (q) => ghost(items, translation(sub(q, base))) });
   if (!p || typeof p === 'string') return;
-  const made = list.filter((e) => (e.type === 'insert' ? insertable(ctx.doc, e.block) : e.type !== 'viewport' || ctx.doc.layout)).map((e) => ctx.tx.add(strip(transform(e, translation(sub(p, base))))));
+  const fits = items.filter((e) => (e.type === 'insert' ? insertable(ctx.doc, e.block) : e.type !== 'viewport' || ctx.doc.layout));
+  const made = copyEntities(ctx.tx, fits, translation(sub(p, base)));
   ctx.selection.replace(made.map((e) => e.id));
 }
 

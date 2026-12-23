@@ -7,7 +7,7 @@ import { type Vec, DEG, TAU, add, angleOf, dist, len, mid, mul, norm, normAngle,
 import { type Context, boundsOf, curvesOf, ellipsePoints, strip, transform } from '../document/entity';
 import { LINE_SPACING } from '../document/strokeFont';
 import {
-  type BlockDef, DEFAULT_LAYER, DEFAULT_SETTINGS, type Draft, type DimEnt, type EllipseEnt, type Entity, type HAlign, type Layer, type Linetype, type Settings, type Sheet, type TextEnt, UNIT_MM, type Units, paperMm,
+  type BlockDef, DEFAULT_LAYER, DEFAULT_SETTINGS, type Draft, type DimEnt, type EllipseEnt, type Entity, type EntityId, type HAlign, type Layer, type Linetype, type Settings, type Sheet, type TextEnt, UNIT_MM, type Units, paperMm,
 } from '../document/types';
 import { HATCHES, LINETYPES, WEIGHTS } from '../render/patterns';
 import { aciToColor } from './aci';
@@ -15,6 +15,7 @@ import { type Tag, arrowhead, faceEdges, flatDraft, hatchPattern, meshGrid, mult
 import { APP, FRAME_MARK, NO_PLOT, OLD_APP } from './dxfWrite';
 import { Drawing } from '../document/document';
 import { layoutFrame } from '../document/layout';
+import { canBound, confirmed } from '../document/hatch';
 import { type DrawingData, isEntity } from './native';
 
 export interface DxfResult extends DrawingData {
@@ -73,6 +74,10 @@ class Reader {
   /** Zawartość przestrzeni papieru według nazwy bloku; *PAPER_SPACE to aktywny arkusz. */
   private readonly paper = new Map<string, Entity[]>();
   private readonly frames = new Set<Entity>();
+  /** Uchwyt → obiekt oraz uchwyty obrysu zapisane przy kreskowaniach skojarzonych. */
+  private readonly byHandle = new Map<string, EntityId>();
+  private readonly hatchFrom = new Map<EntityId, string[]>();
+  private unlinked = 0;
   /** Numer okna z pliku; 0, gdy arkusza nigdy nie otwarto i program nie nadał numerów. */
   private readonly windowIds = new Map<Entity, number>();
   /** Linie konstrukcyjne: na razie krótki odcinek wyznaczający kierunek. */
@@ -153,11 +158,11 @@ class Reader {
     if (!sections) throw new Error('To nie jest plik DXF');
     const settings = this.settings();
     const ctx = { blocks: this.blocks, settings };
-    const finish = (list: Entity[]): Entity[] => this.bound(this.known(list).map((e) => this.dimText(e, settings)), ctx);
+    const finish = (list: Entity[]): Entity[] => this.linked(this.bound(this.known(list).map((e) => this.dimText(e, settings)), ctx), ctx);
     entities = finish(entities);
-    for (const [name, b] of this.blocks) this.blocks.set(name, { ...b, entities: this.known(b.entities as Entity[]).filter((e) => !this.endless.has(e)).map((e) => this.dimText(e, settings)) });
+    for (const [name, b] of this.blocks) this.blocks.set(name, { ...b, entities: this.linked(this.known(b.entities as Entity[]).filter((e) => !this.endless.has(e)).map((e) => this.dimText(e, settings)), ctx) });
     const paper = { ...settings, units: 'mm' as const, annoScale: 1 };
-    for (const [name, list] of this.paper) this.paper.set(name, this.bound(this.known(list).map((e) => this.dimText(e, paper)), ctx));
+    for (const [name, list] of this.paper) this.paper.set(name, this.linked(this.bound(this.known(list).map((e) => this.dimText(e, paper)), ctx), ctx));
     const layouts = this.sheets(settings);
     if (this.kept) this.notes.add(`Przy wymiarach (${this.kept}) został tekst z pliku, bo ma inny zapis niż w programie. Po zmianie rozmiaru popraw go ręcznie`);
     const drawn = [...entities, ...layouts.flatMap((l) => l.entities)];
@@ -167,6 +172,7 @@ class Reader {
     const everything = [...drawn, ...[...this.blocks.values()].flatMap((b) => b.entities)];
     for (const e of everything) if (!this.layers.has(e.layer)) this.layers.set(e.layer, { ...DEFAULT_LAYER, name: e.layer });
     if (settings.currentLayer !== NO_PLOT && !everything.some((e) => e.layer === NO_PLOT)) this.layers.delete(NO_PLOT);
+    if (this.unlinked) this.notes.add(`Kreskowania (${this.unlinked}) wczytano bez powiązania z obrysem. Nie zmienią się razem z nim`);
     if (this.skipped.size) this.notes.add(`Pominięto nieobsługiwane obiekty: ${[...this.skipped].map(([k, n]) => `${k} (${n})`).join(', ')}`);
     // Pliki niosą całe biblioteki typów linii; zostają tylko użyte.
     const lines = new Set([...everything.map((e) => e.linetype), ...[...this.layers.values()].map((l) => l.linetype)]);
@@ -233,6 +239,20 @@ class Reader {
     if (!seen || sameLabel(seen, dimLabel(dim, settings))) return dim;
     this.kept++;
     return { ...dim, text: seen };
+  }
+
+  /** Odtwarza skojarzenie kreskowań. Zostaje tylko takie, z którego naprawdę wychodzi zapisany obrys. */
+  private linked(list: Entity[], ctx: Context): Entity[] {
+    if (!list.some((e) => this.hatchFrom.has(e.id))) return list;
+    const byId = new Map(list.map((e) => [e.id, e]));
+    return list.map((e) => {
+      const from = this.hatchFrom.get(e.id);
+      if (e.type !== 'hatch' || !from?.length) return e;
+      const found = [...new Set(from)].map((h) => byId.get(this.byHandle.get(h) ?? -1)).filter((x): x is Entity => !!x && canBound(x));
+      if (found.length === new Set(from).size && confirmed(e, found, ctx)) return { ...e, assoc: found.map((x) => x.id) };
+      this.unlinked++;
+      return e;
+    });
   }
 
   /** Przycina linie nieskończone do obrysu reszty rysunku. */
@@ -331,6 +351,9 @@ class Reader {
         if (isEntity(e)) {
           target.push(e);
           if (r.str(1001)?.trim() === APP && r.str(1000)?.trim() === FRAME_MARK) this.frames.add(e);
+          const handle = r.str(5)?.trim().toUpperCase();
+          if (handle && !this.byHandle.has(handle)) this.byHandle.set(handle, e.id);
+          if (e.type === 'hatch' && r.type === 'HATCH' && r.num(71) === 1) this.hatchFrom.set(e.id, sourceHandles(r.tags));
           if (e.type === 'viewport') this.windowIds.set(e, r.num(69));
           else if (r.type === 'XLINE' || r.type === 'RAY') this.endless.set(e, r.type === 'RAY' ? 'ray' : 'line');
           else if (e.type === 'dim') this.dimInfo.set(e, { block: (r.str(2) ?? '').trim().toUpperCase(), text: this.dimTextHeight(r) });
@@ -859,6 +882,16 @@ export function evalSpline(degree: number, knots: readonly number[], ctrl: reado
     const [a, b] = [knots[k]!, knots[k + 1]!];
     for (let i = s ? 1 : 0; i <= per; i++) out.push(at(k, a + ((b - a) * i) / per));
   });
+  return out;
+}
+
+/** Uchwyty obiektów obrysu: po każdej pętli kod 97 podaje ich liczbę, a kody 330 same uchwyty. */
+function sourceHandles(tags: readonly Tag[]): string[] {
+  const out: string[] = [];
+  for (let i = Math.max(0, tags.findIndex((t) => t.code === 91)); i < tags.length; i++) {
+    if (tags[i]!.code !== 97) continue;
+    for (let n = toNum(tags[i]!.value, 0); n > 0 && tags[i + 1]?.code === 330; n--) out.push(tags[++i]!.value.trim().toUpperCase());
+  }
   return out;
 }
 

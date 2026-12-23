@@ -1,9 +1,8 @@
 import { bulgeOf } from '../geometry/curves';
-import { findRegion } from '../geometry/region';
 import { type Vec, DEG, polar, v } from '../geometry/vec';
 import type { Drawing } from './document';
 import { settled } from './blockEdit';
-import { curvesOf } from './entity';
+import { outlineAt } from './hatch';
 import { addLayout, viewportDraft, viewportsOf } from './layout';
 import { DEFAULT_LAYER, DEFAULT_SETTINGS, type Draft, type Layer } from './types';
 
@@ -56,10 +55,10 @@ export function sampleDrawing(doc: Drawing): void {
       );
     }
     edges.push(line(S, -25, S, 25), line(S + 50, -25, S + 50, 25));
-    const curves = on('Kontur', ...edges).flatMap((e) => curvesOf(e, doc));
+    const outline = on('Kontur', ...edges);
     for (const p of [v(S + 10, 74), v(S + 10, 40), v(S + 10, -40), v(S + 10, -74)]) {
-      const r = findRegion(curves, p);
-      if (r) on('Kreskowanie', { type: 'hatch', loops: [r.outer, ...r.holes], pattern: 'ANSI31', scale: 1, angle: 0 });
+      const r = outlineAt(outline, doc, p);
+      if (r) on('Kreskowanie', { type: 'hatch', loops: r.loops, assoc: r.ids, pattern: 'ANSI31', scale: 1, angle: 0 });
     }
     on('Osie', line(S - 8, 0, S + 58, 0), line(S - 5, 60, S + 25, 60), line(S - 5, -60, S + 25, -60));
 

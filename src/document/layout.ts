@@ -1,7 +1,8 @@
 import { type Mat, compose, inverse, scaling, translation } from '../geometry/mat';
 import { type Vec, dist, v } from '../geometry/vec';
 import type { Drawing, Transaction } from './document';
-import { type Context, strip } from './entity';
+import type { Context } from './entity';
+import { copyEntities } from './hatch';
 import { textWidth } from './strokeFont';
 import { type Draft, type HAlign, type Layer, type Layout, type Linetype, MODEL, type Settings, UNIT_MM, type ViewportEnt, paperMm } from './types';
 
@@ -109,7 +110,7 @@ export function duplicateLayout(doc: Drawing, tx: Transaction, id: number): Layo
   if (!src) return null;
   const layout: Layout = { ...src, id: doc.newId(), name: freeName(doc, src.name), order: Math.max(...[...doc.layouts.values()].map((l) => l.order)) + 1 };
   tx.setLayout(layout);
-  for (const e of [...doc.entitiesOf(id).values()].sort((a, b) => a.id - b.id)) tx.add(strip(e), layout.id);
+  copyEntities(tx, [...doc.entitiesOf(id).values()].sort((a, b) => a.id - b.id), null, layout.id);
   return layout;
 }
 
