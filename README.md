@@ -65,8 +65,11 @@ python scripts/check_dxf.py out/kontrola.dxf out/arkusz.png Kontrola
 - Brak DWG, 3D, więzów, xref i skryptów.
 - Wymiary i wzory linii mają w każdym rzucie tę samą wielkość na papierze. DXF tego nie zapisze: w innych programach wymiary mają wielkość z modelu.
 - Wymiary wstawia się w modelu, nie na arkuszu. Rzuty są prostokątne i nieobrócone.
-- DXF sprawdzono w `ezdxf`, a nie w samym AutoCAD-zie.
-- Splajny z DXF zamieniają się na polilinie, a nieznane wzory kreskowania na ANSI31. Program wypisuje to po wczytaniu.
+- DXF sprawdzono na 3191 publicznych plikach (LibreDWG, LibreCAD, QCAD, ezdxf i inne) i w `ezdxf`, a nie w samym AutoCAD-zie.
+- Import pomija obrazy, bryły 3D, regiony, maski (WIPEOUT), tolerancje geometryczne i obiekty nakładek. Program wypisuje, co pominął. Binarnego DXF nie czyta.
+- Linie konstrukcyjne (XLINE, RAY) po wczytaniu mają długość rysunku, a multilinie, tabele i odnośniki są zwykłymi obiektami.
+- Gdy wymiar w pliku ma inny zapis niż w programie (stopy i cale, tolerancje), zostaje tekst z pliku i nie zmienia się razem z geometrią.
+- Splajny z DXF zamieniają się na polilinie.
 - Kreskowanie nie jest skojarzone z obrysem: po zmianie konturu trzeba je wstawić ponownie.
 - Rozciągnięty blok (różne skale X i Y) pokazuje się podczas edycji bez zniekształcenia. Punktu bazowego i nazwy bloku nie da się zmienić.
 - Utnij i wydłuż nie działają na elipsach, a zaokrąglij i fazuj na łukach.

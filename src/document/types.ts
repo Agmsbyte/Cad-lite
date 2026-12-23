@@ -12,6 +12,8 @@ interface Common {
   readonly layer: string;
   readonly color: Color | null;
   readonly linetype: string | null;
+  /** Mnożnik długości kresek tego obiektu; brak = 1. */
+  readonly ltScale?: number;
   /** Grubość w milimetrach na papierze. */
   readonly weight: number | null;
 }
@@ -33,10 +35,17 @@ export type VAlign = 'base' | 'middle' | 'top';
 export interface TextEnt extends Common {
   readonly type: 'text'; readonly p: Vec; readonly text: string;
   readonly h: number; readonly rot: number; readonly ha: HAlign; readonly va: VAlign;
+  /** Szerokość liter względem zwykłej; brak = 1. */
+  readonly width?: number;
 }
+
+/** Rodzina równoległych linii: kąt, punkt bazowy, przesunięcie i odstęp kolejnych linii, kreski. */
+export interface HatchLine { readonly angle: number; readonly x: number; readonly y: number; readonly dx: number; readonly dy: number; readonly dashes: readonly number[] }
 export interface HatchEnt extends Common {
   readonly type: 'hatch'; readonly loops: readonly Path[];
   readonly pattern: string; readonly scale: number; readonly angle: number;
+  /** Definicja wzoru spoza biblioteki programu, np. z wczytanego DXF. */
+  readonly lines?: readonly HatchLine[];
 }
 export type DimKind = 'linear' | 'aligned' | 'radius' | 'diameter' | 'angular';
 /**
@@ -50,6 +59,10 @@ export interface DimEnt extends Common {
   readonly c?: Vec; readonly angle?: number;
   /** Tekst zamiast zmierzonej wartości; <> wstawia pomiar. */
   readonly text?: string;
+  /** Wielkość tekstu i strzałek względem ustawień rysunku; brak = 1. */
+  readonly size?: number;
+  /** Mnożnik mierzonej długości, np. 0,5 dla szczegółu narysowanego dwa razy większego. */
+  readonly factor?: number;
 }
 export interface InsertEnt extends Common {
   readonly type: 'insert'; readonly block: string; readonly p: Vec;
@@ -103,7 +116,7 @@ export interface Layout {
 /** Arkusz razem z zawartością, w postaci do zapisu. */
 export interface Sheet extends Layout { readonly entities: readonly Entity[] }
 
-export type Units = 'mm' | 'cm' | 'm';
+export type Units = 'mm' | 'cm' | 'm' | 'in' | 'ft';
 
 export interface Settings {
   readonly units: Units;
@@ -113,7 +126,14 @@ export interface Settings {
   /** Wysokość tekstu i strzałek wymiarowych w mm na papierze. */
   readonly dimText: number; readonly dimArrow: number;
   readonly decimals: number;
+  /** Długość jednostki wzoru dla typów linii wczytanych z pliku (LTSCALE). */
+  readonly ltScale?: number;
+  /** false = kreski w rzutach mają długość z modelu, a nie z papieru (PSLTSCALE = 0). */
+  readonly ltPaper?: boolean;
 }
+
+/** Typ linii wczytany z pliku; długości w jednostkach wzoru, dodatnia = kreska, ujemna = przerwa, 0 = kropka. */
+export interface Linetype { readonly name: string; readonly label: string; readonly dashes: readonly number[] }
 
 export const DEFAULT_LAYER: Layer = {
   name: '0', color: 'fg', linetype: 'CONTINUOUS', weight: 0.25, visible: true, locked: false, print: true,
@@ -124,7 +144,10 @@ export const DEFAULT_SETTINGS: Settings = {
 };
 
 /** Ile milimetrów ma jednostka rysunku. */
-export const UNIT_MM: Record<Units, number> = { mm: 1, cm: 10, m: 1000 };
+export const UNIT_MM: Record<Units, number> = { mm: 1, cm: 10, m: 1000, in: 25.4, ft: 304.8 };
+
+/** Milimetry w jednostce, w której DXF podaje wielkości na papierze: cal dla rysunków calowych. */
+export const paperMm = (u: Units): number => (u === 'in' || u === 'ft' ? 25.4 : 1);
 
 /** Milimetr na papierze wyrażony w jednostkach rysunku. */
 export const paperUnit = (s: Settings): number => s.annoScale / UNIT_MM[s.units];

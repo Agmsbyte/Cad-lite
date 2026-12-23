@@ -3,7 +3,7 @@ import type { BBox } from '../geometry/bbox';
 import type { BlockSession } from './blockEdit';
 import { type Context, boundsOf } from './entity';
 import {
-  type BlockDef, DEFAULT_LAYER, DEFAULT_SETTINGS, type Draft, type Entity, type EntityId, type Layer, type Layout, MODEL, type Settings, type Sheet,
+  type BlockDef, DEFAULT_LAYER, DEFAULT_SETTINGS, type Draft, type Entity, type EntityId, type Layer, type Layout, type Linetype, MODEL, type Settings, type Sheet, paperMm,
 } from './types';
 
 /** Jedna zmiana rekordu: brak before = dodanie, brak after = usunięcie. */
@@ -74,6 +74,8 @@ export class Drawing {
   readonly layers = new Map<string, Layer>([['0', DEFAULT_LAYER]]);
   readonly blocks = new Map<string, BlockDef>();
   readonly layouts = new Map<number, Layout>();
+  /** Typy linii z wczytanego pliku. */
+  readonly linetypes = new Map<string, Linetype>();
   /** Trwająca edycja bloku w miejscu albo null. */
   session: BlockSession | null = null;
 
@@ -142,8 +144,8 @@ export class Drawing {
   /** Ustawienia aktywnej przestrzeni: na arkuszu jednostką jest milimetr papieru, a skala opisu to 1:1. */
   get settings(): Settings { return this.space === MODEL ? this.base : this.paper; }
   get modelSettings(): Settings { return this.base; }
-  contextOf(space: number): Context & { readonly layers: ReadonlyMap<string, Layer> } {
-    return { blocks: this.blocks, layers: this.layers, settings: space === MODEL ? this.base : this.paper };
+  contextOf(space: number): Context & { readonly layers: ReadonlyMap<string, Layer>; readonly linetypes: ReadonlyMap<string, Linetype> } {
+    return { blocks: this.blocks, layers: this.layers, linetypes: this.linetypes, settings: space === MODEL ? this.base : this.paper };
   }
 
   // ── Historia ──────────────────────────────────────────────────────────────
@@ -228,11 +230,12 @@ export class Drawing {
   private setBase(s: Settings): void { this.base = s; this.paper = paperSettings(s); }
 
   /** Wymiana całej zawartości (nowy plik, import). Czyści historię i wraca do modelu. */
-  load(data: { entities: Iterable<Entity>; layers: Iterable<Layer>; blocks: Iterable<BlockDef>; settings: Settings; layouts?: Iterable<Sheet> }): void {
+  load(data: { entities: Iterable<Entity>; layers: Iterable<Layer>; blocks: Iterable<BlockDef>; settings: Settings; layouts?: Iterable<Sheet>; linetypes?: Iterable<Linetype> }): void {
     if (this.open) this.open.rollback();
     const { model } = this;
     model.entities.clear(); model.items.clear(); model.index.clear(); this.sheets.clear();
-    this.layers.clear(); this.blocks.clear(); this.layouts.clear();
+    this.layers.clear(); this.blocks.clear(); this.layouts.clear(); this.linetypes.clear();
+    for (const t of data.linetypes ?? []) this.linetypes.set(t.name, t);
     this.undoStack = []; this.redoStack = []; this.session = null;
     for (const l of data.layers) this.layers.set(l.name, l);
     if (!this.layers.has('0')) this.layers.set('0', DEFAULT_LAYER);
@@ -278,6 +281,8 @@ export class Drawing {
     const s = this.at(space);
     for (const e of s.entities.values()) {
       if (!this.isVisible(e)) continue;
+      // Wstawienie pustego bloku niczego nie rysuje, a potrafi stać kilometry od rysunku.
+      if (e.type === 'insert' && !this.blocks.get(e.block)?.entities.length) continue;
       const i = s.items.get(e.id)!;
       b.minX = Math.min(b.minX, i.minX); b.minY = Math.min(b.minY, i.minY);
       b.maxX = Math.max(b.maxX, i.maxX); b.maxY = Math.max(b.maxY, i.maxY);
@@ -290,7 +295,7 @@ export class Drawing {
   layerOf(e: { layer: string }): Layer { return this.layers.get(e.layer) ?? DEFAULT_LAYER; }
 }
 
-const paperSettings = (s: Settings): Settings => ({ ...s, units: 'mm', annoScale: 1 });
+const paperSettings = (s: Settings): Settings => ({ ...s, units: 'mm', annoScale: 1, ...(s.ltScale && { ltScale: s.ltScale * paperMm(s.units) }) });
 
 const toWrite = (c: Change, value: unknown): Write => ({ t: c.t, key: c.key, ...(c.t === 'entity' && { space: c.space }), value }) as Write;
 

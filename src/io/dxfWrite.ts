@@ -6,7 +6,7 @@ import type { Drawing } from '../document/document';
 import { type Context, explode } from '../document/entity';
 import { layoutFrame, viewportFactor } from '../document/layout';
 import { LINE_SPACING } from '../document/strokeFont';
-import { type BlockDef, DEFAULT_LAYER, type DimEnt, type Entity, type HatchEnt, type Layout, MODEL, type Units, paperUnit } from '../document/types';
+import { type BlockDef, DEFAULT_LAYER, type DimEnt, type Entity, type HatchEnt, type Layout, MODEL, type Units, paperMm, paperUnit } from '../document/types';
 import { HATCHES, LINETYPES } from '../render/patterns';
 import { colorToAci } from './aci';
 
@@ -17,7 +17,7 @@ export const OLD_APP = 'KRESKA';
 /** Znak ramki arkusza w danych rozszerzonych. */
 export const FRAME_MARK = 'RAMKA';
 export const NO_PLOT = 'Defpoints';
-const INSUNITS: Record<Units, number> = { mm: 4, cm: 5, m: 6 };
+const INSUNITS: Record<Units, number> = { mm: 4, cm: 5, m: 6, in: 1, ft: 2 };
 /** Dopuszczalne grubości linii w DXF, w setnych milimetra. */
 const LW = [0, 5, 9, 13, 15, 18, 20, 25, 30, 35, 40, 50, 53, 60, 70, 80, 90, 100, 106, 120, 140, 158, 200, 211];
 
@@ -110,15 +110,16 @@ class Writer {
     }
     v('$LTSCALE', () => this.real(40, u));
     v('$TEXTSTYLE', () => this.g(7, 'Standard'));
-    v('$CLAYER', () => this.g(8, encode(settings.currentLayer)));
-    v('$DIMSCALE', () => this.real(40, u));
-    v('$DIMASZ', () => this.real(40, settings.dimArrow));
-    v('$DIMTXT', () => this.real(40, settings.dimText));
+    v('$CLAYER', () => this.g(8, tableName(settings.currentLayer)));
+    const pm = paperMm(settings.units);
+    v('$DIMSCALE', () => this.real(40, u * pm));
+    v('$DIMASZ', () => this.real(40, settings.dimArrow / pm));
+    v('$DIMTXT', () => this.real(40, settings.dimText / pm));
     v('$DIMSTYLE', () => this.g(2, 'Standard'));
     v('$DIMDEC', () => this.g(70, settings.decimals));
     v('$TILEMODE', () => this.g(70, 1));
-    v('$PSLTSCALE', () => this.g(70, 1));
-    v('$MEASUREMENT', () => this.g(70, 1));
+    v('$PSLTSCALE', () => this.g(70, settings.ltPaper === false ? 0 : 1));
+    v('$MEASUREMENT', () => this.g(70, pm === 1 ? 1 : 0));
     v('$INSUNITS', () => this.g(70, INSUNITS[settings.units]));
     v('$LWDISPLAY', () => this.g(290, 1));
     v('$HANDSEED', () => this.g(5, '@SEED@'));
@@ -134,7 +135,7 @@ class Writer {
 
   private record(type: string, owner: string, cls: string, name: string, code = 5): string {
     const h = this.handle();
-    this.g(0, type); this.g(code, h); this.g(330, owner); this.g(100, 'AcDbSymbolTableRecord'); this.g(100, cls); this.g(2, encode(name));
+    this.g(0, type); this.g(code, h); this.g(330, owner); this.g(100, 'AcDbSymbolTableRecord'); this.g(100, cls); this.g(2, tableName(name));
     return h;
   }
 
@@ -160,9 +161,13 @@ class Writer {
     });
 
     const types = Object.entries(LINETYPES).filter(([k]) => k !== 'CONTINUOUS');
-    this.table('LTYPE', types.length + 3, (o) => {
-      for (const [name, label, dashes] of [['ByBlock', '', []], ['ByLayer', '', []], ['Continuous', 'Solid line', []], ...types.map(([k, t]) => [k, t.label, t.dashes] as const)] as [string, string, readonly number[]][]) {
-        this.record('LTYPE', o, 'AcDbLinetypeTableRecord', name);
+    // Wzory wczytane z pliku mają własną jednostkę, a LTSCALE jest w pliku jeden, więc przeliczamy długości.
+    const k = (settings.ltScale ?? 1) / paperUnit(settings);
+    const own = [...doc.linetypes.values()].map((t) => [t.name, t.label, t.dashes.map((d) => d * k)] as const);
+    const taken = new Set(own.map(([n]) => n));
+    this.table('LTYPE', types.length + own.length + 3 - types.filter(([n]) => taken.has(n)).length, (o) => {
+      for (const [name, label, dashes] of [['ByBlock', '', []], ['ByLayer', '', []], ['Continuous', 'Solid line', []], ...types.filter(([n]) => !taken.has(n)).map(([n, t]) => [n, t.label, t.dashes] as const), ...own] as [string, string, readonly number[]][]) {
+        this.record('LTYPE', o, 'AcDbLinetypeTableRecord', linetypeName(name));
         this.g(70, 0); this.g(3, encode(label)); this.g(72, 65); this.g(73, dashes.length);
         this.real(40, dashes.reduce((s, d) => s + Math.abs(d), 0));
         for (const d of dashes) { this.real(49, d); this.g(74, 0); }
@@ -197,8 +202,9 @@ class Writer {
     this.g(0, 'TABLE'); this.g(2, 'DIMSTYLE'); this.g(5, h); this.g(330, '0'); this.g(100, 'AcDbSymbolTable'); this.g(70, 1); this.g(100, 'AcDbDimStyleTable'); this.g(71, 1);
     this.record('DIMSTYLE', h, 'AcDbDimStyleTableRecord', 'Standard', 105);
     this.g(70, 0);
-    this.real(40, paperUnit(settings)); this.real(41, settings.dimArrow); this.real(42, 1); this.real(44, 2);
-    this.g(73, 0); this.g(74, 0); this.g(77, 1); this.real(140, settings.dimText); this.real(147, 1);
+    const pm = paperMm(settings.units);
+    this.real(40, paperUnit(settings) * pm); this.real(41, settings.dimArrow / pm); this.real(42, 1 / pm); this.real(44, 2 / pm);
+    this.g(73, 0); this.g(74, 0); this.g(77, 1); this.real(140, settings.dimText / pm); this.real(147, 1 / pm);
     this.g(78, 8); this.g(271, settings.decimals); this.g(278, 46);
     this.g(0, 'ENDTAB');
 
@@ -228,7 +234,7 @@ class Writer {
       this.g(0, 'BLOCK'); this.g(5, this.handle()); this.g(330, owner); this.g(100, 'AcDbEntity');
       if (b.name.startsWith('*Paper_Space')) this.g(67, 1);
       this.g(8, '0'); this.g(100, 'AcDbBlockBegin');
-      this.g(2, encode(b.name)); this.g(70, b.name.startsWith('*D') ? 1 : 0); this.pt(10, b.base); this.g(3, encode(b.name)); this.g(1, '');
+      this.g(2, tableName(b.name)); this.g(70, /^\*(?!Model_Space|Paper_Space)/i.test(b.name) ? 1 : 0); this.pt(10, b.base); this.g(3, tableName(b.name)); this.g(1, '');
       for (const e of b.entities) this.entity(e, owner);
       const sheet = this.sheets.findIndex((s) => s.block === b.name);
       if (sheet > 0) this.sheet(this.sheets[sheet]!);
@@ -265,7 +271,7 @@ class Writer {
   }
 
   private window(handle: string, owner: string, layer: string, w: { p: Vec; w: number; h: number; center: Vec; height: number; hidden: readonly string[] }, id: number): void {
-    this.g(0, 'VIEWPORT'); this.g(5, handle); this.g(330, owner); this.g(100, 'AcDbEntity'); this.g(67, 1); this.g(8, encode(layer));
+    this.g(0, 'VIEWPORT'); this.g(5, handle); this.g(330, owner); this.g(100, 'AcDbEntity'); this.g(67, 1); this.g(8, tableName(layer));
     this.g(100, 'AcDbViewport');
     const two = (code: number, p: Vec) => { this.real(code, p.x); this.real(code + 10, p.y); };
     this.pt(10, w.p); this.real(40, w.w); this.real(41, w.h); this.g(68, id); this.g(69, id);
@@ -280,8 +286,9 @@ class Writer {
   private common(type: string, e: Entity, owner: string, cls: string | null): void {
     this.g(0, type); this.g(5, this.handle()); this.g(330, owner); this.g(100, 'AcDbEntity');
     if (this.onPaper) this.g(67, 1);
-    this.g(8, encode(e.layer));
+    this.g(8, tableName(e.layer));
     if (e.linetype) this.g(6, linetypeName(e.linetype));
+    if (e.ltScale) this.real(48, e.ltScale);
     if (e.color) { this.g(62, colorToAci(e.color)); if (e.color !== 'fg') this.g(420, Number.parseInt(e.color.slice(1), 16)); }
     if (e.weight !== null) this.g(370, lineweight(e.weight));
     if (cls) this.g(100, cls);
@@ -312,8 +319,8 @@ class Writer {
       }
       case 'polyline':
         this.common('LWPOLYLINE', e, owner, 'AcDbPolyline');
-        this.g(90, e.pts.length); this.g(70, e.closed ? 1 : 0); this.real(43, 0);
-        for (const p of e.pts) { this.real(10, p.x); this.real(20, p.y); if (p.bulge) this.real(42, p.bulge); }
+        this.g(90, e.pts.length); this.g(70, e.closed ? 1 : 0); if (!e.pts.some((p) => p.wide)) this.real(43, 0);
+        for (const p of e.pts) { this.real(10, p.x); this.real(20, p.y); if (p.wide) { this.real(40, p.wide[0]); this.real(41, p.wide[1]); } if (p.bulge) this.real(42, p.bulge); }
         return;
       case 'text': {
         const lines = e.text.split('\n');
@@ -332,14 +339,14 @@ class Writer {
         }
         const plain = e.ha === 'left' && e.va === 'base';
         this.common('TEXT', e, owner, 'AcDbText'); this.pt(10, e.p); this.real(40, e.h); this.g(1, encode(symbols(e.text)));
-        this.real(50, e.rot / DEG); this.g(7, 'Standard');
+        this.real(50, e.rot / DEG); if (e.width) this.real(41, e.width); this.g(7, 'Standard');
         if (!plain) { this.g(72, { left: 0, center: 1, right: 2 }[e.ha]); this.pt(11, e.p); }
         this.g(100, 'AcDbText');
         if (!plain) this.g(73, { base: 0, middle: 2, top: 3 }[e.va]);
         return;
       }
       case 'insert':
-        this.common('INSERT', e, owner, 'AcDbBlockReference'); this.g(2, encode(e.block)); this.pt(10, e.p);
+        this.common('INSERT', e, owner, 'AcDbBlockReference'); this.g(2, tableName(e.block)); this.pt(10, e.p);
         this.real(41, e.sx); this.real(42, e.sy); this.real(43, 1); this.real(50, e.rot / DEG);
         return;
       case 'hatch': this.hatch(e, owner); return;
@@ -348,12 +355,12 @@ class Writer {
   }
 
   private hatch(e: HatchEnt, owner: string): void {
-    const def = HATCHES[e.pattern] ?? HATCHES['ANSI31']!;
-    const solid = !def.lines.length;
+    const families = e.lines ?? (HATCHES[e.pattern] ?? HATCHES['ANSI31']!).lines;
+    const solid = !families.length;
     this.common('HATCH', e, owner, 'AcDbHatch');
     this.pt(10, { x: 0, y: 0 });
     this.real(210, 0); this.real(220, 0); this.real(230, 1);
-    this.g(2, solid ? 'SOLID' : e.pattern); this.g(70, solid ? 1 : 0); this.g(71, 0); this.g(91, e.loops.length);
+    this.g(2, solid ? 'SOLID' : encode(e.pattern)); this.g(70, solid ? 1 : 0); this.g(71, 0); this.g(91, e.loops.length);
     e.loops.forEach((l: Path, i) => {
       this.g(92, i === 0 ? 3 : 18);
       this.g(72, l.pts.some((p) => p.bulge) ? 1 : 0); this.g(73, 1); this.g(93, l.pts.length);
@@ -362,8 +369,8 @@ class Writer {
     });
     this.g(75, 0); this.g(76, 1);
     if (!solid) {
-      this.real(52, e.angle / DEG); this.real(41, e.scale); this.g(77, 0); this.g(78, def.lines.length);
-      for (const f of def.lines) {
+      this.real(52, e.angle / DEG); this.real(41, e.scale); this.g(77, 0); this.g(78, families.length);
+      for (const f of families) {
         const a = f.angle + e.angle;
         const rot = (x: number, y: number, t: number): Vec => ({ x: (x * Math.cos(t) - y * Math.sin(t)) * e.scale, y: (x * Math.sin(t) + y * Math.cos(t)) * e.scale });
         const base = rot(f.x, f.y, e.angle);
@@ -401,6 +408,14 @@ class Writer {
       this.pt(15, e.b); this.real(40, Math.max(0, dist(e.a, e.at) - u));
       // DXF nie ma pola na załamanie odnośnika, więc dokładne położenie idzie w danych rozszerzonych.
       this.g(1001, APP); this.pt(1010, e.at);
+    }
+    if (e.size || e.factor) {
+      // Odstępstwa od stylu: skala całego wymiaru (40) i mnożnik długości (144).
+      const settings = this.doc.contextOf(space).settings;
+      this.g(1001, 'ACAD'); this.g(1000, 'DSTYLE'); this.g(1002, '{');
+      if (e.size) { this.g(1070, 40); this.real(1040, paperUnit(settings) * paperMm(settings.units) * e.size); }
+      if (e.factor) { this.g(1070, 144); this.real(1040, e.factor); }
+      this.g(1002, '}');
     }
   }
 
@@ -448,7 +463,9 @@ class Writer {
 
 interface SheetOut { layout: Layout; block: string; handle: string; viewport: string; entities: Entity[] }
 
-const linetypeName = (n: string): string => (n === 'CONTINUOUS' ? 'Continuous' : n);
+const linetypeName = (n: string): string => (n === 'CONTINUOUS' ? 'Continuous' : tableName(n));
 const lineweight = (mm: number): number => LW.reduce((a, b) => (Math.abs(b - mm * 100) < Math.abs(a - mm * 100) ? b : a));
 const symbols = (s: string): string => s.replace(/Ø|⌀/g, '%%c').replace(/°/g, '%%d').replace(/±/g, '%%p');
+/** Nazwa warstwy lub bloku bez znaków, których AutoCAD nie przyjmuje; gwiazdka na początku oznacza blok anonimowy. */
+const tableName = (s: string): string => encode((s.startsWith('*') ? '*' : '') + (s.replace(/^\*/, '').replace(/[<>/\\":;?*|=`,]/g, '_') || '_'));
 const encode = (s: string): string => s.replace(/[\r\n]+/g, ' ').replace(/[^\x20-\x7e]/g, (c) => `\\U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}`);

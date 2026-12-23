@@ -99,14 +99,14 @@ export const textWidth = (line: string): number => {
   return w;
 };
 
-export interface TextGeom { p: Vec; text: string; h: number; rot: number; ha: HAlign; va: VAlign }
+export interface TextGeom { p: Vec; text: string; h: number; rot: number; ha: HAlign; va: VAlign; width?: number }
 
 function layout(t: TextGeom): { lines: string[]; widths: number[]; top: number } {
   const lines = t.text.split('\n');
   const extra = (lines.length - 1) * LINE_SPACING;
   // Przesunięcie linii bazowej pierwszego wiersza względem punktu wstawienia.
   const top = t.va === 'base' ? 0 : t.va === 'top' ? -1 : (extra - 1) / 2;
-  return { lines, widths: lines.map(textWidth), top };
+  return { lines, widths: lines.map((l) => textWidth(l) * (t.width ?? 1)), top };
 }
 
 const alignX = (ha: HAlign, w: number): number => (ha === 'left' ? 0 : ha === 'center' ? -w / 2 : -w);
@@ -116,14 +116,15 @@ export function textStrokes(t: TextGeom): Vec[][] {
   const { lines, widths, top } = layout(t);
   const c = Math.cos(t.rot) * t.h;
   const s = Math.sin(t.rot) * t.h;
+  const k = t.width ?? 1;
   const out: Vec[][] = [];
   lines.forEach((line, i) => {
     let x = alignX(t.ha, widths[i]!);
     const y = top - i * LINE_SPACING;
     for (const ch of line) {
       const g = glyph(ch);
-      for (const st of g.strokes) out.push(st.map((p) => v(t.p.x + (p.x + x) * c - (p.y + y) * s, t.p.y + (p.x + x) * s + (p.y + y) * c)));
-      x += g.width;
+      for (const st of g.strokes) out.push(st.map((p) => v(t.p.x + (p.x * k + x) * c - (p.y + y) * s, t.p.y + (p.x * k + x) * s + (p.y + y) * c)));
+      x += g.width * k;
     }
   });
   return out;

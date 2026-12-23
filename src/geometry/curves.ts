@@ -15,7 +15,11 @@ export interface Arc {
 export type Curve = Seg | Arc;
 
 /** Wierzchołek polilinii. bulge = tan(kąt/4) łuku do następnego wierzchołka, jak w DXF. */
-export interface PVertex { readonly x: number; readonly y: number; readonly bulge?: number }
+export interface PVertex {
+  readonly x: number; readonly y: number; readonly bulge?: number;
+  /** Szerokość boku na początku i na końcu, w jednostkach rysunku; brak = zwykła linia. */
+  readonly wide?: readonly [number, number];
+}
 export interface Path { readonly pts: readonly PVertex[]; readonly closed: boolean }
 
 export const seg = (a: Vec, b: Vec): Seg => ({ t: 'seg', a, b });

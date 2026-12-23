@@ -251,7 +251,7 @@ function* block(ctx: CommandContext): Script {
 
 function* insert(ctx: CommandContext): Script {
   const { doc, vars } = ctx;
-  const names = [...doc.blocks.keys()].filter((n) => insertable(doc, n));
+  const names = [...doc.blocks.keys()].filter((n) => !n.startsWith('*') && insertable(doc, n));
   if (!names.length) { ctx.print(doc.session ? 'Nie ma innych bloków do wstawienia' : 'Rysunek nie ma bloków. Utwórz blok komendą BLOCK'); return; }
   let name = (vars['block'] as string) ?? '';
   if (!doc.blocks.has(name) || !vars['blockFixed']) {

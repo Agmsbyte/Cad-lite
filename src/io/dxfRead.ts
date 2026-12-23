@@ -1,13 +1,17 @@
-import { type Curve, type Path, type PVertex, arc, curvesToPath, seg } from '../geometry/curves';
-import { compose, scaling, translation } from '../geometry/mat';
+import { type Curve, type Path, type PVertex, arc, curvesToPath, flatten, seg } from '../geometry/curves';
+import { type Mat, apply, compose, det, scaling, translation } from '../geometry/mat';
+import { clipSegment } from '../geometry/clip';
+import { emptyBox, inflate, isEmpty, union } from '../geometry/bbox';
+import { dimLabel, formatNumber } from '../document/dimension';
 import { type Vec, DEG, TAU, add, angleOf, dist, len, mid, mul, norm, normAngle, polar, projectT, lerp, sub } from '../geometry/vec';
-import { ellipsePoints, strip, transform } from '../document/entity';
+import { type Context, boundsOf, curvesOf, ellipsePoints, strip, transform } from '../document/entity';
 import { LINE_SPACING } from '../document/strokeFont';
 import {
-  type BlockDef, DEFAULT_LAYER, DEFAULT_SETTINGS, type Draft, type EllipseEnt, type Entity, type HAlign, type Layer, type Settings, type Sheet, UNIT_MM, type Units,
+  type BlockDef, DEFAULT_LAYER, DEFAULT_SETTINGS, type Draft, type DimEnt, type EllipseEnt, type Entity, type HAlign, type Layer, type Linetype, type Settings, type Sheet, type TextEnt, UNIT_MM, type Units, paperMm,
 } from '../document/types';
 import { HATCHES, LINETYPES, WEIGHTS } from '../render/patterns';
 import { aciToColor } from './aci';
+import { type Tag, arrowhead, faceEdges, flatDraft, hatchPattern, meshGrid, multileader, multiline, objectAxes, toNum, wrapText } from './dxfParts';
 import { APP, FRAME_MARK, NO_PLOT, OLD_APP } from './dxfWrite';
 import { Drawing } from '../document/document';
 import { layoutFrame } from '../document/layout';
@@ -17,8 +21,6 @@ export interface DxfResult extends DrawingData {
   /** Czego nie udało się przenieść; użytkownik powinien to zobaczyć. */
   notes: string[];
 }
-
-interface Tag { code: number; value: string }
 
 const CODEPAGES: Record<string, string> = {
   ANSI_1250: 'windows-1250', ANSI_1251: 'windows-1251', ANSI_1252: 'windows-1252', ANSI_1253: 'windows-1253',
@@ -53,18 +55,15 @@ class Rec {
   all(code: number): number[] { return this.tags.filter((t) => t.code === code).map((t) => toNum(t.value, 0)); }
 }
 
-function toNum(s: string, def: number): number {
-  const n = Number(s.trim().replace(',', '.'));
-  return Number.isFinite(n) ? n : def;
-}
-
 class Reader {
   private pos = 0;
   private peeked: Tag | null = null;
   private readonly header = new Map<string, Tag[]>();
   private readonly layers = new Map<string, Layer>();
   private readonly styles = new Map<string, Rec>();
-  private readonly dashed = new Map<string, number>();
+  /** Definicje typów linii inne niż wbudowane. */
+  private readonly linetypes = new Map<string, Linetype>();
+  private readonly solid = new Set<string>();
   private readonly blocks = new Map<string, BlockDef>();
   private readonly skipped = new Map<string, number>();
   private readonly notes = new Set<string>();
@@ -74,8 +73,17 @@ class Reader {
   /** Zawartość przestrzeni papieru według nazwy bloku; *PAPER_SPACE to aktywny arkusz. */
   private readonly paper = new Map<string, Entity[]>();
   private readonly frames = new Set<Entity>();
+  /** Numer okna z pliku; 0, gdy arkusza nigdy nie otwarto i program nie nadał numerów. */
+  private readonly windowIds = new Map<Entity, number>();
+  /** Linie konstrukcyjne: na razie krótki odcinek wyznaczający kierunek. */
+  private readonly endless = new Map<Entity, 'line' | 'ray'>();
+  private readonly dimInfo = new Map<Entity, { block: string; text: number }>();
+  /** Styl pierwszego wymiaru staje się ustawieniem rysunku, pozostałe zapisują różnicę. */
+  private dimBase: { scale: number; text: number; arrow: number; decimals: number } | null = null;
+  /** Szerokość liter według stylu: razem ze współczynnikiem stylu i samego kroju. */
+  private readonly textStyles = new Map<string, number>();
+  private readonly fontOnly = new Map<string, number>();
   private readonly layoutRecs: Rec[] = [];
-  private dimStyle: string | null = null;
   private id = 1;
 
   constructor(private readonly text: string) {}
@@ -115,9 +123,12 @@ class Reader {
     if (!t) return null;
     const type = t.value.trim().toUpperCase();
     const tags: Tag[] = [];
+    let embedded = false;
     for (let n = this.tag(); n; n = this.tag()) {
       if (n.code === 0) { this.peeked = n; break; }
-      tags.push(n);
+      // Obiekt osadzony (od R2018) używa tych samych kodów w innym znaczeniu.
+      if (n.code === 101 && n.value.startsWith('Embedded Object')) embedded = true;
+      if (!embedded) tags.push(n);
     }
     return new Rec(type, tags);
   }
@@ -141,7 +152,14 @@ class Reader {
     }
     if (!sections) throw new Error('To nie jest plik DXF');
     const settings = this.settings();
+    const ctx = { blocks: this.blocks, settings };
+    const finish = (list: Entity[]): Entity[] => this.bound(this.known(list).map((e) => this.dimText(e, settings)), ctx);
+    entities = finish(entities);
+    for (const [name, b] of this.blocks) this.blocks.set(name, { ...b, entities: this.known(b.entities as Entity[]).filter((e) => !this.endless.has(e)).map((e) => this.dimText(e, settings)) });
+    const paper = { ...settings, units: 'mm' as const, annoScale: 1 };
+    for (const [name, list] of this.paper) this.paper.set(name, this.bound(this.known(list).map((e) => this.dimText(e, paper)), ctx));
     const layouts = this.sheets(settings);
+    if (this.kept) this.notes.add(`Przy wymiarach (${this.kept}) został tekst z pliku, bo ma inny zapis niż w programie. Po zmianie rozmiaru popraw go ręcznie`);
     const drawn = [...entities, ...layouts.flatMap((l) => l.entities)];
     // Nieużywane bloki z podkreśleniem to groty strzałek wymiarowych, a nie bloki użytkownika.
     const used = new Set([...drawn, ...[...this.blocks.values()].flatMap((b) => b.entities)].map((e) => (e.type === 'insert' ? e.block : '')));
@@ -150,7 +168,10 @@ class Reader {
     for (const e of everything) if (!this.layers.has(e.layer)) this.layers.set(e.layer, { ...DEFAULT_LAYER, name: e.layer });
     if (settings.currentLayer !== NO_PLOT && !everything.some((e) => e.layer === NO_PLOT)) this.layers.delete(NO_PLOT);
     if (this.skipped.size) this.notes.add(`Pominięto nieobsługiwane obiekty: ${[...this.skipped].map(([k, n]) => `${k} (${n})`).join(', ')}`);
-    return { settings, layers: [...this.layers.values()], blocks: [...this.blocks.values()], entities, layouts, notes: [...this.notes] };
+    // Pliki niosą całe biblioteki typów linii; zostają tylko użyte.
+    const lines = new Set([...everything.map((e) => e.linetype), ...[...this.layers.values()].map((l) => l.linetype)]);
+    const linetypes = [...this.linetypes.values()].filter((t) => lines.has(t.name));
+    return { settings: linetypes.length ? { ...settings, ltScale: this.head('$LTSCALE', 1) || 1, ltPaper: this.head('$PSLTSCALE', 1) !== 0 } : settings, linetypes, layers: [...this.layers.values()], blocks: [...this.blocks.values()], entities, layouts, notes: [...this.notes] };
   }
 
   private readHeader(r: Rec): void {
@@ -167,28 +188,90 @@ class Reader {
   }
 
   private settings(): Settings {
-    const code = this.head('$INSUNITS', 4);
-    const units: Units = code === 6 ? 'm' : code === 5 ? 'cm' : 'mm';
-    if (code === 1 || code === 2) this.notes.add(`Rysunek jest w ${code === 1 ? 'calach' : 'stopach'}. Liczby wczytano bez przeliczania na milimetry`);
-    const style = this.dimStyle ? this.styles.get(this.dimStyle) : undefined;
-    const k = (style ? style.num(40, 1) : this.head('$LTSCALE', 1)) || 1;
+    const units: Units = ({ 1: 'in', 2: 'ft', 5: 'cm', 6: 'm' } as const)[this.head('$INSUNITS', 4)] ?? 'mm';
+    // Rysunki calowe podają wielkości na papierze w calach.
+    const mm = paperMm(units);
+    const base = this.dimBase;
+    const scale = base?.scale ?? (this.head(mm === 1 ? '$LTSCALE' : '$DIMSCALE', 1) || 1);
     const layer = decode(this.header.get('$CLAYER')?.[0]?.value ?? '0');
-    const pos = (n: number, def: number) => (n > 0 ? n : def);
+    const size = (n: number, def: number) => (n > 0 ? round(n * mm) : def);
     return {
       ...DEFAULT_SETTINGS, units,
-      annoScale: round(pos(k * UNIT_MM[units], 1)),
-      dimText: pos(style?.num(140, 0) ?? this.head('$DIMTXT', 0), DEFAULT_SETTINGS.dimText),
-      dimArrow: pos(style?.num(41, 0) ?? this.head('$DIMASZ', 0), DEFAULT_SETTINGS.dimArrow),
-      decimals: Math.min(8, Math.max(0, Math.round(style?.num(271, 1) ?? this.head('$DIMDEC', 1)))),
+      annoScale: round((scale > 0 ? scale : 1) * (UNIT_MM[units] / mm)),
+      dimText: size(base?.text ?? this.head('$DIMTXT', 0), DEFAULT_SETTINGS.dimText),
+      dimArrow: size(base?.arrow ?? this.head('$DIMASZ', 0), DEFAULT_SETTINGS.dimArrow),
+      decimals: Math.min(8, Math.max(0, Math.round(base?.decimals ?? this.head('$DIMDEC', 1)))),
       currentLayer: this.layers.has(layer) ? layer : '0',
     };
+  }
+
+  // ── Porządki po wczytaniu całości ─────────────────────────────────────────
+
+  private kept = 0;
+
+  /** Odrzuca wstawienia bloków, których w pliku nie ma. */
+  private known(list: readonly Entity[]): Entity[] {
+    return list.filter((e) => {
+      if (e.type !== 'insert' || this.blocks.has(e.block)) return true;
+      this.notes.add(`Pominięto wstawienia bloku „${e.block}”, bo plik go nie zawiera`);
+      return false;
+    });
+  }
+
+  /**
+   * Porównuje nasz opis wymiaru z tym, który widać w pliku. Gdy autor używał innego zapisu
+   * (stopy i cale, tolerancje, dopiski ze stylu), zostaje jego tekst.
+   */
+  private dimText(e: Entity, settings: Settings): Entity {
+    const info = this.dimInfo.get(e);
+    if (e.type !== 'dim' || !info) return e;
+    const { size: _, ...rest } = e;
+    const base = this.dimBase!.scale * this.dimBase!.text;
+    const size = info.text / base;
+    const dim: DimEnt = Math.abs(size - 1) > 0.01 ? { ...rest, size: round(size) } : rest;
+    const seen = (this.dimBlocks.get(info.block) ?? []).filter((t): t is TextEnt => t.type === 'text').map((t) => t.text.replace(/\n/g, ' ')).join(' ').trim();
+    if (!seen || sameLabel(seen, dimLabel(dim, settings))) return dim;
+    this.kept++;
+    return { ...dim, text: seen };
+  }
+
+  /** Przycina linie nieskończone do obrysu reszty rysunku. */
+  private bound(list: Entity[], ctx: Context): Entity[] {
+    if (!list.some((e) => this.endless.has(e))) return list;
+    const rest = list.filter((e) => !this.endless.has(e));
+    let box = rest.reduce((b, e) => (e.type === 'viewport' ? b : union(b, boundsOf(e, ctx))), emptyBox());
+    if (isEmpty(box)) box = list.reduce((b, e) => union(b, boundsOf(e, ctx)), emptyBox());
+    const margin = Math.max(box.maxX - box.minX, box.maxY - box.minY, 1) * 0.05;
+    box = inflate(box, margin);
+    this.notes.add('Linie konstrukcyjne (XLINE, RAY) skrócono do obrysu rysunku');
+    return list.flatMap((e): Entity[] => {
+      const kind = this.endless.get(e);
+      if (!kind || e.type !== 'line') return [e];
+      const reach = dist(e.a, { x: (box.minX + box.maxX) / 2, y: (box.minY + box.maxY) / 2 }) + (box.maxX - box.minX) + (box.maxY - box.minY);
+      const u = norm(sub(e.b, e.a));
+      const from = kind === 'ray' ? e.a : add(e.a, mul(u, -reach));
+      const to = add(e.a, mul(u, reach));
+      const c = clipSegment(from.x, from.y, to.x, to.y, box);
+      return c ? [{ ...e, a: { x: c[0], y: c[1] }, b: { x: c[2], y: c[3] } }] : [];
+    });
   }
 
   private readTables(): void {
     for (let r = this.rec(); r && r.type !== 'ENDSEC' && r.type !== 'EOF'; r = this.rec()) {
       const name = decode(r.str(2) ?? '');
       if (r.type === 'BLOCK_RECORD') this.blockByHandle.set(r.str(5)?.trim() ?? '', name);
-      if (r.type === 'LTYPE') this.dashed.set(name.toUpperCase(), r.all(49).length);
+      if (r.type === 'LTYPE') {
+        const key = name.toUpperCase();
+        const dashes = r.all(49);
+        const same = LINETYPES[key]?.dashes;
+        if (!dashes.length) this.solid.add(key);
+        else if (!(same && same.length === dashes.length && same.every((d, i) => Math.abs(d - dashes[i]!) < 1e-6))) this.linetypes.set(key, { name: key, label: decode(r.str(3) ?? '') || key, dashes });
+      }
+      else if (r.type === 'STYLE') {
+        const font = fontWidth(r);
+        this.fontOnly.set(name.toUpperCase(), font);
+        this.textStyles.set(name.toUpperCase(), font * (r.num(41, 1) || 1));
+      }
       else if (r.type === 'DIMSTYLE') this.styles.set(name.toUpperCase(), r);
       else if (r.type === 'LAYER' && name) {
         this.layerByHandle.set(r.str(5)?.trim() ?? '', name);
@@ -224,6 +307,8 @@ class Reader {
     for (let r = this.rec(); r; r = this.rec()) {
       if (r.type === end) break;
       if (r.type === 'ENDSEC' || r.type === 'EOF' || r.type === 'BLOCK') { this.peeked = { code: 0, value: r.type }; break; }
+      // Niewidoczne: warianty bloków dynamicznych i ukryte atrybuty.
+      if (r.num(60) === 1 || (r.type === 'ATTRIB' && r.num(70) & 1)) { if (r.type === 'POLYLINE') this.oldPolyline(r); continue; }
       let drafts: Draft[] | null;
       const paper = onPaper || (end === 'ENDSEC' && r.num(67) === 1);
       if (paper && !onPaper) {
@@ -235,14 +320,20 @@ class Reader {
       else drafts = this.convert(r);
       if (!drafts) { this.skipped.set(r.type, (this.skipped.get(r.type) ?? 0) + 1); continue; }
       const common = this.common(r);
+      const axes = this.axesOf(r);
       for (let d of drafts) {
-        // Obiekty „od spodu” (oś Z w dół) mają odwróconą oś X.
-        if (r.num(230, 1) < 0 && ['CIRCLE', 'ARC', 'LWPOLYLINE', 'POLYLINE', 'INSERT', 'TEXT', 'HATCH', 'SOLID'].includes(r.type))
-          d = strip(transform({ layer: '0', color: null, linetype: null, weight: null, ...d, id: 0 } as Entity, scaling(-1, 1)));
+        if (axes && d.type !== 'viewport') {
+          const placed = this.project(d, r, axes);
+          if (!placed) continue;
+          d = placed;
+        }
         const e = { ...d, ...common, ...(d.layer !== undefined && (d.layer !== '0' || d.type === 'viewport') && { layer: d.layer }), id: this.id++ } as Entity;
         if (isEntity(e)) {
           target.push(e);
           if (r.str(1001)?.trim() === APP && r.str(1000)?.trim() === FRAME_MARK) this.frames.add(e);
+          if (e.type === 'viewport') this.windowIds.set(e, r.num(69));
+          else if (r.type === 'XLINE' || r.type === 'RAY') this.endless.set(e, r.type === 'RAY' ? 'ray' : 'line');
+          else if (e.type === 'dim') this.dimInfo.set(e, { block: (r.str(2) ?? '').trim().toUpperCase(), text: this.dimTextHeight(r) });
         }
         else this.skipped.set(`${r.type} z błędnymi danymi`, (this.skipped.get(`${r.type} z błędnymi danymi`) ?? 0) + 1);
       }
@@ -257,21 +348,35 @@ class Reader {
   }
 
   private viewport(r: Rec): Draft[] {
-    // Okno nr 1 to widok samej kartki, a status 0 oznacza okno wyłączone.
-    if (r.num(69, 1) === 1 || r.num(68, 1) === 0) return [];
-    const [w, h, height] = [r.num(40), r.num(41), r.num(45)];
+    const [w, h] = [r.num(40), r.num(41)];
+    // Do wersji R14 opis widoku siedzi w danych rozszerzonych MVIEW.
+    const old = r.has(45) ? null : oldView(r.tags);
+    const height = old?.height ?? r.num(45);
     if (!(w > 0 && h > 0 && height > 0)) return [];
-    if (Math.abs(r.num(16)) > 1e-6 || Math.abs(r.num(26)) > 1e-6) { this.notes.add('Pominięto rzuty 3D: program pokazuje tylko widok z góry'); return []; }
+    const id = r.num(69);
+    // Wyłączone okno: znacznik w kodzie 90, a na otwartym arkuszu także status 0.
+    if (id !== 1 && (r.num(90) & 0x20000 || (id > 1 && r.num(68, 1) === 0))) return [];
+    if (id !== 1 && (Math.abs(r.num(16)) > 1e-6 || Math.abs(r.num(26)) > 1e-6)) { this.notes.add('Pominięto rzuty 3D: program pokazuje tylko widok z góry'); return []; }
     if (Math.abs(r.num(51)) > 1e-6) this.notes.add('Rzuty obrócone wczytano bez obrotu');
-    const target = r.pt(17);
     const own = r.str(1001)?.trim() === APP;
     return [{
-      type: 'viewport', p: r.pt(10), w, h, center: add(target, r.pt(12)),
+      type: 'viewport', p: r.pt(10), w, h, center: old?.center ?? add(r.pt(17), r.pt(12)),
       // Do chwili poznania jednostek rysunku scale przechowuje wysokość widoku w modelu.
-      scale: height, hidden: r.tags.filter((t) => t.code === 331 || t.code === 341).map((t) => this.layerByHandle.get(t.value.trim())).filter((n): n is string => !!n),
+      scale: height,
+      hidden: old?.hidden ?? r.tags.filter((t) => t.code === 331 || t.code === 341).map((t) => this.layerByHandle.get(t.value.trim())).filter((n): n is string => !!n),
       border: own ? r.num(1070) === 1 : decode(r.str(8) ?? '0').toUpperCase() !== NO_PLOT.toUpperCase(),
       ...(own && { layer: decode(r.str(1000) ?? '0') }),
     }];
+  }
+
+  /**
+   * Pierwsze okno arkusza (nr 1) to widok samej kartki, a nie rzut. Na arkuszach, których nikt nie otworzył,
+   * AutoCAD zapisuje wszystkim oknom numer 0; wtedy główne jest pierwsze z kolei.
+   */
+  private withoutMain(list: readonly Entity[]): Entity[] {
+    const windows = list.filter((e) => e.type === 'viewport');
+    const main = windows.find((e) => this.windowIds.get(e) === 1) ?? (this.windowIds.get(windows[0]!) === 0 ? windows[0] : undefined);
+    return list.filter((e) => e !== main);
   }
 
   /** Składa arkusze z obiektów LAYOUT i zawartości bloków *Paper_Space. Puste pomija. */
@@ -287,20 +392,16 @@ class Reader {
       const name = decode(own.str(1) ?? '');
       if (!block.startsWith('*PAPER_SPACE') || used.has(block)) continue;
       used.add(block);
-      const found = this.paper.get(block) ?? [];
+      const found = this.withoutMain(this.paper.get(block) ?? []);
       if (!found.length) continue;
 
-      // Rozmiar kartki jest zapisany w mm, przed obrotem wydruku o wielokrotność 90°.
-      const turn = ((Math.round(plot.num(73)) % 4) + 4) % 4;
-      const size = [plot.num(44) || 420, plot.num(45) || 297] as const;
-      const [width, height] = turn % 2 ? [size[1], size[0]] : size;
-      // Początek układu papieru leży w rogu pola wydruku, a nasz w rogu kartki.
-      const margins = [plot.num(40), plot.num(41), plot.num(42), plot.num(43)];
-      const k = plot.num(72, 1) === 0 ? 25.4 : 1;
-      const shift = { x: margins[turn]!, y: margins[(turn + 1) % 4]! };
-      const m = compose(translation(shift), scaling(k));
+      const { width, height, shift, k } = sheetSize(plot, own);
+      // Niektóre programy podają marginesy, ale rysują od rogu kartki. Poznajemy to po tym, że z przesunięciem rysunek wystaje.
+      const ink = found.reduce((b, e) => (e.type === 'viewport' ? b : union(b, boundsOf(e, { blocks: this.blocks, settings }))), emptyBox());
+      const inside = (dx: number, dy: number) => ink.minX * k + dx > -1 && ink.minY * k + dy > -1 && ink.maxX * k + dx < width + 1 && ink.maxY * k + dy < height + 1;
+      const m = compose(translation(!isEmpty(ink) && !inside(shift.x, shift.y) && inside(0, 0) ? { x: 0, y: 0 } : shift), scaling(k));
       const place = (e: Entity): Entity => {
-        const t = k === 1 && !shift.x && !shift.y ? e : transform(e, m);
+        const t = k === 1 && !m.e && !m.f ? e : transform(e, m);
         // Skala rzutu: ile razy widok w modelu (w mm) jest większy od okna na papierze (w mm).
         return t.type === 'viewport' && e.type === 'viewport' ? { ...t, scale: round((e.scale * UNIT_MM[settings.units]) / t.h) } : t;
       };
@@ -309,12 +410,26 @@ class Reader {
       const marked = mine && own.num(1070) === 1 ? found.filter((e) => this.frames.has(e)) : [];
       out.push({
         sheet: {
-          id: this.id++, name: name || `Arkusz ${out.length + 1}`, order: own.num(71, out.length + 1), width: round(width), height: round(height),
+          id: this.id++, name: name || `Arkusz ${out.length + 1}`, order: own.num(71, out.length + 1), width, height,
           frame: marked.length > 0, title: title ?? '', author: author ?? '', date: date ?? '', entities: found.filter((e) => !marked.includes(e)).map(place),
         }, frame: marked,
       });
     }
-    if (!this.layoutRecs.length && this.paper.size) this.notes.add('Pominięto arkusz: w tej wersji DXF nie ma opisu kartki');
+    // Pliki do R14 nie mają obiektów LAYOUT: jest jeden arkusz, a jego wymiary podają granice papieru.
+    const single = this.layoutRecs.length ? [] : this.withoutMain(this.paper.get('*PAPER_SPACE') ?? []);
+    if (single.length) {
+      const limit = (name: string, i: number, def: number) => { const t = this.header.get(name)?.[i]; return t ? toNum(t.value, def) : def; };
+      const [x, y] = [limit('$PLIMMIN', 0, 0), limit('$PLIMMIN', 1, 0)];
+      const [w, h] = [limit('$PLIMMAX', 0, 420) - x, limit('$PLIMMAX', 1, 297) - y];
+      const k = UNIT_MM[settings.units] === 25.4 && w < 100 ? 25.4 : 1;
+      const m = compose(scaling(k), translation({ x: -x, y: -y }));
+      out.push({
+        sheet: {
+          id: this.id++, name: 'Arkusz 1', order: 1, width: round(w > 0 ? w * k : 420), height: round(h > 0 ? h * k : 297), frame: false, title: '', author: '', date: '',
+          entities: single.map((e) => { const t = transform(e, m); return t.type === 'viewport' && e.type === 'viewport' ? { ...t, scale: round((e.scale * UNIT_MM[settings.units]) / t.h) } : t; }),
+        }, frame: [],
+      });
+    }
 
     // Ramkę odtwarzamy z danych arkusza tylko wtedy, gdy nikt jej nie zmienił w innym programie.
     const probe = new Drawing();
@@ -326,13 +441,34 @@ class Reader {
     });
   }
 
-  private common(r: Rec): Pick<Entity, 'layer' | 'color' | 'linetype' | 'weight'> {
+  // ── Układ obiektu (OCS) ───────────────────────────────────────────────────
+
+  /** Osie obiektu rysowanego w innej płaszczyźnie niż XY; null, gdy nie trzeba nic przeliczać. */
+  private axesOf(r: Rec): ReturnType<typeof objectAxes> | null {
+    if (!r.has(230) || !OCS_TYPES.has(r.type)) return null;
+    const n = { x: r.num(210), y: r.num(220), z: r.num(230, 1) };
+    return Math.abs(n.x) < 1e-9 && Math.abs(n.y) < 1e-9 && n.z > 0 ? null : objectAxes(n);
+  }
+
+  /** Rzut obiektu na płaszczyznę XY, czyli widok z góry. */
+  private project(d: Draft, r: Rec, { ax, ay, n }: ReturnType<typeof objectAxes>): Draft | null {
+    const z = r.type === 'LWPOLYLINE' ? r.num(38) : r.num(30);
+    const m: Mat = { a: ax.x, b: ax.y, c: ay.x, d: ay.y, e: n.x * z, f: n.y * z };
+    const e = { layer: '0', color: null, linetype: null, weight: null, ...d, id: 1 } as Entity;
+    if (Math.abs(det(m)) > 1e-6) return strip(transform(e, m));
+    // Płaszczyzna widziana dokładnie z boku: zostaje jej krawędź.
+    if (e.type === 'text' || e.type === 'hatch' || e.type === 'insert') return null;
+    return flatDraft(curvesOf(e, { blocks: this.blocks, settings: DEFAULT_SETTINGS }).flatMap((c) => flatten(c, 0.01)).map((p) => apply(m, p)));
+  }
+
+  private common(r: Rec): Pick<Entity, 'layer' | 'color' | 'linetype' | 'weight' | 'ltScale'> {
     const aci = r.num(62, 256);
     return {
       layer: decode(r.str(8) ?? '0') || '0',
       color: r.has(420) ? rgb(r.num(420)) : aci > 0 && aci < 256 ? aciToColor(aci) : null,
       linetype: this.linetype(r.str(6)),
       weight: this.weight(r.num(370, -1)),
+      ...(r.num(48, 1) > 0 && r.num(48, 1) !== 1 && { ltScale: r.num(48, 1) }),
     };
   }
 
@@ -340,12 +476,9 @@ class Reader {
     if (!raw) return null;
     const n = raw.trim().toUpperCase();
     if (n === 'BYLAYER' || n === 'BYBLOCK' || !n) return null;
-    if (LINETYPES[n]) return n;
-    for (const k of ['CENTER', 'HIDDEN', 'PHANTOM', 'DASHDOT', 'DASHED']) if (n.startsWith(k)) return k;
-    const dashes = this.dashed.get(n);
-    if (dashes === 0) return 'CONTINUOUS';
-    if (dashes === undefined) return null;
-    return n.includes('DOT') ? 'DOT' : dashes > 2 ? 'DASHDOT' : 'DASHED';
+    if (this.linetypes.has(n) || LINETYPES[n]) return n;
+    if (this.solid.has(n)) return 'CONTINUOUS';
+    return ['CENTER', 'HIDDEN', 'PHANTOM', 'DASHDOT', 'DASHED'].find((k) => n.startsWith(k)) ?? null;
   }
 
   private weight(n: number): number | null {
@@ -368,7 +501,7 @@ class Reader {
         return [r.num(230, 1) < 0 ? { ...ellipse, t0: full ? 0 : normAngle(-r.num(42)), t1: full ? TAU : normAngle(-r.num(41)) } : ellipse];
       }
       case 'LWPOLYLINE': {
-        const pts = vertices(r.tags);
+        const pts = vertices(r.tags, r.num(43));
         return pts.length > 1 ? [{ type: 'polyline', pts, closed: !!(r.num(70) & 1) }] : [];
       }
       case 'TEXT': case 'ATTRIB': return this.textEntity(r);
@@ -383,26 +516,59 @@ class Reader {
         const pts = [r.pt(10), r.pt(11), ...(r.has(13) ? [r.pt(13)] : []), r.pt(12)];
         return [{ type: 'hatch', loops: [{ pts, closed: true }], pattern: 'SOLID', scale: 1, angle: 0 }];
       }
-      case '3DFACE': return [{ type: 'polyline', pts: [r.pt(10), r.pt(11), r.pt(12), r.pt(13)], closed: true }];
-      case 'LEADER': {
-        const pts = vertices(r.tags);
-        return pts.length > 1 ? [{ type: 'polyline', pts: pts.map(({ x, y }) => ({ x, y })), closed: false }] : [];
+      case '3DFACE': {
+        const hide = r.num(70);
+        const pts = [r.pt(10), r.pt(11), r.pt(12), r.has(13) ? r.pt(13) : r.pt(12)];
+        const clean = pts.filter((p, i) => dist(p, pts[(i + 1) % 4]!) > 1e-9);
+        if (clean.length < 2) return [];
+        return hide ? faceEdges(pts, [[1, 2, 3, 4].map((k, i) => (hide & (1 << i) ? -k : k))]) : [{ type: 'polyline', pts: clean, closed: true }];
       }
+      case 'LEADER': {
+        const pts = vertices(r.tags).map(({ x, y }) => ({ x, y }));
+        if (pts.length < 2) return [];
+        const st = this.dimNumbers(r);
+        return [{ type: 'polyline', pts, closed: false }, ...(r.num(71, 1) ? arrowhead(pts[0]!, pts[1]!, st.scale * st.arrow) : [])];
+      }
+      case 'MULTILEADER': case 'MLEADER': {
+        const parts = multileader(r.tags, plainMText);
+        return parts.length ? parts : null;
+      }
+      case 'MLINE': return multiline(r.tags, !!(r.num(71) & 2));
+      case 'XLINE': case 'RAY': return len(r.pt(11)) > 1e-9 ? [{ type: 'line', a: r.pt(10), b: add(r.pt(10), r.pt(11)) }] : [];
+      // Tabela ma gotowy wygląd w anonimowym bloku.
+      case 'ACAD_TABLE': return [{ type: 'insert', block: decode(r.str(2) ?? ''), p: r.pt(10), sx: 1, sy: 1, rot: r.has(11) ? normAngle(angleOf(r.pt(11))) : 0 }];
+      case 'ARC_DIMENSION': case 'LARGE_RADIAL_DIMENSION': return this.dimGraphics(r);
       default: return null;
     }
   }
 
-  private oldPolyline(r: Rec): Draft[] | null {
+  private oldPolyline(r: Rec): Draft[] {
     const pts: PVertex[] = [];
+    const faces: number[][] = [];
     const flags = r.num(70);
     for (let t = this.rec(); t; t = this.rec()) {
       if (t.type === 'SEQEND') break;
       if (t.type !== 'VERTEX') { this.peeked = { code: 0, value: t.type }; break; }
-      // Punkty sterujące krzywej wygładzonej (16) nie leżą na linii.
-      if (!(t.num(70) & 16)) { const b = t.num(42); pts.push(b ? { ...t.pt(10), bulge: b } : t.pt(10)); }
+      const kind = t.num(70);
+      if (flags & 64 && !(kind & 64)) { faces.push([t.num(71), t.num(72), t.num(73), t.num(74)]); continue; }
+      // Punkty sterujące krzywej lub siatki wygładzonej (16) nie leżą na niej.
+      if (!(kind & 16)) pts.push({ ...t.pt(10), ...(t.num(42) && { bulge: t.num(42) }), ...wideOf(t.num(40, r.num(40)), t.num(41, r.num(41))) });
     }
-    if (flags & (16 | 64)) return null;
+    if (flags & 64) return faceEdges(pts, faces);
+    if (flags & 16) return flags & 4 ? meshGrid(pts, r.num(73), r.num(74), !!(flags & 1), !!(flags & 32)) : meshGrid(pts, r.num(71), r.num(72), !!(flags & 1), !!(flags & 32));
     return pts.length > 1 ? [{ type: 'polyline', pts, closed: !!(flags & 1) }] : [];
+  }
+
+  /** TEXT zapisuje własną szerokość w kodzie 41; dopiero jej brak oznacza szerokość ze stylu. */
+  private textWidthOf(r: Rec): { width?: number } {
+    if (r.has(41) && r.num(41) > 0) { const font = this.fontOnly.get((r.str(7) ?? 'STANDARD').trim().toUpperCase()) ?? 1; const w = round(r.num(41) * font); return Math.abs(w - 1) > 1e-3 ? { width: w } : {}; }
+    return this.letterWidth(r);
+  }
+
+  /** Szerokość liter ze stylu tekstu i samego obiektu; pole pomijamy, gdy jest zwykła. */
+  private letterWidth(r: Rec, own = 1): { width?: number } {
+    const w = round((this.textStyles.get((r.str(7) ?? 'STANDARD').trim().toUpperCase()) ?? 1) * own);
+    return w > 0 && Math.abs(w - 1) > 1e-3 ? { width: w } : {};
   }
 
   private textEntity(r: Rec): Draft[] {
@@ -413,20 +579,25 @@ class Reader {
     const anchored = (h72 !== 0 || v73 !== 0) && h72 !== 3 && h72 !== 5 && r.has(11);
     const ha: HAlign = !anchored ? 'left' : h72 === 1 || h72 === 4 ? 'center' : h72 === 2 ? 'right' : 'left';
     const va = !anchored ? 'base' : h72 === 4 || v73 === 2 ? 'middle' : v73 === 3 ? 'top' : 'base';
-    return [{ type: 'text', p: anchored ? r.pt(11) : r.pt(10), h: r.num(40, 2.5) || 2.5, rot: normAngle(r.num(50) * DEG), text, ha, va }];
+    return [{ type: 'text', p: anchored ? r.pt(11) : r.pt(10), h: r.num(40, 2.5) || 2.5, rot: normAngle(r.num(50) * DEG), text, ha, va, ...this.textWidthOf(r) }];
   }
 
   private mtext(r: Rec): Draft[] {
     const raw = r.tags.filter((t) => t.code === 3).map((t) => t.value).join('') + (r.str(1) ?? '');
-    const text = plainMText(raw);
-    if (!text.trim()) return [];
+    const plain = plainMText(raw);
+    if (!plain.trim()) return [];
     const at = Math.min(9, Math.max(1, r.num(71, 1)));
-    const h = r.num(40, 2.5) || 2.5;
-    const rot = r.has(11) ? angleOf(r.pt(11)) : r.num(50) * DEG;
+    const lead = leadingFormat(raw);
+    const h = lead.height(r.num(40, 2.5) || 2.5);
+    const letters = this.letterWidth(r, lead.width);
+    const text = wrapText(plain, r.num(41), h, letters.width ?? 1);
+    // Kierunek bywa podany wektorem i kątem naraz; liczy się ten zapisany później.
+    const last = r.tags.filter((t) => t.code === 11 || t.code === 50).at(-1)?.code;
+    const rot = last === 11 ? angleOf(r.pt(11)) : r.num(50) * DEG;
     const row = Math.floor((at - 1) / 3);
     const lines = text.split('\n').length;
     const p = row === 2 ? polar(r.pt(10), rot + Math.PI / 2, (lines - 1) * LINE_SPACING * h) : r.pt(10);
-    return [{ type: 'text', p, h, rot: normAngle(rot), text, ha: (['left', 'center', 'right'] as const)[(at - 1) % 3]!, va: (['top', 'middle', 'base'] as const)[row]! }];
+    return [{ type: 'text', p, h, rot: normAngle(rot), text, ha: (['left', 'center', 'right'] as const)[(at - 1) % 3]!, va: (['top', 'middle', 'base'] as const)[row]!, ...letters }];
   }
 
   private insert(r: Rec): Draft[] {
@@ -458,7 +629,13 @@ class Reader {
     if (!loops.length) return [];
     const name = decode(r.str(2) ?? '').toUpperCase();
     const solid = r.num(70) === 1;
-    if (!solid && !HATCHES[name]) this.notes.add(`Wzór kreskowania ${name} zastąpiono wzorem ANSI31`);
+    if (!solid && !HATCHES[name]) {
+      // Wzoru spoza biblioteki nie trzeba zgadywać: jego definicja jest w samym obiekcie.
+      const [scale, angle] = [r.num(41, 1) || 1, r.num(52) * DEG];
+      const lines = hatchPattern(r.tags, scale, angle);
+      if (lines.length) return [{ type: 'hatch', loops, pattern: name || 'WZÓR', scale, angle, lines }];
+      this.notes.add(`Wzór kreskowania ${name} zastąpiono wzorem ANSI31, bo plik nie zawiera jego definicji`);
+    }
     const pattern = solid ? 'SOLID' : HATCHES[name] ? name : 'ANSI31';
     const first = HATCHES[pattern]!.lines[0];
     // Skalę liczymy z faktycznego odstępu linii: calowe i metryczne definicje wzorów różnią się 25,4 raza.
@@ -468,15 +645,55 @@ class Reader {
     return [{ type: 'hatch', loops, pattern, scale, angle: r.num(52) * DEG }];
   }
 
+  private dimGraphics(r: Rec): Draft[] | null {
+    const parts = this.dimBlocks.get((r.str(2) ?? '').trim().toUpperCase());
+    return parts ? parts.map((e) => ({ ...strip(e), layer: e.layer })) : null;
+  }
+
+  /** Wymiar współrzędnej bez zapisanej grafiki: linia z załamaniem i liczba. */
+  private ordinate(r: Rec): Draft[] {
+    const [origin, from, to] = [r.pt(10), r.pt(13), r.pt(14)];
+    const alongX = !!(r.num(70) & 64);
+    const st = this.dimNumbers(r);
+    const h = st.scale * st.text;
+    const value = Math.abs(alongX ? from.x - origin.x : from.y - origin.y) * st.factor;
+    const bend = alongX ? { x: from.x, y: to.y - Math.sign(to.y - from.y) * h } : { x: to.x - Math.sign(to.x - from.x) * h, y: from.y };
+    const pts = [from, bend, to].filter((p, i, all) => i === 0 || dist(p, all[i - 1]!) > 1e-9);
+    const label = plainMText(decode(r.str(1) ?? '') || '<>').replace('<>', formatNumber(value, Math.min(8, st.decimals)));
+    const up = alongX ? to.y >= from.y : to.x >= from.x;
+    return [
+      ...(pts.length > 1 ? [{ type: 'polyline', pts, closed: false } as const] : []),
+      { type: 'text', p: polar(to, alongX ? Math.PI / 2 : 0, (up ? 1 : -1) * h * 0.4), text: label, h, rot: alongX ? Math.PI / 2 : 0, ha: up ? 'left' : 'right', va: 'middle' },
+    ];
+  }
+
+  /** Liczby stylu wymiaru razem z nadpisaniami zapisanymi przy obiekcie (DSTYLE). */
+  private dimNumbers(r: Rec): { scale: number; text: number; arrow: number; decimals: number; factor: number } {
+    const style = this.styles.get((r.str(3) ?? 'STANDARD').trim().toUpperCase());
+    const over = new Map<number, number>();
+    const at = r.tags.findIndex((t) => t.code === 1000 && t.value.trim() === 'DSTYLE');
+    if (at >= 0) for (let i = at + 2; i + 1 < r.tags.length && r.tags[i]!.code === 1070; i += 2) over.set(toNum(r.tags[i]!.value, 0), toNum(r.tags[i + 1]!.value, 0));
+    // Pole nieobecne w stylu ma wartość domyślną AutoCAD-a, a bez stylu liczy się nagłówek pliku.
+    const get = (code: number, name: string, def: number): number => over.get(code) ?? (style ? style.num(code, def) : this.head(name, def));
+    return {
+      scale: get(40, '$DIMSCALE', 1) || 1, text: get(140, '$DIMTXT', 0.18) || 0.18, arrow: get(41, '$DIMASZ', 0.18),
+      decimals: get(271, '$DIMDEC', 4), factor: Math.abs(get(144, '$DIMLFAC', 1)) || 1,
+    };
+  }
+
+  private dimTextHeight(r: Rec): number { const st = this.dimNumbers(r); return st.scale * st.text; }
+
   private dimension(r: Rec): Draft[] | null {
     const kind = r.num(70) & 7;
     const raw = decode(r.str(1) ?? '');
     const text = raw && raw !== '<>' ? { text: plainMText(raw) } : {};
-    this.dimStyle ??= (r.str(3) ?? 'STANDARD').trim().toUpperCase();
+    const st = this.dimNumbers(r);
+    this.dimBase ??= st;
+    const factor = kind !== 2 && kind !== 5 && Math.abs(st.factor - 1) > 1e-9 ? { factor: st.factor } : {};
     const [a, b, def] = [r.pt(13), r.pt(14), r.pt(10)];
     switch (kind) {
-      case 0: return [{ type: 'dim', kind: 'linear', a, b, at: def, angle: r.num(50) * DEG, ...text }];
-      case 1: return [{ type: 'dim', kind: 'aligned', a, b, at: def, ...text }];
+      case 0: return [{ type: 'dim', kind: 'linear', a, b, at: def, angle: r.num(50) * DEG, ...text, ...factor }];
+      case 1: return [{ type: 'dim', kind: 'aligned', a, b, at: def, ...text, ...factor }];
       case 3: case 4: {
         const edge = r.pt(15);
         const c = kind === 4 ? def : mid(def, edge);
@@ -484,7 +701,7 @@ class Reader {
         const leader = r.num(40);
         const own = [APP, OLD_APP].includes(r.str(1001)?.trim() ?? '') && r.has(1010);
         const at = own ? r.pt(1010) : leader > 0 ? add(edge, mul(norm(sub(edge, c)), leader)) : lerp(c, edge, Math.min(1, Math.max(0.1, projectT(r.pt(11), c, edge))));
-        return [{ type: 'dim', kind: kind === 4 ? 'radius' : 'diameter', a: c, b: edge, at, ...text }];
+        return [{ type: 'dim', kind: kind === 4 ? 'radius' : 'diameter', a: c, b: edge, at, ...text, ...factor }];
       }
       case 5: return [{ type: 'dim', kind: 'angular', a, b, c: r.pt(15), at: def, ...text }];
       case 2: {
@@ -500,14 +717,63 @@ class Reader {
       }
       default: {
         // Wymiary współrzędnościowe wczytujemy jako zwykłą grafikę z ich bloku.
-        const parts = this.dimBlocks.get((r.str(2) ?? '').toUpperCase());
-        return parts ? parts.map(strip) : null;
+        return this.dimGraphics(r) ?? this.ordinate(r);
       }
     }
   }
 }
 
 // ── Pomocnicze ──────────────────────────────────────────────────────────────
+
+const OCS_TYPES = new Set(['CIRCLE', 'ARC', 'LWPOLYLINE', 'POLYLINE', 'INSERT', 'TEXT', 'ATTRIB', 'HATCH', 'SOLID', 'TRACE']);
+
+/** Kroje TrueType są węższe od naszego pisma kreskowego; bez poprawki teksty wychodziłyby z tabelek. */
+const fontWidth = (r: Rec): number => (/\.(ttf|otf|ttc)$/i.test((r.str(3) ?? '').trim()) ? 0.88 : 1);
+
+/** Czy dwa opisy wymiaru znaczą to samo mimo innych odstępów, znaków średnicy i zer na końcu? */
+export function sameLabel(a: string, b: string): boolean {
+  const tidy = (s: string) => s.replace(/\s+/g, '').replace(/[⌀ø]/g, 'Ø').replace(/,/g, '.').replace(/\d+(\.\d+)?/g, (n) => String(Number(n)));
+  return tidy(a) === tidy(b);
+}
+
+/** Wysokość i szerokość ustawione formatowaniem na początku całego tekstu MTEXT. */
+function leadingFormat(raw: string): { height: (h: number) => number; width: number } {
+  const head = /^(?:\{|\\[fFCcAQT][^;]*;|\\p[^;]*;|\\[LlOoKk]|\\[HW][^;]*;)*/.exec(raw)?.[0] ?? '';
+  const size = /\\H([\d.]+)(x?);/i.exec(head);
+  const width = Number(/\\W([\d.]+)x?;/i.exec(head)?.[1] ?? 1);
+  return { height: (h) => (size && Number(size[1]) > 0 ? (size[2] ? h * Number(size[1]) : Number(size[1])) : h), width: width > 0 ? width : 1 };
+}
+
+/** Widok zapisany w danych MVIEW (do R14): cel, kierunek, wysokość, środek i zamrożone warstwy. */
+function oldView(tags: readonly Tag[]): { height: number; center: Vec; hidden: string[] } | null {
+  const at = tags.findIndex((t) => t.code === 1000 && t.value.trim() === 'MVIEW');
+  if (at < 0) return null;
+  const rest = tags.slice(at);
+  const reals = rest.filter((t) => t.code === 1040).map((t) => toNum(t.value, 0));
+  const target = { x: toNum(rest.find((t) => t.code === 1010)?.value ?? '0', 0), y: toNum(rest.find((t) => t.code === 1020)?.value ?? '0', 0) };
+  // Kolejno: obrót, wysokość widoku, środek x, środek y.
+  return { height: reals[1] ?? 0, center: add(target, { x: reals[2] ?? 0, y: reals[3] ?? 0 }), hidden: rest.filter((t) => t.code === 1003).map((t) => decode(t.value)) };
+}
+
+/**
+ * Kartka w milimetrach. Granice arkusza (10–21) opisują cały papier w układzie papieru, więc od razu podają
+ * i rozmiar, i przesunięcie. Gdy nie zgadzają się z rozmiarem kartki, liczymy z marginesów i obrotu wydruku.
+ */
+function sheetSize(plot: Rec, own: Rec): { width: number; height: number; shift: Vec; k: number } {
+  const turn = ((Math.round(plot.num(73)) % 4) + 4) % 4;
+  const size = [plot.num(44) || 420, plot.num(45) || 297] as const;
+  const [w, h] = turn % 2 ? [size[1], size[0]] : size;
+  const k = plot.num(72, 1) === 0 ? 25.4 : 1;
+  const low = own.pt(10);
+  const [lw, lh] = [(own.num(11) - low.x) * k, (own.num(21) - low.y) * k];
+  const near = (a: number, b: number) => Math.abs(a - b) <= 0.02 * b;
+  if (near(lw, w) && near(lh, h)) return { width: round(w), height: round(h), shift: { x: -low.x * k, y: -low.y * k }, k };
+  if (near(lw, h) && near(lh, w)) return { width: round(h), height: round(w), shift: { x: -low.x * k, y: -low.y * k }, k };
+  const margins = [plot.num(40), plot.num(41), plot.num(42), plot.num(43)];
+  // Przesunięcie wydruku liczy się od rogu pola wydruku, w osiach nieobróconego papieru.
+  const [ox, oy] = turn % 2 ? [plot.num(47), plot.num(46)] : [plot.num(46), plot.num(47)];
+  return { width: round(w), height: round(h), shift: { x: margins[turn]! + ox, y: margins[(turn + 1) % 4]! + oy }, k };
+}
 
 const rgb = (n: number): string => `#${(n & 0xffffff).toString(16).padStart(6, '0')}`;
 const round = (n: number): number => Number(n.toPrecision(10));
@@ -537,6 +803,8 @@ export function plainMText(raw: string): string {
     else if (k === 'S') {
       const end = s.indexOf(';', i);
       if (end < 0) break;
+      // Ułamek po liczbie całkowitej potrzebuje odstępu: 10 1/2, a nie 101/2.
+      if (/\d$/.test(out) && /^\s*\d+\s*[/#]/.test(s.slice(i + 1, end))) out += ' ';
       out += s.slice(i + 1, end).replace(/[\^#]/, '/').replace(/\s*\/\s*/, '/');
       i = end;
     } else if ('ACcFfHQTWp'.includes(k)) {
@@ -548,16 +816,21 @@ export function plainMText(raw: string): string {
   return out;
 }
 
-function vertices(tags: readonly Tag[]): PVertex[] {
-  const pts: { x: number; y: number; bulge?: number }[] = [];
+const wideOf = (a: number, b: number): Pick<PVertex, 'wide'> => (a > 0 || b > 0 ? { wide: [Math.max(0, a), Math.max(0, b)] } : {});
+
+/** Wierzchołki z kodów 10/20/42; width włącza czytanie szerokości i podaje domyślną. */
+function vertices(tags: readonly Tag[], width?: number): PVertex[] {
+  const pts: { x: number; y: number; bulge?: number; from?: number; to?: number }[] = [];
   for (const t of tags) {
     if (t.code === 10) pts.push({ x: toNum(t.value, 0), y: 0 });
     const p = pts[pts.length - 1];
     if (!p) continue;
     if (t.code === 20) p.y = toNum(t.value, 0);
     else if (t.code === 42 && toNum(t.value, 0) !== 0) p.bulge = toNum(t.value, 0);
+    else if (width !== undefined && t.code === 40) p.from = toNum(t.value, 0);
+    else if (width !== undefined && t.code === 41) p.to = toNum(t.value, 0);
   }
-  return pts;
+  return width === undefined ? pts : pts.map(({ from = width, to = width, ...p }) => ({ ...p, ...wideOf(from, to) }));
 }
 
 /** Punkty na krzywej B-sklejanej (algorytm de Boora), także wymiernej. */

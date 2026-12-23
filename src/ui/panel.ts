@@ -96,6 +96,11 @@ export class Panel {
     return [h('label', { htmlFor: id }, label), s];
   }
 
+  private linetypes(): (readonly [string, string])[] {
+    const own = this.doc.linetypes;
+    return [...Object.entries(LINETYPES).filter(([k]) => !own.has(k)).map(([k, t]) => [k, t.label] as const), ...[...own.values()].map((t) => [t.name, t.name] as const)];
+  }
+
   private selection(): HTMLElement {
     const list = this.sel.entities;
     const same = <T>(get: (e: Entity) => T): T | undefined => { const v = get(list[0]!); return list.every((e) => get(e) === v) ? v : undefined; };
@@ -114,7 +119,7 @@ export class Panel {
         ...this.choice('p-layer', 'Warstwa', same((e) => e.layer) ?? null, [...this.doc.layers.keys()].map((n) => [n, n] as const), (layer) => setAll('Warstwa', { layer })),
         h('label', { htmlFor: 'p-color' }, 'Kolor'),
         h('div', { class: 'color' }, picker, h('button', { type: 'button', class: 'btn', disabled: color === null, onclick: () => setAll('Kolor', { color: null }) }, color === undefined ? VARIES : color === null ? 'Z warstwy' : 'Jak warstwa')),
-        ...this.choice('p-lt', 'Typ linii', type === undefined ? null : (type ?? ''), [['', 'Jak warstwa'], ...Object.entries(LINETYPES).map(([k, t]) => [k, t.label] as const)], (v) => setAll('Typ linii', { linetype: v || null })),
+        ...this.choice('p-lt', 'Typ linii', type === undefined ? null : (type ?? ''), [['', 'Jak warstwa'], ...this.linetypes()], (v) => setAll('Typ linii', { linetype: v || null })),
         ...this.choice('p-lw', 'Grubość', weight === undefined ? null : weight === null ? '' : String(weight), [['', 'Jak warstwa'], ...WEIGHTS.map((w) => [String(w.mm), `${pl(w.mm)} mm`] as const)], (v) => setAll('Grubość', { weight: v ? Number(v) : null })),
         ...(one ? this.geometry(one) : []),
       ));
@@ -149,7 +154,10 @@ export class Panel {
       ];
       case 'polyline': {
         const box = h('input', { id: 'p-closed', type: 'checkbox', checked: e.closed, onchange: () => put({ ...e, closed: box.checked }) });
-        return [...row('Wierzchołki', String(e.pts.length)), h('label', { htmlFor: 'p-closed' }, 'Zamknięta'), box, ...totals];
+        const wide = e.pts[0]?.wide?.[0] ?? 0;
+        const even = e.pts.every((p) => (p.wide?.[0] ?? 0) === wide && (p.wide?.[1] ?? 0) === wide);
+        return [...(even ? this.number('p-wide', 'Szerokość', wide, (n) => put({ ...e, pts: e.pts.map(({ wide: _, ...p }) => (n > 0 ? { ...p, wide: [n, n] as const } : p)) }), { min: 0 }) : row('Szerokość', 'zmienna')),
+          ...row('Wierzchołki', String(e.pts.length)), h('label', { htmlFor: 'p-closed' }, 'Zamknięta'), box, ...totals];
       }
       case 'text': return [
         ...text('p-text', 'Treść', e.text, (s) => s.trim() && put({ ...e, text: s })),
@@ -159,7 +167,7 @@ export class Panel {
       ];
       case 'dim': return text('p-text', 'Tekst', e.text ?? '', (s) => { const { text: _, ...rest } = e; put(s.trim() ? { ...e, text: s } : rest as Entity); }, 'puste = pomiar, <> = wartość');
       case 'hatch': return [
-        ...this.choice('p-pat', 'Wzór', e.pattern, Object.entries(HATCHES).map(([k, t]) => [k, t.label] as const), (pattern) => put({ ...e, pattern })),
+        ...this.choice('p-pat', 'Wzór', e.pattern, Object.entries(HATCHES).map(([k, t]) => [k, t.label] as const), (pattern) => { const { lines: _, ...rest } = e; put({ ...rest, pattern }); }),
         ...this.number('p-hs', 'Skala', e.scale, (n) => n > 0 && put({ ...e, scale: n }), { min: 0 }),
         ...this.number('p-ang', 'Kąt [°]', e.angle / DEG, (a) => put({ ...e, angle: a * DEG })), ...totals.slice(2),
       ];
@@ -239,7 +247,7 @@ export class Panel {
     return h('section', {},
       h('h2', {}, 'Rysunek'),
       h('div', { class: 'fields' },
-        ...this.choice('s-units', 'Jednostka', s.units, [['mm', 'milimetr'], ['cm', 'centymetr'], ['m', 'metr']], (v) => set({ units: v as Units })),
+        ...this.choice('s-units', 'Jednostka', s.units, [['mm', 'milimetr'], ['cm', 'centymetr'], ['m', 'metr'], ['in', 'cal'], ['ft', 'stopa']], (v) => set({ units: v as Units })),
         ...this.choice('s-scale', 'Skala opisu', String(s.annoScale), [...new Set([0.5, 1, 2, 5, 10, 20, 25, 50, 100, 200, 500, 1000, s.annoScale])].sort((a, b) => a - b).map((n) => [String(n), n >= 1 ? `1:${pl(n)}` : `${pl(1 / n)}:1`] as const), (v) => set({ annoScale: Number(v) })),
         ...this.number('s-text', 'Tekst [mm]', s.dimText, (n) => n > 0 && set({ dimText: n }), { min: 0 }),
         ...this.number('s-arrow', 'Strzałki [mm]', s.dimArrow, (n) => n > 0 && set({ dimArrow: n }), { min: 0 }),
@@ -286,7 +294,7 @@ export class Panel {
       h('label', { htmlFor: 'l-name' }, 'Nazwa'), name,
       h('label', { htmlFor: 'l-color' }, 'Kolor'),
       h('div', { class: 'color' }, color, h('button', { type: 'button', class: 'btn', disabled: l.color === 'fg', title: 'Czarny na jasnym tle, biały na ciemnym', onclick: () => set({ color: 'fg' }) }, 'Czarny/biały')),
-      ...this.choice('l-lt', 'Typ linii', l.linetype, Object.entries(LINETYPES).map(([k, t]) => [k, t.label] as const), (linetype) => set({ linetype })),
+      ...this.choice('l-lt', 'Typ linii', l.linetype, this.linetypes(), (linetype) => set({ linetype })),
       weightLabel!, h('div', { class: 'pen' }, pen, weight!),
       h('label', { htmlFor: 'l-print' }, 'Drukuj'), print,
       l.name === '0' ? null : h('button', { type: 'button', class: 'btn wide', onclick: () => this.removeLayer(l) }, 'Usuń warstwę'),
@@ -340,7 +348,8 @@ export class Panel {
   }
 
   private blocks(): HTMLElement {
-    const list = [...this.doc.blocks.values()];
+    // Bloki z gwiazdką tworzą się same (tabele, warianty bloków dynamicznych) i nie są do wstawiania.
+    const list = [...this.doc.blocks.values()].filter((b) => !b.name.startsWith('*'));
     const uses = new Map<string, number>();
     for (const e of this.doc.everything()) if (e.type === 'insert') uses.set(e.block, (uses.get(e.block) ?? 0) + 1);
     return h('section', {},

@@ -1,4 +1,4 @@
-import { type BBox, boxOf, emptyBox, grow, isEmpty, union } from '../geometry/bbox';
+import { type BBox, boxOf, emptyBox, grow, inflate, isEmpty, union } from '../geometry/bbox';
 import { type Curve, type Path, arc, arcSteps, circle, curveBox, flatten, flattenPath, pathCurves, seg } from '../geometry/curves';
 import { type Mat, apply, applyDir, compose, det, isSimilarity, rotation, scaleOf, scaling, translation } from '../geometry/mat';
 import { type Vec, TAU, add, angleOf, dist, len, mul, normAngle, perp, v } from '../geometry/vec';
@@ -83,15 +83,18 @@ export function boundsOf(e: Entity, ctx: Context, depth = 0): BBox {
     case 'ellipse': return boxOf(ellipsePoints(e, len(e.major) * 1e-3));
     case 'insert': {
       const def = ctx.blocks.get(e.block);
-      const b = grow(emptyBox(), e.p);
-      if (!def || depth > MAX_NEST) return b;
+      const point = grow(emptyBox(), e.p);
+      if (!def || depth > MAX_NEST) return point;
       const m = insertMatrix(e, def.base);
-      return def.entities.reduce((all, c) => union(all, boundsOf(transform(c, m), ctx, depth + 1)), b);
+      // Punkt wstawienia bywa daleko od geometrii, więc liczy się tylko przy pustym bloku.
+      const all = def.entities.reduce((b, c) => union(b, boundsOf(transform(c, m), ctx, depth + 1)), emptyBox());
+      return isEmpty(all) ? point : all;
     }
     default: {
       let b = emptyBox();
       for (const c of curvesOf(e, ctx)) b = union(b, curveBox(c));
       if (isEmpty(b) && e.type === 'polyline') for (const p of e.pts) grow(b, p);
+      if (e.type === 'polyline') b = inflate(b, Math.max(0, ...e.pts.map((p) => Math.max(p.wide?.[0] ?? 0, p.wide?.[1] ?? 0))) / 2);
       return isEmpty(b) ? boxOf([v(0, 0)]) : b;
     }
   }
@@ -101,7 +104,11 @@ const mapPath = (path: Path, m: Mat): Path => ({
   closed: path.closed,
   pts: path.pts.map((p) => {
     const q = apply(m, p);
-    return p.bulge ? { ...q, bulge: det(m) < 0 ? -p.bulge : p.bulge } : q;
+    const k = scaleOf(m);
+    return {
+      ...q, ...(p.bulge && { bulge: det(m) < 0 ? -p.bulge : p.bulge }),
+      ...(p.wide && { wide: [p.wide[0] * k, p.wide[1] * k] as const }),
+    };
   }),
 });
 

@@ -14,9 +14,10 @@ export function formatNumber(n: number, decimals: number): string {
 }
 
 export function dimValue(e: DimEnt): number {
-  if (e.kind === 'aligned' || e.kind === 'radius') return dist(e.a, e.b);
-  if (e.kind === 'diameter') return 2 * dist(e.a, e.b);
-  if (e.kind === 'linear') return Math.abs(dot(sub(e.b, e.a), polar(v(0, 0), e.angle ?? 0, 1)));
+  const k = e.factor ?? 1;
+  if (e.kind === 'aligned' || e.kind === 'radius') return k * dist(e.a, e.b);
+  if (e.kind === 'diameter') return k * 2 * dist(e.a, e.b);
+  if (e.kind === 'linear') return k * Math.abs(dot(sub(e.b, e.a), polar(v(0, 0), e.angle ?? 0, 1)));
   return angularSpan(e).sweep / DEG;
 }
 
@@ -38,10 +39,12 @@ function angularSpan(e: DimEnt): { c: Vec; a0: number; sweep: number; r: number 
 }
 
 export function dimShape(e: DimEnt, s: Settings): DimShape {
-  const u = paperUnit(s);
+  const u = paperUnit(s) * (e.size ?? 1);
   const h = s.dimText * u;
   const size = s.dimArrow * u;
-  const gap = u * 1;
+  // Przy tekście 3,5 mm: odstęp 1 mm, a linie pomocnicze wychodzą 2 mm poza wymiarową.
+  const gap = (h * 2) / 7;
+  const over = (h * 4) / 7;
   const label = dimLabel(e, s);
   const value = dimValue(e);
   const curves: Curve[] = [];
@@ -65,10 +68,10 @@ export function dimShape(e: DimEnt, s: Settings): DimShape {
     let from = e.a;
     let to = e.b;
     if (dot(sub(q, p), dir) < 0) { [p, q] = [q, p]; [from, to] = [to, from]; }
-    // Pomocnicze linie zostawiają odstęp przy obiekcie i wychodzą 2 mm za linię wymiarową.
+    // Pomocnicze linie zostawiają odstęp przy obiekcie.
     for (const [o, d] of [[from, p], [to, q]] as const) {
       const w = sub(d, o);
-      if (len(w) > gap * 1.5) curves.push(seg(add(o, mul(norm(w), gap)), add(d, mul(norm(w), 2 * u))));
+      if (len(w) > gap * 1.5) curves.push(seg(add(o, mul(norm(w), gap)), add(d, mul(norm(w), over))));
     }
     const span = dist(p, q);
     const tw = textWidth(label) * h;
@@ -123,7 +126,7 @@ export function dimShape(e: DimEnt, s: Settings): DimShape {
   for (const [o, tip] of [[e.a, p], [e.b, q]] as const) {
     const away = r - dist(c, o);
     const dir = norm(sub(tip, c));
-    if (away > gap * 1.5) curves.push(seg(add(o, mul(dir, gap)), add(tip, mul(dir, 2 * u))));
+    if (away > gap * 1.5) curves.push(seg(add(o, mul(dir, gap)), add(tip, mul(dir, over))));
   }
   const turn = Math.min(size / Math.max(r, 1e-9) / 2, sweep / 4);
   arrow(p, polar(v(0, 0), a0 - Math.PI / 2 + turn, 1));

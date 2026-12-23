@@ -1,11 +1,12 @@
 import earcut from 'earcut';
 import { insideLoops, scanline } from '../geometry/clip';
-import { type Path, circle, flatten, flattenPath, pathCurves } from '../geometry/curves';
+import { type Path, arcSteps, bulgeCurve, circle, flatten, flattenPath, pathCurves, pointAt, seg, tangentAt } from '../geometry/curves';
+import { intersect } from '../geometry/intersect';
 import { type Vec, dist, v } from '../geometry/vec';
 import { dimShape } from '../document/dimension';
 import { type Context, arcCurve, ellipsePoints, insertMatrix, transform, viewportCorners } from '../document/entity';
 import { textBox, textStrokes } from '../document/strokeFont';
-import { type Color, DEFAULT_LAYER, type Entity, type HatchEnt, type Layer, paperUnit } from '../document/types';
+import { type Color, DEFAULT_LAYER, type Entity, type HatchEnt, type Layer, type Linetype, paperUnit } from '../document/types';
 import { HATCHES, LINETYPES } from './patterns';
 
 export interface Style { color: Color; weight: number; print: boolean }
@@ -24,7 +25,11 @@ export interface DisplayOptions {
   exact?: boolean;
 }
 
-export interface DisplayContext extends Context { readonly layers: ReadonlyMap<string, Layer> }
+export interface DisplayContext extends Context {
+  readonly layers: ReadonlyMap<string, Layer>;
+  /** Typy linii z wczytanego pliku; mają pierwszeństwo przed wbudowanymi. */
+  readonly linetypes?: ReadonlyMap<string, Linetype>;
+}
 
 interface Inherit { layer: string; color: Color | null; linetype: string | null; weight: number | null }
 
@@ -49,8 +54,10 @@ export function display(e: Entity, ctx: DisplayContext, opt: DisplayOptions, sin
   const u = paperUnit(ctx.settings);
 
   const stroke = (pts: readonly Vec[]): boolean => {
-    const dashes = LINETYPES[linetype]?.dashes;
-    if (dashes?.length) return dashLine(pts, dashes, u, opt.px * 2, sink, style);
+    const custom = ctx.linetypes?.get(linetype);
+    const dashes = custom?.dashes ?? LINETYPES[linetype]?.dashes;
+    const unit = (custom ? (ctx.settings.ltScale ?? 1) : u) * (e.ltScale ?? 1);
+    if (dashes?.length) return dashLine(pts, dashes, unit, opt.px * 2, sink, style);
     for (let i = 1; i < pts.length; i++) sink.line(pts[i - 1]!.x, pts[i - 1]!.y, pts[i]!.x, pts[i]!.y, style);
     return false;
   };
@@ -65,6 +72,8 @@ export function display(e: Entity, ctx: DisplayContext, opt: DisplayOptions, sin
     case 'ellipse': stroke(ellipsePoints(e, tol)); return true;
     case 'polyline': {
       const curved = e.pts.some((p) => p.bulge);
+      const dashed = !!(ctx.linetypes?.get(linetype)?.dashes ?? LINETYPES[linetype]?.dashes)?.length;
+      if (!dashed && e.pts.some((p) => p.wide)) { fillWide(e, tol, sink, style); return true; }
       return stroke(flattenPath(e, tol)) || curved;
     }
     case 'point': {
@@ -106,6 +115,54 @@ export function display(e: Entity, ctx: DisplayContext, opt: DisplayOptions, sin
       return detail;
     }
   }
+}
+
+/** Polilinia z szerokością: pasek wzdłuż każdego boku; krawędzie prostych boków spotykają się w narożniku. */
+function fillWide(path: Path, tol: number, sink: Sink, style: Style): void {
+  const { pts, closed } = path;
+  const n = pts.length;
+  const strips: { l: Vec[]; r: Vec[]; corner: Vec; straight: boolean; half: number }[] = [];
+  for (let i = 0; i < (closed ? n : n - 1); i++) {
+    const [a, b] = [pts[i]!, pts[(i + 1) % n]!];
+    if (dist(a, b) === 0) continue;
+    const c = bulgeCurve({ x: a.x, y: a.y }, { x: b.x, y: b.y }, a.bulge);
+    const [w0, w1] = a.wide ?? [0, 0];
+    const steps = c.t === 'seg' ? 1 : arcSteps(c.r + Math.max(w0, w1), c.sweep, tol);
+    const strip = { l: [] as Vec[], r: [] as Vec[], corner: v(b.x, b.y), straight: c.t === 'seg', half: Math.max(w0, w1) / 2 };
+    for (let k = 0; k <= steps; k++) {
+      const p = pointAt(c, k / steps);
+      const u = tangentAt(c, k / steps);
+      const h = (w0 + ((w1 - w0) * k) / steps) / 2;
+      strip.l.push(v(p.x - u.y * h, p.y + u.x * h));
+      strip.r.push(v(p.x + u.y * h, p.y - u.x * h));
+    }
+    strips.push(strip);
+    // Bok bez szerokości nadal jest widoczny jako zwykła linia.
+    if (!strip.half) { const line = flatten(c, tol); for (let k = 1; k < line.length; k++) sink.line(line[k - 1]!.x, line[k - 1]!.y, line[k]!.x, line[k]!.y, style); }
+  }
+
+  const coords: number[] = [];
+  const indices: number[] = [];
+  const put = (p: Vec): number => coords.push(p.x, p.y) / 2 - 1;
+  strips.forEach((p, i) => {
+    const q = strips[i + 1] ?? (closed ? strips[0] : undefined);
+    if (!q || q === p) return;
+    for (const side of ['l', 'r'] as const) {
+      const [e, f] = [p[side], q[side]];
+      const end = e[e.length - 1]!;
+      const meet = p.straight && q.straight && dist(end, f[0]!) > 1e-12 ? intersect(seg(e[0]!, end), seg(f[0]!, f[1]!), { first: true, second: true }).find((h) => !h.overlap)?.p : undefined;
+      // Bardzo ostry narożnik miałby nieskończenie długi szpic, więc zostaje ścięty.
+      if (meet && dist(meet, p.corner) <= 4 * Math.max(p.half, q.half)) { e[e.length - 1] = meet; f[0] = meet; }
+      else indices.push(put(p.corner), put(end), put(f[0]!));
+    }
+  });
+  for (const { l, r } of strips) {
+    for (let k = 1; k < l.length; k++) {
+      const [a, b, c, d] = [put(l[k - 1]!), put(r[k - 1]!), put(r[k]!), put(l[k]!)];
+      indices.push(a, b, c, a, c, d);
+    }
+  }
+  if (indices.length) sink.fill(coords, indices, style, false);
 }
 
 function drawText(t: Parameters<typeof textStrokes>[0], opt: DisplayOptions, plain: (pts: readonly Vec[]) => void): void {
@@ -180,9 +237,9 @@ const flatLoop = (l: Path, tol: number): Vec[] => {
 
 function drawHatch(e: HatchEnt, opt: DisplayOptions, sink: Sink, style: Style, plain: (pts: readonly Vec[]) => void): void {
   const loops = e.loops.filter((l) => pathCurves(l).length).map((l) => flatLoop(l, opt.px * FLATNESS));
-  const def = HATCHES[e.pattern] ?? HATCHES['ANSI31']!;
-  const tightest = Math.min(...def.lines.map((l) => l.dy)) * e.scale;
-  const solid = !def.lines.length;
+  const families = e.lines ?? (HATCHES[e.pattern] ?? HATCHES['ANSI31']!).lines;
+  const tightest = Math.min(...families.map((l) => l.dy)) * e.scale;
+  const solid = !families.length;
   if (solid || (!opt.exact && tightest < opt.px * 2.5)) {
     for (const g of groupLoops(loops)) {
       const { coords, indices } = triangulate(g);
@@ -190,7 +247,7 @@ function drawHatch(e: HatchEnt, opt: DisplayOptions, sink: Sink, style: Style, p
     }
     return;
   }
-  for (const f of def.lines) {
+  for (const f of families) {
     const a = f.angle + e.angle;
     const c = Math.cos(a);
     const s = Math.sin(a);

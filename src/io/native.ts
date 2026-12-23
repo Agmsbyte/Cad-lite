@@ -1,4 +1,4 @@
-import { type BlockDef, DEFAULT_LAYER, DEFAULT_SETTINGS, type Entity, type Layer, type Settings, type Sheet } from '../document/types';
+import { type BlockDef, DEFAULT_LAYER, DEFAULT_SETTINGS, type Entity, type Layer, type Linetype, type Settings, type Sheet } from '../document/types';
 import { settled } from '../document/blockEdit';
 import type { Drawing } from '../document/document';
 
@@ -9,7 +9,7 @@ const OLD_MAGIC = 'kreska';
 export const VERSION = 2;
 export const EXTENSION = '.cadlite';
 
-export interface DrawingData { settings: Settings; layers: Layer[]; blocks: BlockDef[]; entities: Entity[]; layouts: Sheet[] }
+export interface DrawingData { settings: Settings; layers: Layer[]; blocks: BlockDef[]; entities: Entity[]; layouts: Sheet[]; linetypes: Linetype[] }
 
 type Raw = Record<string, unknown>;
 /** migrations[n] zamienia dane w wersji n na wersję n + 1. */
@@ -19,7 +19,7 @@ const migrations: Record<number, (raw: Raw) => Raw> = {
 };
 
 export function snapshot(doc: Drawing): DrawingData {
-  return { settings: doc.modelSettings, layers: [...doc.layers.values()], ...settled(doc) };
+  return { settings: doc.modelSettings, layers: [...doc.layers.values()], linetypes: [...doc.linetypes.values()], ...settled(doc) };
 }
 
 export const save = (doc: Drawing): string => JSON.stringify({ format: MAGIC, version: VERSION, ...snapshot(doc) });
@@ -43,6 +43,7 @@ export function parse(text: string): DrawingData {
     blocks: list('blocks').filter((b) => typeof b['name'] === 'string' && Array.isArray(b['entities']) && isVec(b['base']))
       .map((b) => ({ ...b, entities: (b['entities'] as Raw[]).filter(isEntity) }) as unknown as BlockDef),
     entities,
+    linetypes: list('linetypes').filter((t) => typeof t['name'] === 'string' && typeof t['label'] === 'string' && Array.isArray(t['dashes']) && (t['dashes'] as unknown[]).every(num)) as unknown as Linetype[],
     layouts: list('layouts').filter(isLayout).map((l) => ({ ...l, entities: (l['entities'] as unknown[]).filter(isEntity) }) as unknown as Sheet),
   };
 }
@@ -52,7 +53,7 @@ const isLayout = (l: Raw): boolean => num(l['id']) && (l['id'] as number) > 0 &&
 
 const num = (x: unknown): boolean => typeof x === 'number' && Number.isFinite(x);
 const isVec = (x: unknown): boolean => !!x && num((x as Raw)['x']) && num((x as Raw)['y']);
-const isPath = (x: unknown): boolean => !!x && Array.isArray((x as Raw)['pts']) && ((x as Raw)['pts'] as unknown[]).length > 0 && ((x as Raw)['pts'] as unknown[]).every(isVec);
+const isPath = (x: unknown): boolean => !!x && Array.isArray((x as Raw)['pts']) && ((x as Raw)['pts'] as unknown[]).length > 0 && ((x as Raw)['pts'] as Raw[]).every((p) => isVec(p) && (p['wide'] === undefined || (Array.isArray(p['wide']) && p['wide'].length === 2 && p['wide'].every(num))));
 
 /** Wymagane pola każdego typu. Plik z zewnątrz nie może wprowadzić do modelu NaN ani braków. */
 const SHAPE: Record<Entity['type'], (e: Raw) => boolean> = {
@@ -63,7 +64,8 @@ const SHAPE: Record<Entity['type'], (e: Raw) => boolean> = {
   ellipse: (e) => isVec(e['c']) && isVec(e['major']) && num(e['ratio']) && num(e['t0']) && num(e['t1']),
   point: (e) => isVec(e['p']),
   text: (e) => isVec(e['p']) && typeof e['text'] === 'string' && num(e['h']) && num(e['rot']),
-  hatch: (e) => Array.isArray(e['loops']) && (e['loops'] as unknown[]).every(isPath) && num(e['scale']) && num(e['angle']) && typeof e['pattern'] === 'string',
+  hatch: (e) => Array.isArray(e['loops']) && (e['loops'] as unknown[]).every(isPath) && num(e['scale']) && num(e['angle']) && typeof e['pattern'] === 'string'
+    && (e['lines'] === undefined || (Array.isArray(e['lines']) && (e['lines'] as Raw[]).every((l) => ['angle', 'x', 'y', 'dx', 'dy'].every((k) => num(l?.[k])) && (l['dy'] as number) > 0 && Array.isArray(l['dashes']) && (l['dashes'] as unknown[]).every(num)))),
   dim: (e) => isVec(e['a']) && isVec(e['b']) && isVec(e['at']) && ['linear', 'aligned', 'radius', 'diameter', 'angular'].includes(e['kind'] as string),
   insert: (e) => isVec(e['p']) && typeof e['block'] === 'string' && num(e['sx']) && num(e['sy']) && num(e['rot']),
   viewport: (e) => isVec(e['p']) && isVec(e['center']) && ['w', 'h', 'scale'].every((k) => num(e[k]) && (e[k] as number) > 0) && Array.isArray(e['hidden']) && typeof e['border'] === 'boolean',
@@ -71,5 +73,7 @@ const SHAPE: Record<Entity['type'], (e: Raw) => boolean> = {
 
 export function isEntity(x: unknown): x is Entity {
   const e = x as Raw;
-  return !!e && num(e['id']) && typeof e['layer'] === 'string' && Object.hasOwn(SHAPE, e['type'] as string) && SHAPE[e['type'] as Entity['type']](e);
+  // Pola opcjonalne: jeśli są, muszą być dodatnimi liczbami.
+  const extra = !!e && ['width', 'size', 'factor', 'ltScale'].every((k) => e[k] === undefined || (num(e[k]) && (e[k] as number) > 0));
+  return extra && num(e['id']) && typeof e['layer'] === 'string' && Object.hasOwn(SHAPE, e['type'] as string) && SHAPE[e['type'] as Entity['type']](e);
 }

@@ -11,7 +11,7 @@ import type { ArcEnt, Draft, Entity, LineEnt, PolylineEnt } from '../document/ty
 export type Trimmable = Extract<Entity, { type: 'line' | 'arc' | 'circle' | 'polyline' }>;
 export const isTrimmable = (e: Entity): e is Trimmable => ['line', 'arc', 'circle', 'polyline'].includes(e.type);
 
-const commonOf = ({ layer, color, linetype, weight }: Entity) => ({ layer, color, linetype, weight });
+const commonOf = ({ layer, color, linetype, weight, ltScale }: Entity) => ({ layer, color, linetype, weight, ...(ltScale && { ltScale }) });
 
 /** Krawędzie tnące: wszystko, co widać w obrębie podanych obiektów. */
 export function edgesNear(doc: Drawing, e: Entity, whole = false): Curve[] {

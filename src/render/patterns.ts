@@ -1,3 +1,4 @@
+import type { HatchLine } from '../document/types';
 import { DEG } from '../geometry/vec';
 
 /** Wzory linii: długości w mm na papierze; dodatnia = kreska, ujemna = przerwa, 0 = kropka. */
@@ -17,9 +18,6 @@ export const WEIGHTS: readonly { mm: number; pen: string }[] = [
   { mm: 0.35, pen: '#efc51e' }, { mm: 0.5, pen: '#8a5a34' }, { mm: 0.7, pen: '#2f6fb5' },
   { mm: 1, pen: '#e8792b' }, { mm: 1.4, pen: '#2f8f5b' },
 ];
-
-/** Rodzina równoległych linii: kąt, punkt bazowy, przesunięcie i odstęp kolejnych linii, kreski. */
-export interface HatchLine { angle: number; x: number; y: number; dx: number; dy: number; dashes: readonly number[] }
 
 /** Wymiary wzorów w mm przy skali 1. */
 export const HATCHES: Record<string, { label: string; lines: readonly HatchLine[] }> = {

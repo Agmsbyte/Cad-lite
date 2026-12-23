@@ -3,7 +3,7 @@ import { type Vec, dist, v } from '../geometry/vec';
 import type { Drawing, Transaction } from './document';
 import { type Context, strip } from './entity';
 import { textWidth } from './strokeFont';
-import { type Draft, type HAlign, type Layer, type Layout, MODEL, type Settings, UNIT_MM, type ViewportEnt } from './types';
+import { type Draft, type HAlign, type Layer, type Layout, type Linetype, MODEL, type Settings, UNIT_MM, type ViewportEnt, paperMm } from './types';
 
 export const PAPERS: Record<string, readonly [number, number]> = {
   A4: [210, 297], A3: [297, 420], A2: [420, 594], A1: [594, 841], A0: [841, 1189],
@@ -60,11 +60,13 @@ export const viewportRect = (vp: ViewportEnt) => ({ minX: vp.p.x - vp.w / 2, min
  * Model widziany przez rzut. Skalę opisu wyznacza rzut, więc wymiary i wzory linii
  * mają na papierze tę samą wielkość niezależnie od jego skali.
  */
-export function viewportContext(doc: Drawing, vp: ViewportEnt): Context & { layers: ReadonlyMap<string, Layer> } {
+export function viewportContext(doc: Drawing, vp: ViewportEnt): Context & { layers: ReadonlyMap<string, Layer>; linetypes: ReadonlyMap<string, Linetype> } {
   const base = doc.contextOf(MODEL);
   const layers = new Map(base.layers);
   for (const name of vp.hidden) { const l = layers.get(name); if (l) layers.set(name, { ...l, visible: false }); }
-  return { blocks: base.blocks, layers, settings: { ...base.settings, annoScale: vp.scale } };
+  const { ltScale = 1, ltPaper, units } = base.settings;
+  const onPaper = ltPaper === false ? ltScale : (ltScale * paperMm(units) * vp.scale) / UNIT_MM[units];
+  return { blocks: base.blocks, layers, linetypes: base.linetypes, settings: { ...base.settings, annoScale: vp.scale, ltScale: onPaper } };
 }
 
 export const viewportsOf = (doc: Drawing, layout: number): ViewportEnt[] =>
