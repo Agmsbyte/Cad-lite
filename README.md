@@ -1,7 +1,7 @@
-# Kreska
+# Cad-lite
 
 Edytor CAD 2D w przeglądarce: rysowanie, warstwy, wymiary, kreskowanie, bloki, linia komend, DXF i wydruk PDF w skali.
-TypeScript, własny renderer WebGL2, bez frameworka. „Kreska” to nazwa robocza.
+TypeScript, własny renderer WebGL2, bez frameworka.
 
 ## Uruchomienie
 
@@ -22,7 +22,7 @@ npm run dev
 | Opis | wymiar liniowy, dopasowany, promienia, średnicy, kąta; kreskowanie wskazanego obszaru z wyspami; skala opisu |
 | Struktura | warstwy (kolor, typ, grubość, widoczność, blokada, druk), bloki, właściwości |
 | Precyzja | przyciąganie do 9 rodzajów punktów, ortho, śledzenie biegunowe, siatka, współrzędne z klawiatury |
-| Pliki | własny format z numerem wersji, DXF (zapis R2004, odczyt od R12 do R2018), PDF w skali z ramką i tabelką |
+| Pliki | własny format `.cadlite` z numerem wersji, DXF (zapis R2004, odczyt od R12 do R2018), PDF w skali z ramką i tabelką |
 
 Pełna lista komend i skrótów jest w programie pod F1.
 
@@ -50,7 +50,7 @@ Zasady, których warto pilnować:
 
 ```bash
 pip install ezdxf pymupdf pillow
-mkdir -p out && KRESKA_OUT=out npm test
+mkdir -p out && CADLITE_OUT=out npm test
 python scripts/check_dxf.py out/kontrola.dxf out/podglad.png
 ```
 

@@ -21,11 +21,21 @@ describe('format własny', () => {
   it('odrzuca obce, nowsze i uszkodzone pliki zrozumiałym komunikatem', () => {
     expect(() => parse('nie json')).toThrow('uszkodzony');
     expect(() => parse('{}')).toThrow('nie jest rysunek');
-    expect(() => parse('{"format":"kreska","version":99}')).toThrow('nowszej');
+    expect(() => parse('{"format":"cad-lite","version":99}')).toThrow('nowszej');
+  });
+  it('otwiera pliki zapisane pod starą nazwą programu', () => {
+    const text = readFileSync(new URL('./fixtures/stary-format.kreska', import.meta.url), 'utf8');
+    expect(text).toContain('"format":"kreska"');
+    const d = load(parse(text));
+    expect(d.entities.size).toBe(42);
+    expect(save(d)).toContain('"format":"cad-lite"');
+    // Położenie odnośnika wymiaru promienia siedzi w danych rozszerzonych DXF ze starą nazwą.
+    const dims = (s: string) => readDxf(s).entities.filter((e) => e.type === 'dim');
+    expect(dims(writeDxf(d).replaceAll('CADLITE', 'KRESKA'))).toEqual(dims(writeDxf(d)));
   });
   it('pomija pojedyncze uszkodzone obiekty', () => {
     const good = { id: 1, type: 'circle', layer: '0', c: { x: 0, y: 0 }, r: 1, color: null, linetype: null, weight: null };
-    const data = parse(JSON.stringify({ format: 'kreska', version: 1, entities: [good, { ...good, id: 2, r: null }, { id: 3, type: 'constructor', layer: '0' }, null] }));
+    const data = parse(JSON.stringify({ format: 'cad-lite', version: 1, entities: [good, { ...good, id: 2, r: null }, { id: 3, type: 'constructor', layer: '0' }, null] }));
     expect(data.entities).toHaveLength(1);
   });
 });

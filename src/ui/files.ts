@@ -1,3 +1,5 @@
+import { EXTENSION } from '../io/native';
+
 /** Zapis pliku: przez hosta artefaktu, gdy strona działa w Claude, w przeciwnym razie zwykłe pobieranie. */
 interface Downloads { save(o: { filename: string; data: string | Blob }): Promise<unknown> }
 interface ClaudeHost { use(name: string): Promise<unknown> }
@@ -19,7 +21,7 @@ export async function saveFile(name: string, data: string | Uint8Array): Promise
     if (!d) return 'Zapis plików jest niedostępny w tym widoku';
     // Host przyjmuje tylko znane rozszerzenia, więc DXF idzie w archiwum ZIP, a rysunek jako JSON.
     const out = name.endsWith('.dxf') ? { filename: name.replace(/\.dxf$/, '.zip'), data: new Blob([zip(name, bytes) as BlobPart]) }
-      : { filename: name.endsWith('.kreska') ? `${name}.json` : name, data: new Blob([bytes as BlobPart]) };
+      : { filename: name.endsWith(EXTENSION) ? `${name}.json` : name, data: new Blob([bytes as BlobPart]) };
     try { await d.save(out); return `Zapisano ${out.filename}`; } catch (e) {
       return REASONS[(e as { code?: string }).code ?? ''] ?? 'Nie udało się zapisać pliku';
     }

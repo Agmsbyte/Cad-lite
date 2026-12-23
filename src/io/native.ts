@@ -2,9 +2,11 @@ import { type BlockDef, DEFAULT_LAYER, DEFAULT_SETTINGS, type Entity, type Layer
 import type { Drawing } from '../document/document';
 
 /** Format własny: JSON z numerem wersji. Każda zmiana struktury podnosi VERSION i dopisuje migrację. */
-export const MAGIC = 'kreska';
+export const MAGIC = 'cad-lite';
+/** Program nazywał się wcześniej Kreska; jego pliki mają tę samą budowę i nadal się otwierają. */
+const OLD_MAGIC = 'kreska';
 export const VERSION = 1;
-export const EXTENSION = '.kreska';
+export const EXTENSION = '.cadlite';
 
 export interface DrawingData { settings: Settings; layers: Layer[]; blocks: BlockDef[]; entities: Entity[] }
 
@@ -23,7 +25,7 @@ export const save = (doc: Drawing): string => JSON.stringify({ format: MAGIC, ve
 export function parse(text: string): DrawingData {
   let raw: Raw;
   try { raw = JSON.parse(text) as Raw; } catch { throw new Error('Plik jest uszkodzony: to nie jest poprawny JSON'); }
-  if (raw?.['format'] !== MAGIC) throw new Error('To nie jest rysunek programu Kreska');
+  if (raw?.['format'] !== MAGIC && raw?.['format'] !== OLD_MAGIC) throw new Error('To nie jest rysunek programu Cad-lite');
   let version = Number(raw['version']);
   if (!(version >= 1)) throw new Error('Plik nie ma numeru wersji');
   if (version > VERSION) throw new Error(`Plik zapisano w nowszej wersji formatu (${version}). Zaktualizuj program`);

@@ -2,7 +2,7 @@
 <html lang="pl">
 <head>
 <meta charset="utf-8">
-<title>Kreska CAD 2D</title>
+<title>Cad-lite</title>
 <meta name="claude:search" content="Edytor CAD 2D w przeglądarce, w stylu AutoCAD LT i LibreCAD. Rysujesz linie, polilinie, okręgi i łuki, dodajesz wymiary, kreskowanie i bloki, pracujesz na warstwach i z linią komend. Czyta i zapisuje DXF, drukuje do PDF w skali. Biała kartka, bordowy pasek, z boku narzędzia i warstwy.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -11,7 +11,7 @@
 </head>
 <body>
 <header>
-  <h1>Kreska</h1>
+  <h1>Cad-lite</h1>
   <input id="file-name" aria-label="Nazwa rysunku" value="Kołnierz" maxlength="80" autocomplete="off" spellcheck="false">
   <nav id="file-actions" aria-label="Plik"></nav>
   <claude-people></claude-people><claude-comment></claude-comment><claude-share></claude-share>
@@ -40,7 +40,7 @@
 <dialog id="plot" aria-labelledby="plot-title"></dialog>
 <dialog id="help" aria-labelledby="help-title"></dialog>
 <dialog id="confirm" aria-labelledby="confirm-title"></dialog>
-<input id="file-input" type="file" accept=".kreska,.json,.dxf" hidden>
+<input id="file-input" type="file" accept=".cadlite,.kreska,.json,.dxf" hidden>
 <script type="module" src="/src/main.ts"></script>
 </body>
 </html>

@@ -10,7 +10,9 @@ import { HATCHES, LINETYPES } from '../render/patterns';
 import { colorToAci } from './aci';
 
 /** Nazwa, pod którą program zapisuje własne dane rozszerzone. */
-export const APP = 'KRESKA';
+export const APP = 'CADLITE';
+/** Nazwa z plików zapisanych przed zmianą nazwy programu. */
+export const OLD_APP = 'KRESKA';
 const INSUNITS: Record<Units, number> = { mm: 4, cm: 5, m: 6 };
 /** Dopuszczalne grubości linii w DXF, w setnych milimetra. */
 const LW = [0, 5, 9, 13, 15, 18, 20, 25, 30, 35, 40, 50, 53, 60, 70, 80, 90, 100, 106, 120, 140, 158, 200, 211];

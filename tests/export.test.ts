@@ -5,8 +5,8 @@ import { writeDxf } from '../src/io/dxfWrite';
 import { fitScale, layoutPage, writePdf } from '../src/io/plot';
 import { boxCenter } from '../src/geometry/bbox';
 
-/** Z KRESKA_OUT=katalog zapisuje pliki do ręcznej kontroli innym programem (scripts/check_dxf.py). */
-const out = process.env['KRESKA_OUT'];
+/** Z CADLITE_OUT=katalog zapisuje pliki do ręcznej kontroli innym programem (scripts/check_dxf.py). */
+const out = process.env['CADLITE_OUT'];
 it.runIf(out)('zapisuje pliki do kontroli', async () => {
   const d = fullDrawing();
   writeFileSync(`${out}/kontrola.dxf`, writeDxf(d));

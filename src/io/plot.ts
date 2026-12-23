@@ -182,7 +182,7 @@ export async function writePdf(page: Page, title: string): Promise<Uint8Array> {
   obj(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${f(page.width)} ${f(page.height)}] /Contents 4 0 R /Resources << >> >>`);
   offsets.push(size);
   put(`4 0 obj\n<< /Length ${body.length} /Filter /FlateDecode >>\nstream\n`); put(body); put('\nendstream\nendobj\n');
-  obj(`<< /Title ${utf16} /Producer (Kreska) >>`);
+  obj(`<< /Title ${utf16} /Producer (Cad-lite) >>`);
   const xref = size;
   put(`xref\n0 ${offsets.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}`);
   put(`trailer\n<< /Size ${offsets.length + 1} /Root 1 0 R /Info 5 0 R >>\nstartxref\n${xref}\n%%EOF\n`);

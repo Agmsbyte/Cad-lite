@@ -8,7 +8,7 @@ import {
 } from '../document/types';
 import { HATCHES, LINETYPES, WEIGHTS } from '../render/patterns';
 import { aciToColor } from './aci';
-import { APP } from './dxfWrite';
+import { APP, OLD_APP } from './dxfWrite';
 import { type DrawingData, isEntity } from './native';
 
 export interface DxfResult extends DrawingData {
@@ -379,7 +379,7 @@ class Reader {
         const c = kind === 4 ? def : mid(def, edge);
         if (dist(c, edge) === 0) return [];
         const leader = r.num(40);
-        const own = r.str(1001)?.trim() === APP && r.has(1010);
+        const own = [APP, OLD_APP].includes(r.str(1001)?.trim() ?? '') && r.has(1010);
         const at = own ? r.pt(1010) : leader > 0 ? add(edge, mul(norm(sub(edge, c)), leader)) : lerp(c, edge, Math.min(1, Math.max(0.1, projectT(r.pt(11), c, edge))));
         return [{ type: 'dim', kind: kind === 4 ? 'radius' : 'diameter', a: c, b: edge, at, ...text }];
       }

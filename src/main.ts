@@ -4,7 +4,7 @@ import { DRAW } from './commands/draw';
 import { MODIFY, VIEW } from './commands/modify';
 import { Drawing } from './document/document';
 import { emptyDrawing, sampleDrawing } from './document/sample';
-import { type DrawingData, parse, save } from './io/native';
+import { type DrawingData, EXTENSION, parse, save } from './io/native';
 import { readDxf } from './io/dxfRead';
 import { writeDxf } from './io/dxfWrite';
 import { DEG, type Vec } from './geometry/vec';
@@ -20,8 +20,10 @@ import { ICONS } from './ui/icons';
 import { Panel } from './ui/panel';
 import { openPlot } from './ui/plotDialog';
 
-const AUTOSAVE = 'kreska:autosave';
-const PREFS = 'kreska:prefs';
+const AUTOSAVE = 'cad-lite:autosave';
+const PREFS = 'cad-lite:prefs';
+/** Kopia robocza i ustawienia sprzed zmiany nazwy programu przechodzą pod nowe klucze. */
+const recall = (key: string): string | null => localStorage.getItem(key) ?? localStorage.getItem(key.replace('cad-lite', 'kreska'));
 
 const doc = new Drawing();
 const view = new View();
@@ -94,7 +96,7 @@ function fit(): void {
 
 async function open(file: File): Promise<void> {
   try {
-    const name = file.name.replace(/\.(kreska|json|dxf)/gi, '');
+    const name = file.name.replace(/(\.(cadlite|kreska|json|dxf))+$/i, '');
     if (/\.dxf$/i.test(file.name)) {
       const data = readDxf(await file.arrayBuffer());
       show(data, name);
@@ -126,7 +128,7 @@ const actions: Record<string, () => void | Promise<void>> = {
   open: () => guard(() => $('file-input').click()),
   save: async () => {
     const at = doc.revision;
-    const m = await saveFile(`${title()}.kreska`, save(doc));
+    const m = await saveFile(`${title()}${EXTENSION}`, save(doc));
     if (m.startsWith('Zapisano')) savedAt = at;
     toast(m);
   },
@@ -171,7 +173,7 @@ function updateUndo(): void { undo.disabled = !doc.canUndo; redo.disabled = !doc
 
 const fileButton = (action: string, glyph: string, label: string, hint: string) =>
   h('button', { type: 'button', title: hint, 'aria-label': hint, onclick: () => void actions[action]!() }, icon(ICONS[glyph]!), h('span', {}, label));
-$('file-actions').append(undo, redo, fileButton('new', 'new', 'Nowy', 'Nowy rysunek'), fileButton('open', 'open', 'Otwórz', 'Otwórz plik DXF lub Kreska'), fileButton('save', 'save', 'Zapisz', 'Zapisz rysunek'), h('button', { type: 'button', class: 'text', title: 'Eksportuj DXF', 'aria-label': 'Eksportuj DXF', onclick: () => void actions['dxf']!() }, 'DXF'), fileButton('plot', 'plot', 'PDF', 'Wydruk do PDF'));
+$('file-actions').append(undo, redo, fileButton('new', 'new', 'Nowy', 'Nowy rysunek'), fileButton('open', 'open', 'Otwórz', 'Otwórz plik DXF lub Cad-lite'), fileButton('save', 'save', 'Zapisz', 'Zapisz rysunek'), h('button', { type: 'button', class: 'text', title: 'Eksportuj DXF', 'aria-label': 'Eksportuj DXF', onclick: () => void actions['dxf']!() }, 'DXF'), fileButton('plot', 'plot', 'PDF', 'Wydruk do PDF'));
 
 function run(name: string): void {
   cad.run(name);
@@ -272,7 +274,7 @@ addEventListener('keydown', (e) => {
 
 function loadPrefs(): void {
   try {
-    const p = JSON.parse(localStorage.getItem(PREFS) ?? '{}') as Partial<Record<Flag, boolean>> & { snaps?: SnapKind[]; panel?: boolean };
+    const p = JSON.parse(recall(PREFS) ?? '{}') as Partial<Record<Flag, boolean>> & { snaps?: SnapKind[]; panel?: boolean };
     for (const f of ['grid', 'snapGrid', 'ortho', 'polar', 'osnap', 'weights'] as const) if (typeof p[f] === 'boolean') modes[f] = p[f]!;
     if (Array.isArray(p.snaps)) modes.snaps = new Set(p.snaps.filter((k) => SNAPS.some((s) => s.kind === k)));
     if (p.panel === false || (p.panel === undefined && innerWidth <= 1000)) document.body.classList.add('no-panel');
@@ -309,7 +311,7 @@ function start(kept: unknown): void {
     } catch { return false; }
   };
   let stored: string | null = null;
-  try { stored = localStorage.getItem(AUTOSAVE); } catch { /* prywatny tryb przeglądarki */ }
+  try { stored = recall(AUTOSAVE); } catch { /* prywatny tryb przeglądarki */ }
   if (!restore(kept) && !restore(stored)) { sampleDrawing(doc); savedAt = doc.revision; fit(); }
   hot?.snapshot(state);
   doc.onChange(() => { autosave(); refreshNote(); });
@@ -328,4 +330,4 @@ if (!canvas.renderer) toast('Przeglądarka nie obsługuje WebGL2. Rysowanie dzia
 if (hot?.ready) hot.ready(start); else start(hot?.data);
 
 // Dostęp z konsoli do eksperymentów i testów w przeglądarce.
-Object.assign(globalThis, { kreska: { doc, view, cad, selection, canvas, modes } });
+Object.assign(globalThis, { cadlite: { doc, view, cad, selection, canvas, modes } });
