@@ -3,7 +3,7 @@ import { clipSegment } from '../geometry/clip';
 import type { ChangeEvent, Drawing } from '../document/document';
 import type { Entity, EntityId } from '../document/types';
 import type { View } from '../interaction/view';
-import { legible } from './colors';
+import { faded, legible } from './colors';
 import { type Sink, type Style, display } from './display';
 
 export interface Theme { bg: string; fg: string; grid: string; gridMajor: string; axis: string; select: string }
@@ -83,12 +83,13 @@ class Batch implements Sink {
   /** Obiekty uproszczone lub wygładzone pod konkretne powiększenie. */
   detail = false;
   wasted = 0;
+  private dim = false;
 
   constructor(
     readonly region: BBox, readonly ox: number, readonly oy: number, readonly scale: number,
     /** Region obejmuje cały rysunek. */
     readonly complete: boolean,
-    private readonly rgba: (c: string) => number,
+    private readonly ink: (c: string, dim: boolean) => number,
   ) {}
 
   line(ax: number, ay: number, bx: number, by: number, style: Style): void {
@@ -102,13 +103,13 @@ class Batch implements Sink {
     const k = i * 4;
     this.seg[k] = ax - this.ox; this.seg[k + 1] = ay - this.oy;
     this.seg[k + 2] = bx - this.ox; this.seg[k + 3] = by - this.oy;
-    this.color[i] = this.rgba(style.color);
+    this.color[i] = this.ink(style.color, this.dim);
     this.weight[i] = style.weight;
     this.state[i] = 0;
   }
 
   fill(coords: number[], indices: number[], style: Style, faint: boolean): void {
-    const c = this.rgba(style.color);
+    const c = this.ink(style.color, this.dim);
     const packed = faint ? ((c & 0xffffff) | (0x50 << 24)) >>> 0 : c;
     while (this.verts + indices.length > this.triColor.length) this.growTris();
     for (const j of indices) {
@@ -139,6 +140,7 @@ class Batch implements Sink {
     const l0 = this.lines;
     const t0 = this.verts;
     const px = 1 / this.scale;
+    this.dim = !doc.inScope(e);
     const box = doc.boxOf(e.id)!;
     if (Math.max(box.maxX - box.minX, box.maxY - box.minY) < px * 0.7 && e.type !== 'point') {
       // Mniejsze niż piksel: wystarczy jedna kropka.
@@ -189,7 +191,7 @@ export class Renderer {
   private stale = true;
   private capacity = { lines: 0, verts: 0 };
   private palette = new Map<string, number>();
-  private inks = new Map<string, number>();
+  private inks = [new Map<string, number>(), new Map<string, number>()] as const;
   private selection: ReadonlySet<EntityId> = new Set();
   private theme!: Theme;
   /** Grubości linii w skali papieru; wyłączone = wszystkie włosowe. */
@@ -210,14 +212,18 @@ export class Renderer {
 
   setTheme(theme: Theme): void {
     this.theme = theme;
-    this.inks.clear();
+    this.inks.forEach((m) => m.clear());
     this.stale = true;
   }
 
-  /** Kolor obiektu dopasowany do tła. */
-  private ink = (c: string): number => {
-    let n = this.inks.get(c);
-    if (n === undefined) this.inks.set(c, (n = this.rgba(legible(c, this.theme.bg, this.theme.fg))));
+  /** Kolor obiektu dopasowany do tła; dim = wyblakły, poza edytowanym blokiem. */
+  private ink = (c: string, dim: boolean): number => {
+    const cache = this.inks[dim ? 1 : 0];
+    let n = cache.get(c);
+    if (n === undefined) {
+      const shown = legible(c, this.theme.bg, this.theme.fg);
+      cache.set(c, (n = this.rgba(dim ? faded(shown, this.theme.bg) : shown)));
+    }
     return n;
   };
 

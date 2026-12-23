@@ -1,4 +1,5 @@
 import { type Vec, DEG, angleOf, dist, normAngle, sub } from '../geometry/vec';
+import { apply } from '../geometry/mat';
 import type { Drawing } from '../document/document';
 import type { Draft, Entity } from '../document/types';
 import type { CommandManager, Selection } from '../interaction/command';
@@ -143,7 +144,8 @@ export class CanvasView {
         }
       }
     } else if (!this.windowStart && !this.press?.panning && !this.hand) {
-      const accept = ask?.kind === 'pick' ? ask.accept : undefined;
+      // Komendy mogą wskazywać tło edytowanego bloku (np. jako krawędź), ale zaznaczyć go nie można.
+      const accept = ask?.kind === 'pick' ? ask.accept : (e: Entity) => this.doc.inScope(e);
       this.hover = pickAt(this.doc, raw, (this.touch ? 18 : PICK_PX) / this.view.scale, accept);
     }
     this.cursor = p;
@@ -176,7 +178,9 @@ export class CanvasView {
     c.addEventListener('pointerleave', () => { if (!this.press) { this.screen = null; this.hover = null; this.refresh(); } });
     c.addEventListener('dblclick', (e) => {
       if (this.cad.active) return;
-      const hit = pickAt(this.doc, this.view.toWorld(this.at(e)), PICK_PX / this.view.scale);
+      const hit = pickAt(this.doc, this.view.toWorld(this.at(e)), PICK_PX / this.view.scale, (x) => this.doc.inScope(x));
+      // Pierwsze kliknięcie mogło już chwycić uchwyt albo otworzyć okno.
+      this.escape();
       if (hit) { this.sel.replace([hit.id]); this.onEdit(hit); }
     });
     c.addEventListener('auxclick', (e) => { if (e.button === 1 && e.detail === 2) this.cad.run('ZOOM'); });
@@ -317,7 +321,7 @@ export class CanvasView {
     const [a, b] = [this.windowStart!, this.view.toWorld(this.screen!)];
     this.windowStart = null;
     const box = { minX: Math.min(a.x, b.x), minY: Math.min(a.y, b.y), maxX: Math.max(a.x, b.x), maxY: Math.max(a.y, b.y) };
-    const ids = pickBox(this.doc, box, b.x >= a.x ? 'window' : 'crossing').map((e) => e.id);
+    const ids = pickBox(this.doc, box, b.x >= a.x ? 'window' : 'crossing').filter((e) => this.doc.inScope(e)).map((e) => e.id);
     if (remove) this.sel.remove(ids); else if (ids.length) this.sel.add(ids);
     this.refresh();
   }
@@ -354,7 +358,11 @@ export class CanvasView {
     g.clearRect(0, 0, view.width, view.height);
     const look = { fg: c.fg, bg: c.bg };
     if (!this.renderer) {
-      drawOnCanvas(g, view, this.doc, this.doc.search(view.box()), { ...look, weights: this.modes.weights });
+      const seen = this.doc.search(view.box());
+      g.globalAlpha = 0.28;
+      drawOnCanvas(g, view, this.doc, seen.filter((e) => !this.doc.inScope(e)), { ...look, weights: this.modes.weights });
+      g.globalAlpha = 1;
+      drawOnCanvas(g, view, this.doc, seen.filter((e) => this.doc.inScope(e)), { ...look, weights: this.modes.weights });
       if (this.sel.size) drawOnCanvas(g, view, this.doc, this.sel.entities, { ...look, color: c.select, width: 2 });
     }
     const asEntities = (list: readonly Draft[]) => list.map((d, i) => ({ layer: this.doc.settings.currentLayer, color: null, linetype: null, weight: null, ...d, id: -1 - i }) as Entity);
@@ -394,6 +402,13 @@ export class CanvasView {
       g.setLineDash(cross ? [5, 4] : []);
       g.strokeRect(a.x, a.y, b.x - a.x, b.y - a.y);
       g.setLineDash([]);
+    }
+
+    const { session } = this.doc;
+    if (session) {
+      // Punkt bazowy bloku: w tym miejscu trzyma go każde wstawienie.
+      const base = view.toScreen(apply(session.matrix, this.doc.blocks.get(session.block)!.base));
+      paintMarker(g, 'nod', base, c.snap);
     }
 
     this.paintCursor();

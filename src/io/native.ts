@@ -1,4 +1,5 @@
 import { type BlockDef, DEFAULT_LAYER, DEFAULT_SETTINGS, type Entity, type Layer, type Settings } from '../document/types';
+import { settled } from '../document/blockEdit';
 import type { Drawing } from '../document/document';
 
 /** Format własny: JSON z numerem wersji. Każda zmiana struktury podnosi VERSION i dopisuje migrację. */
@@ -14,11 +15,11 @@ type Raw = Record<string, unknown>;
 /** migrations[n] zamienia dane w wersji n na wersję n + 1. */
 const migrations: Record<number, (raw: Raw) => Raw> = {};
 
-export const snapshot = (doc: Drawing): DrawingData => ({
-  settings: doc.settings, layers: [...doc.layers.values()], blocks: [...doc.blocks.values()],
+export function snapshot(doc: Drawing): DrawingData {
+  const { entities, blocks } = settled(doc);
   // Kolejność w mapie zmienia się po undo; w pliku liczy się kolejność powstawania.
-  entities: [...doc.entities.values()].sort((a, b) => a.id - b.id),
-});
+  return { settings: doc.settings, layers: [...doc.layers.values()], blocks, entities: entities.sort((a, b) => a.id - b.id) };
+}
 
 export const save = (doc: Drawing): string => JSON.stringify({ format: MAGIC, version: VERSION, ...snapshot(doc) });
 

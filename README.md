@@ -20,7 +20,7 @@ npm run dev
 | Rysowanie | linia, polilinia z łukami, okrąg, łuk, prostokąt, wielokąt, elipsa, punkt, tekst |
 | Zmiany | przesuń, kopiuj, obróć, skaluj, lustro, utnij, wydłuż, odsuń, zaokrąglij, fazuj, szyk, połącz, rozbij, usuń, uchwyty |
 | Opis | wymiar liniowy, dopasowany, promienia, średnicy, kąta; kreskowanie wskazanego obszaru z wyspami; skala opisu |
-| Struktura | warstwy (kolor, typ, grubość, widoczność, blokada, druk), bloki, właściwości |
+| Struktura | warstwy (kolor, typ, grubość, widoczność, blokada, druk), bloki z edycją w miejscu, właściwości |
 | Precyzja | przyciąganie do 9 rodzajów punktów, ortho, śledzenie biegunowe, siatka, współrzędne z klawiatury |
 | Pliki | własny format `.cadlite` z numerem wersji, DXF (zapis R2004, odczyt od R12 do R2018), PDF w skali z ramką i tabelką |
 
@@ -44,6 +44,7 @@ Zasady, których warto pilnować:
 - Rysunek zmienia się wyłącznie przez `Transaction`. Rekordy są niezmienne, więc undo obejmuje też warstwy, bloki i ustawienia.
 - Komenda to generator: każde `yield` zadaje użytkownikowi pytanie. Nową komendę dopisuje się w `src/commands`.
 - Ekran, podgląd, PDF i DXF korzystają z tych samych funkcji `display` i `dimShape`, więc pokazują to samo.
+- Edycja bloku (`src/document/blockEdit.ts`) jest częścią stanu rysunku, więc cofanie przechodzi przez jej początek i koniec.
 - Zmiana struktury pliku podnosi `VERSION` w `src/io/native.ts` i dodaje migrację.
 
 ## Kontrola DXF niezależnym programem
@@ -62,7 +63,7 @@ python scripts/check_dxf.py out/kontrola.dxf out/podglad.png
 - DXF sprawdzono w `ezdxf`, a nie w samym AutoCAD-zie.
 - Splajny z DXF zamieniają się na polilinie, a nieznane wzory kreskowania na ANSI31. Program wypisuje to po wczytaniu.
 - Kreskowanie nie jest skojarzone z obrysem: po zmianie konturu trzeba je wstawić ponownie.
-- Bloku nie da się edytować w miejscu. Trzeba go rozbić i utworzyć pod nową nazwą.
+- Rozciągnięty blok (różne skale X i Y) pokazuje się podczas edycji bez zniekształcenia. Punktu bazowego i nazwy bloku nie da się zmienić.
 - Utnij i wydłuż nie działają na elipsach, a zaokrąglij i fazuj na łukach.
 - Teksty interfejsu są po polsku w kodzie, bez osobnego pliku tłumaczeń.
 - Kopia robocza w przeglądarce obejmuje rysunki do 30 tys. obiektów.

@@ -1,7 +1,9 @@
 import type { Drawing, Transaction } from '../document/document';
 import { formatNumber } from '../document/dimension';
+import { insertable } from '../document/blockEdit';
 import { measure } from '../document/entity';
-import { DEFAULT_LAYER, type BlockDef, type Entity, type Layer, type Settings, type Units } from '../document/types';
+import type { View } from '../interaction/view';
+import { DEFAULT_LAYER, type BlockDef, type Entity, type InsertEnt, type Layer, type Settings, type Units } from '../document/types';
 import { DEG, dist } from '../geometry/vec';
 import type { CommandManager, Selection } from '../interaction/command';
 import { HATCHES, LINETYPES, WEIGHTS } from '../render/patterns';
@@ -20,7 +22,7 @@ export class Panel {
   private queued = false;
 
   constructor(
-    private readonly doc: Drawing, private readonly sel: Selection, private readonly cad: CommandManager,
+    private readonly doc: Drawing, private readonly view: View, private readonly sel: Selection, private readonly cad: CommandManager,
     private readonly say: (m: string) => void,
   ) {
     doc.onChange(() => this.update());
@@ -147,7 +149,7 @@ export class Panel {
         ...this.number('p-ang', 'Kąt [°]', e.angle / DEG, (a) => put({ ...e, angle: a * DEG })), ...totals.slice(2),
       ];
       case 'insert': return [
-        ...row('Blok', e.block), ...xy('p-p', 'Punkt', e.p, (p) => put({ ...e, p })),
+        ...row('Blok', e.block), h('button', { type: 'button', class: 'btn wide', disabled: !this.doc.isEditable(e), onclick: () => this.cad.run('BEDIT') }, 'Edytuj blok'), ...xy('p-p', 'Punkt', e.p, (p) => put({ ...e, p })),
         ...this.number('p-sx', 'Skala X', e.sx, (n) => n !== 0 && put({ ...e, sx: n })), ...this.number('p-sy', 'Skala Y', e.sy, (n) => n !== 0 && put({ ...e, sy: n })),
         ...this.number('p-rot', 'Obrót [°]', e.rot / DEG, (a) => put({ ...e, rot: a * DEG })),
       ];
@@ -230,6 +232,8 @@ export class Panel {
       tx.setLayer({ ...l, name: to });
       for (const e of [...this.doc.entities.values()]) if (e.layer === l.name) tx.replace(move(e));
       for (const b of [...this.doc.blocks.values()]) if (b.entities.some((e) => e.layer === l.name)) tx.setBlock({ ...b, entities: b.entities.map(move) });
+      const { session } = this.doc;
+      if (session?.insert?.layer === l.name) tx.setSession({ ...session, insert: { ...session.insert, layer: to } });
       if (this.doc.settings.currentLayer === l.name) tx.set({ currentLayer: to });
       tx.removeLayer(l.name);
     });
@@ -237,11 +241,22 @@ export class Panel {
 
   private removeLayer(l: Layer): void {
     const n = [...this.doc.entities.values()].filter((e) => e.layer === l.name).length;
-    if (n || this.inBlocks((b) => b.entities.some((e) => e.layer === l.name))) { this.say(`Warstwa „${l.name}” nie jest pusta. Najpierw przenieś lub usuń jej obiekty`); return; }
+    if (n || this.doc.session?.insert?.layer === l.name || this.inBlocks((b) => b.entities.some((e) => e.layer === l.name))) { this.say(`Warstwa „${l.name}” nie jest pusta. Najpierw przenieś lub usuń jej obiekty`); return; }
     this.change('Usunięcie warstwy', (tx) => { tx.set({ currentLayer: '0' }); tx.removeLayer(l.name); });
   }
 
   // ── Bloki ─────────────────────────────────────────────────────────────────
+
+  /** Otwiera wstawienie najbliższe środka widoku, a gdy blok nie ma wstawień, samą definicję. */
+  private editBlock(name: string): void {
+    const { center } = this.view;
+    const near = [...this.doc.entities.values()]
+      .filter((e): e is InsertEnt => e.type === 'insert' && e.block === name && this.doc.isEditable(e))
+      .reduce<InsertEnt | null>((a, e) => (a && dist(a.p, center) <= dist(e.p, center) ? a : e), null);
+    if (near) this.sel.replace([near.id]);
+    else { this.sel.clear(); this.cad.vars['editBlock'] = name; }
+    this.cad.run('BEDIT');
+  }
 
   private blocks(): HTMLElement {
     const list = [...this.doc.blocks.values()];
@@ -251,8 +266,9 @@ export class Panel {
       h('h2', {}, 'Bloki', h('button', { type: 'button', onclick: () => this.cad.run('BLOCK') }, 'Utwórz')),
       list.length
         ? h('div', { class: 'blocks' }, ...list.flatMap((b) => [
-          h('span', {}, b.name), h('span', {}, `${uses.get(b.name) ?? 0}×`),
-          h('button', { type: 'button', class: 'btn', onclick: () => { this.cad.vars['block'] = b.name; this.cad.vars['blockFixed'] = 1; this.cad.run('INSERT'); } }, 'Wstaw'),
+          h('span', {}, b.name), h('span', { title: 'Liczba wstawień' }, `${uses.get(b.name) ?? 0}×`),
+          h('button', { type: 'button', class: 'btn', disabled: !!this.doc.session, onclick: () => this.editBlock(b.name) }, 'Edytuj'),
+          h('button', { type: 'button', class: 'btn', disabled: !insertable(this.doc, b.name), onclick: () => { this.cad.vars['block'] = b.name; this.cad.vars['blockFixed'] = 1; this.cad.run('INSERT'); } }, 'Wstaw'),
         ]))
         : h('p', {}, 'Zaznacz obiekty i wybierz „Utwórz”, żeby używać ich wielokrotnie.'));
   }

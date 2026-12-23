@@ -9,6 +9,12 @@ function luminance(rgb: readonly number[]): number {
 
 const contrast = (a: number, b: number): number => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
 
+/** Kolor obiektu, który podczas edycji bloku jest tylko tłem. */
+export function faded(color: string, bg: string): string {
+  const [a, b] = [channels(color), channels(bg)];
+  return `#${a.map((n, i) => Math.round(n * 0.28 + b[i]! * 0.72).toString(16).padStart(2, '0')).join('')}`;
+}
+
 /**
  * Kolor do pokazania na danym tle. Zapisany kolor się nie zmienia, ale żółty na białej kartce
  * albo granatowy na ciemnej są przyciemniane lub rozjaśniane tylko tyle, żeby było je widać.

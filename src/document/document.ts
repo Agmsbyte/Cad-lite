@@ -1,5 +1,6 @@
 import RBush from 'rbush';
 import type { BBox } from '../geometry/bbox';
+import type { BlockSession } from './blockEdit';
 import { boundsOf } from './entity';
 import {
   type BlockDef, DEFAULT_LAYER, DEFAULT_SETTINGS, type Draft, type Entity, type EntityId, type Layer, type Settings,
@@ -10,7 +11,8 @@ type Change =
   | { t: 'entity'; key: EntityId; before?: Entity; after?: Entity }
   | { t: 'layer'; key: string; before?: Layer; after?: Layer }
   | { t: 'block'; key: string; before?: BlockDef; after?: BlockDef }
-  | { t: 'settings'; key: ''; before: Settings; after: Settings };
+  | { t: 'settings'; key: ''; before: Settings; after: Settings }
+  | { t: 'session'; key: ''; before: BlockSession | null; after: BlockSession | null };
 
 export interface UndoRecord { readonly name: string; readonly changes: readonly Change[] }
 
@@ -28,6 +30,8 @@ export class Drawing {
   readonly layers = new Map<string, Layer>([['0', DEFAULT_LAYER]]);
   readonly blocks = new Map<string, BlockDef>();
   settings: Settings = DEFAULT_SETTINGS;
+  /** Trwająca edycja bloku w miejscu albo null. */
+  session: BlockSession | null = null;
 
   private nextId = 1;
   private readonly index = new RBush<Item>(16);
@@ -88,6 +92,8 @@ export class Drawing {
   }
 
   newId(): EntityId { return this.nextId++; }
+  /** Identyfikator, który dostanie następny obiekt. */
+  get nextEntityId(): EntityId { return this.nextId; }
 
   /** Jedyne miejsce, które zmienia stan. Woła je tylko transakcja i undo. */
   put(writes: readonly Write[]): void {
@@ -106,6 +112,7 @@ export class Drawing {
       ids = null;
       if (w.t === 'layer') set(this.layers, w.key, w.value);
       else if (w.t === 'block') set(this.blocks, w.key, w.value);
+      else if (w.t === 'session') this.session = w.value ?? null;
       else if (w.value) this.settings = w.value;
     }
     // Definicja bloku lub skala opisu zmienia obrys obiektów, które z nich korzystają.
@@ -133,7 +140,7 @@ export class Drawing {
   load(data: { entities: Iterable<Entity>; layers: Iterable<Layer>; blocks: Iterable<BlockDef>; settings: Settings }): void {
     if (this.open) this.open.rollback();
     this.entities.clear(); this.layers.clear(); this.blocks.clear(); this.items.clear(); this.index.clear();
-    this.undoStack = []; this.redoStack = [];
+    this.undoStack = []; this.redoStack = []; this.session = null;
     for (const l of data.layers) this.layers.set(l.name, l);
     if (!this.layers.has('0')) this.layers.set('0', DEFAULT_LAYER);
     for (const b of data.blocks) this.blocks.set(b.name, b);
@@ -162,7 +169,10 @@ export class Drawing {
   boxOf(id: EntityId): BBox | undefined { return this.items.get(id); }
 
   isVisible(e: Entity): boolean { return this.layers.get(e.layer)?.visible ?? true; }
+  /** Podczas edycji bloku pozostałe obiekty są tylko tłem. */
+  inScope(e: Entity): boolean { return !this.session || e.id >= this.session.firstId; }
   isEditable(e: Entity): boolean {
+    if (!this.inScope(e)) return false;
     const l = this.layers.get(e.layer);
     return !l || (l.visible && !l.locked);
   }
@@ -186,7 +196,8 @@ type Write =
   | { t: 'entity'; key: EntityId; value?: Entity }
   | { t: 'layer'; key: string; value?: Layer }
   | { t: 'block'; key: string; value?: BlockDef }
-  | { t: 'settings'; key: ''; value?: Settings };
+  | { t: 'settings'; key: ''; value?: Settings }
+  | { t: 'session'; key: ''; value?: BlockSession | null };
 
 function set<K, V>(map: Map<K, V>, key: K, value: V | undefined): void {
   if (value === undefined) map.delete(key); else map.set(key, value);
@@ -228,6 +239,15 @@ export class Transaction {
   erase(id: EntityId): void {
     const before = this.doc.entities.get(id);
     if (before) this.write({ t: 'entity', key: id, before });
+  }
+
+  /** Przywraca usunięty wcześniej obiekt pod jego dawnym identyfikatorem. */
+  restore(e: Entity): void {
+    this.write({ t: 'entity', key: e.id, before: this.doc.entities.get(e.id), after: e });
+  }
+
+  setSession(session: BlockSession | null): void {
+    this.write({ t: 'session', key: '', before: this.doc.session, after: session });
   }
 
   setLayer(layer: Layer): void {

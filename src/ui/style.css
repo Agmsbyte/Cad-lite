@@ -55,6 +55,10 @@ main canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-act
 #view-tools button { width: 38px; height: 38px; display: grid; place-items: center; background: var(--panel); border-radius: 0; }
 #view-tools button:hover { background: var(--panel-2); }
 #view-tools button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+#block-bar { position: absolute; left: 10px; top: 10px; max-width: calc(100% - 68px); display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 7px 8px 7px 13px; background: var(--panel); border: 1px solid var(--rule); border-left: 4px solid var(--snap); border-radius: 7px; }
+#block-bar b { font-weight: 600; overflow-wrap: anywhere; }
+#block-bar span { color: var(--ink-2); }
+#block-bar .btn { min-height: 36px; }
 #cursor-note { position: absolute; left: 0; top: 0; pointer-events: none; background: var(--ink); color: var(--panel); font: 13px/1.3 var(--mono); padding: 2px 7px; border-radius: 4px; white-space: nowrap; }
 #toast { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); max-width: min(560px, 92%); background: var(--ink); color: var(--panel); padding: 9px 15px; border-radius: 7px; }
 
@@ -113,7 +117,7 @@ main canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-act
 .pen { display: flex; align-items: center; gap: 7px; }
 .pen i { flex: 0 0 14px; height: 14px; border-radius: 50%; border: 1px solid var(--rule); }
 #panel p { margin: 4px 0; color: var(--ink-2); font-size: 14px; }
-.blocks { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 5px; align-items: center; }
+.blocks { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; gap: 5px; align-items: center; }
 .blocks span { overflow-wrap: anywhere; }
 
 dialog { border: 1px solid var(--rule); border-radius: 10px; padding: 0; color: var(--ink); background: var(--panel); max-width: min(920px, 94vw); max-height: 92vh; overflow: auto; }

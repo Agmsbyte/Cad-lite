@@ -2,6 +2,7 @@ import { COMMANDS } from './commands';
 import { copyToClipboard } from './commands/modify';
 import { DRAW } from './commands/draw';
 import { MODIFY, VIEW } from './commands/modify';
+import { blockProblem, endBlockEdit } from './document/blockEdit';
 import { Drawing } from './document/document';
 import { emptyDrawing, sampleDrawing } from './document/sample';
 import { type DrawingData, EXTENSION, parse, save } from './io/native';
@@ -47,7 +48,7 @@ loadPrefs();
 
 const line = new CommandLine(cad, () => canvas.cursor, () => escape());
 const canvas = new CanvasView(doc, view, selection, cad, modes);
-const panel = new Panel(doc, selection, cad, (m) => toast(m));
+const panel = new Panel(doc, view, selection, cad, (m) => toast(m));
 
 let previous: string | null = null;
 function changed(): void {
@@ -109,8 +110,35 @@ async function open(file: File): Promise<void> {
   }
 }
 
+/** Kończy edycję bloku. Zwraca false, gdy bloku nie da się zapisać. */
+function closeBlock(keep: boolean): boolean {
+  if (cad.active) cad.cancel();
+  const problem = keep ? blockProblem(doc) : null;
+  if (problem) { toast(problem); return false; }
+  const name = doc.session?.block;
+  doc.transact(keep ? 'Zapis bloku' : 'Odrzucenie zmian w bloku', (tx) => endBlockEdit(doc, tx, keep));
+  line.print(keep ? `Zapisano blok „${name}”` : `Odrzucono zmiany w bloku „${name}”`);
+  return true;
+}
+
+/** Pliki i wydruk dotyczą całego rysunku, więc najpierw trzeba rozstrzygnąć, co z edytowanym blokiem. */
+function settleBlock(then: () => void): void {
+  if (!doc.session) { then(); return; }
+  const box = $<HTMLDialogElement>('confirm');
+  const go = (keep: boolean) => () => { box.close(); if (closeBlock(keep)) then(); };
+  box.replaceChildren(
+    h('h2', { id: 'confirm-title', tabIndex: -1, autofocus: true }, `Edytujesz blok „${doc.session.block}”`),
+    h('div', { class: 'body' }, h('p', {}, 'Zapisz blok albo odrzuć jego zmiany, a potem przejdę dalej.')),
+    h('div', { class: 'foot' },
+      h('button', { type: 'button', class: 'btn', onclick: () => box.close() }, 'Wróć do bloku'),
+      h('button', { type: 'button', class: 'btn', onclick: go(false) }, 'Odrzuć zmiany'),
+      h('button', { type: 'button', class: 'btn main', onclick: go(true) }, 'Zapisz blok')));
+  box.showModal();
+}
+
 /** Pyta tylko wtedy, gdy są niezapisane zmiany. */
 function guard(then: () => void): void {
+  if (doc.session) { settleBlock(() => guard(then)); return; }
   if (doc.revision === savedAt || !doc.entities.size) { then(); return; }
   const box = $<HTMLDialogElement>('confirm');
   box.replaceChildren(
@@ -119,21 +147,23 @@ function guard(then: () => void): void {
     h('div', { class: 'foot' },
       h('button', { type: 'button', class: 'btn', onclick: () => box.close() }, 'Wróć do rysunku'),
       h('button', { type: 'button', class: 'btn', onclick: () => { box.close(); then(); } }, 'Porzuć zmiany'),
-      h('button', { type: 'button', class: 'btn main', onclick: async () => { box.close(); await actions['save']!(); if (doc.revision === savedAt) then(); } }, 'Zapisz i przejdź dalej')));
+      h('button', { type: 'button', class: 'btn main', onclick: async () => { box.close(); await saveDrawing(); if (doc.revision === savedAt) then(); } }, 'Zapisz i przejdź dalej')));
   box.showModal();
+}
+
+async function saveDrawing(): Promise<void> {
+  const at = doc.revision;
+  const m = await saveFile(`${title()}${EXTENSION}`, save(doc));
+  if (m.startsWith('Zapisano')) savedAt = at;
+  toast(m);
 }
 
 const actions: Record<string, () => void | Promise<void>> = {
   new: () => guard(() => { cad.cancel(); selection.clear(); emptyDrawing(doc); fileName.value = 'Bez nazwy'; savedAt = doc.revision; fit(); }),
   open: () => guard(() => $('file-input').click()),
-  save: async () => {
-    const at = doc.revision;
-    const m = await saveFile(`${title()}${EXTENSION}`, save(doc));
-    if (m.startsWith('Zapisano')) savedAt = at;
-    toast(m);
-  },
-  dxf: async () => toast(await saveFile(`${title()}.dxf`, writeDxf(doc))),
-  plot: () => openPlot(doc, view, title(), toast),
+  save: () => settleBlock(() => void saveDrawing()),
+  dxf: () => settleBlock(async () => toast(await saveFile(`${title()}.dxf`, writeDxf(doc)))),
+  plot: () => settleBlock(() => openPlot(doc, view, title(), toast)),
   layers: () => { document.body.classList.remove('no-panel'); savePrefs(); $('layers').scrollIntoView({ block: 'start' }); },
   help: () => openHelp(),
   sample: () => guard(() => { sampleDrawing(doc); fileName.value = 'Kołnierz'; savedAt = doc.revision; fit(); }),
@@ -147,7 +177,7 @@ function openHelp(): void {
     h('h2', { id: 'help-title', tabIndex: -1, autofocus: true }, 'Komendy i skróty'),
     h('div', { class: 'body' },
       table('Jak podawać punkty', [['10,20', 'współrzędne X,Y'], ['@30,0', 'przesunięcie od ostatniego punktu'], ['@50<45', 'długość i kąt'], ['50', 'długość w kierunku kursora'], ['Enter, spacja', 'zatwierdza albo powtarza ostatnią komendę'], ['Esc', 'przerywa'], ["'ZOOM", 'uruchamia widok w trakcie innej komendy']]),
-      table('Mysz i dotyk', [['Kółko', 'powiększa w miejscu kursora'], ['Środkowy przycisk', 'przesuwa kartkę'], ['Prawy przycisk', 'działa jak Enter'], ['Okno w prawo', 'zaznacza obiekty w całości w środku'], ['Okno w lewo', 'zaznacza także przecięte'], ['Dwa palce', 'przesuwają i powiększają']]),
+      table('Mysz i dotyk', [['Kółko', 'powiększa w miejscu kursora'], ['Środkowy przycisk', 'przesuwa kartkę'], ['Prawy przycisk', 'działa jak Enter'], ['Okno w prawo', 'zaznacza obiekty w całości w środku'], ['Okno w lewo', 'zaznacza także przecięte'], ['Dwuklik', 'otwiera blok do edycji albo tekst'], ['Dwa palce', 'przesuwają i powiększają']]),
       table('Klawisze', [['F3', 'przyciąganie do obiektów'], ['F7', 'siatka'], ['F8', 'ortho'], ['F9', 'skok do siatki'], ['F10', 'śledzenie biegunowe'], ['Ctrl+Z, Ctrl+Y', 'cofnij, ponów'], ['Ctrl+C, Ctrl+V', 'kopiuj, wklej'], ['Ctrl+A', 'zaznacz wszystko'], ['Delete', 'usuń zaznaczone']]),
       table('Rysowanie', list(DRAW)), table('Zmiany', list(MODIFY)), table('Widok i pliki', list(VIEW))),
     h('div', { class: 'foot' },
@@ -184,7 +214,7 @@ const GROUPS: [string, string[]][] = [
   ['Rysuj', ['LINE', 'PLINE', 'CIRCLE', 'ARC', 'RECTANG', 'POLYGON', 'ELLIPSE', 'POINT', 'HATCH', 'TEXT']],
   ['Wymiaruj', ['DIMLINEAR', 'DIMALIGNED', 'DIMRADIUS', 'DIMDIAMETER', 'DIMANGULAR']],
   ['Zmień', ['MOVE', 'COPY', 'ROTATE', 'SCALE', 'MIRROR', 'TRIM', 'EXTEND', 'OFFSET', 'FILLET', 'CHAMFER', 'ARRAY', 'JOIN', 'EXPLODE', 'ERASE']],
-  ['Bloki', ['BLOCK', 'INSERT']],
+  ['Bloki', ['BLOCK', 'INSERT', 'BEDIT']],
   ['Zmierz', ['DIST', 'AREA']],
 ];
 $('tools').append(...GROUPS.flatMap(([name, list]) => [h('h2', {}, name), h('div', {}, ...list.map((n) => {
@@ -220,7 +250,10 @@ for (const [f, label, key] of FLAGS) flagButtons.set(f, h('button', { type: 'but
 const snapMore = h('button', { type: 'button', 'aria-label': 'Wybór punktów przyciągania', title: 'Które punkty przyciągają', onclick: () => snapMenu() }, '▾');
 $('status').append(coords, flagButtons.get('osnap')!, snapMore, ...FLAGS.slice(1).map(([f]) => flagButtons.get(f)!), layerNote);
 canvas.onCursor = (p: Vec) => { coords.textContent = `${formatNumber(p.x, 3)}, ${formatNumber(p.y, 3)}`; };
-canvas.onEdit = (e) => { document.body.classList.remove('no-panel'); if (e.type === 'text' || e.type === 'dim') panel.focusText(); };
+canvas.onEdit = (e) => {
+  if (e.type === 'insert') { cad.run('BEDIT'); return; }
+  document.body.classList.remove('no-panel'); if (e.type === 'text' || e.type === 'dim') panel.focusText();
+};
 
 function snapMenu(): void {
   const old = document.getElementById('snap-menu');
@@ -314,13 +347,37 @@ function start(kept: unknown): void {
   try { stored = recall(AUTOSAVE); } catch { /* prywatny tryb przeglądarki */ }
   if (!restore(kept) && !restore(stored)) { sampleDrawing(doc); savedAt = doc.revision; fit(); }
   hot?.snapshot(state);
-  doc.onChange(() => { autosave(); refreshNote(); });
+  doc.onChange(() => { autosave(); queueNote(); });
   fileName.addEventListener('change', autosave);
   refreshNote();
   updateUndo();
 }
 
+/** Odświeża napisy dopiero po całej transakcji, bo w jej trakcie rysunek jest w stanie przejściowym. */
+let noteQueued = false;
+function queueNote(): void {
+  if (noteQueued) return;
+  noteQueued = true;
+  queueMicrotask(() => { noteQueued = false; refreshNote(); });
+}
+
+function refreshBlockBar(): void {
+  const bar = $('block-bar');
+  const { session } = doc;
+  bar.hidden = !session;
+  if (!session || bar.dataset['block'] === session.block) return;
+  bar.dataset['block'] = session.block;
+  let n = session.insert ? 1 : 0;
+  for (const e of doc.entities.values()) if (e.type === 'insert' && e.block === session.block) n++;
+  bar.replaceChildren(
+    h('div', {}, h('b', {}, `Blok „${session.block}”`), ' ', h('span', {}, n > 1 ? `Zapis zmieni wszystkie wstawienia (${n})` : n ? 'Jedno wstawienie' : 'Brak wstawień')),
+    h('button', { type: 'button', class: 'btn main', onclick: () => closeBlock(true) }, 'Zapisz blok'),
+    h('button', { type: 'button', class: 'btn', onclick: () => closeBlock(false) }, 'Odrzuć'));
+}
+
 function refreshNote(): void {
+  if (!doc.session) delete $('block-bar').dataset['block'];
+  refreshBlockBar();
   const { settings } = doc;
   layerNote.textContent = `${settings.currentLayer} · ${settings.units} · ${settings.annoScale >= 1 ? `1:${settings.annoScale}` : `${1 / settings.annoScale}:1`}`;
 }

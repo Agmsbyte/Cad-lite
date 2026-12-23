@@ -1,5 +1,7 @@
+import { containsBox, union } from '../geometry/bbox';
 import { type Mat, mirroring, rotation, scaling, translation } from '../geometry/mat';
 import { type Vec, TAU, angleOf, dist, sub, v } from '../geometry/vec';
+import { beginBlockEdit, blockProblem, endBlockEdit, insertable, isStretched } from '../document/blockEdit';
 import { boundsOf, explode, measure, strip, transform } from '../document/entity';
 import { formatNumber } from '../document/dimension';
 import { type Draft, type Entity, UNIT_MM } from '../document/types';
@@ -249,8 +251,8 @@ function* block(ctx: CommandContext): Script {
 
 function* insert(ctx: CommandContext): Script {
   const { doc, vars } = ctx;
-  const names = [...doc.blocks.keys()];
-  if (!names.length) { ctx.print('Rysunek nie ma bloków. Utwórz blok komendą BLOCK'); return; }
+  const names = [...doc.blocks.keys()].filter((n) => insertable(doc, n));
+  if (!names.length) { ctx.print(doc.session ? 'Nie ma innych bloków do wstawienia' : 'Rysunek nie ma bloków. Utwórz blok komendą BLOCK'); return; }
   let name = (vars['block'] as string) ?? '';
   if (!doc.blocks.has(name) || !vars['blockFixed']) {
     const def = doc.blocks.has(name) ? name : names[0]!;
@@ -259,6 +261,7 @@ function* insert(ctx: CommandContext): Script {
   }
   delete vars['blockFixed'];
   if (!doc.blocks.has(name)) { ctx.print(`Nie ma bloku „${name}”`); return; }
+  if (!insertable(doc, name)) { ctx.print(`Blok „${doc.session!.block}” nie może zawierać sam siebie`); return; }
   vars['block'] = name;
   let k = 1;
   let rot = 0;
@@ -270,6 +273,51 @@ function* insert(ctx: CommandContext): Script {
     if (!p || typeof p === 'string') return;
     ctx.tx.add(make(p));
   }
+}
+
+function* blockEdit(ctx: CommandContext): Script {
+  const { doc, tx, vars, view } = ctx;
+  const named = vars['editBlock'] as string | undefined;
+  delete vars['editBlock'];
+  if (doc.session) { ctx.print(`Trwa edycja bloku „${doc.session.block}”. Zakończ ją komendą BCLOSE`); return; }
+  let target: Entity | null = null;
+  if (named === undefined) {
+    const chosen = ctx.selection.entities;
+    if (chosen.length === 1 && chosen[0]!.type === 'insert') [target] = chosen as [Entity];
+    else {
+      const hit = yield* askEntity('Wskaż blok do edycji', { accept: (e) => e.type === 'insert' });
+      if (!hit || typeof hit === 'string') return;
+      target = hit.e;
+    }
+    if (!doc.isEditable(target)) { ctx.print('Ten blok leży na zablokowanej warstwie'); return; }
+  }
+  const insert = target?.type === 'insert' ? target : null;
+  const name = insert?.block ?? named!;
+  if (!doc.blocks.has(name)) { ctx.print(`Nie ma bloku „${name}”`); return; }
+  ctx.selection.clear();
+  beginBlockEdit(doc, tx, name, insert);
+  if (insert && isStretched(insert)) ctx.print('To wstawienie jest rozciągnięte. Na czas edycji pokazuję blok bez zniekształcenia');
+  ctx.print(`Edytujesz blok „${name}”. Zapisz go lub odrzuć zmiany przyciskami nad rysunkiem albo komendą BCLOSE`);
+
+  // Mały albo leżący poza widokiem blok trudno edytować, więc przybliżamy go.
+  const boxes = [...doc.entities.values()].filter((e) => doc.inScope(e)).map((e) => boundsOf(e, doc));
+  if (!boxes.length) return;
+  const all = boxes.reduce(union);
+  const size = Math.max(all.maxX - all.minX, all.maxY - all.minY) * view.scale;
+  if (size < Math.min(view.width, view.height) * 0.25 || !containsBox(view.box(), all)) view.fit(all, 0.3);
+  ctx.redraw();
+}
+
+function* blockClose(ctx: CommandContext): Script {
+  const { doc, tx } = ctx;
+  if (!doc.session) { ctx.print('Żaden blok nie jest edytowany'); return; }
+  const { block } = doc.session;
+  const a = yield { kind: 'text', prompt: `Zapisać zmiany w bloku „${block}”?`, def: 'Z', keywords: [{ key: 'Z', label: 'Zapisz' }, { key: 'O', label: 'Odrzuć' }] };
+  const save = !(a.t === 'key' && a.key === 'O');
+  const problem = save ? blockProblem(doc) : null;
+  if (problem) { ctx.print(problem); return; }
+  endBlockEdit(doc, tx, save);
+  ctx.print(save ? `Zapisano blok „${block}”` : `Odrzucono zmiany w bloku „${block}”`);
 }
 
 /** Schowek wewnętrzny: obiekty i punkt odniesienia. */
@@ -289,7 +337,7 @@ function* paste(ctx: CommandContext): Script {
   const list = items.map((d, i) => ({ layer: '0', color: null, linetype: null, weight: null, ...d, id: -i - 1 }) as Entity);
   const p = yield* askPoint('Punkt wklejenia', { preview: (q) => ghost(list, translation(sub(q, base))) });
   if (!p || typeof p === 'string') return;
-  const made = list.filter((e) => e.type !== 'insert' || ctx.doc.blocks.has(e.block)).map((e) => ctx.tx.add(strip(transform(e, translation(sub(p, base))))));
+  const made = list.filter((e) => e.type !== 'insert' || insertable(ctx.doc, e.block)).map((e) => ctx.tx.add(strip(transform(e, translation(sub(p, base))))));
   ctx.selection.replace(made.map((e) => e.id));
 }
 
@@ -365,6 +413,8 @@ export const MODIFY: readonly CommandDef[] = [
   { name: 'ERASE', label: 'Usuń', aliases: ['E', 'DEL', 'USUN', 'USUŃ'], run: erase },
   { name: 'BLOCK', label: 'Utwórz blok', aliases: ['B', 'BLOK'], run: block },
   { name: 'INSERT', label: 'Wstaw blok', aliases: ['I', 'WSTAW'], run: insert, keepOnCancel: true },
+  { name: 'BEDIT', label: 'Edytuj blok', aliases: ['BE', 'REFEDIT', 'EDYTUJBLOK'], run: blockEdit },
+  { name: 'BCLOSE', label: 'Zakończ edycję bloku', aliases: ['BC', 'REFCLOSE'], run: blockClose },
   { name: 'PASTECLIP', label: 'Wklej', aliases: ['WKLEJ'], run: paste },
 ];
 
