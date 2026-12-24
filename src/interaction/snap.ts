@@ -5,7 +5,7 @@ import { type Vec, TAU, add, angleOf, dist, mul, normAngle, polar, projectT, ler
 import type { Drawing } from '../document/document';
 import { arcCurve, curvesOf, ellipsePoint, insertMatrix, transform, viewportCorners } from '../document/entity';
 import { topCurves } from '../document/solid';
-import type { Entity } from '../document/types';
+import type { Entity, SolidEnt } from '../document/types';
 
 export type SnapKind = 'end' | 'mid' | 'cen' | 'int' | 'per' | 'tan' | 'qua' | 'nod' | 'nea';
 
@@ -45,8 +45,9 @@ export function fixedPoints(e: Entity, doc: Drawing, depth = 0): SnapHit[] {
       else out.push(hit('end', ellipsePoint(e, e.t0)), hit('end', ellipsePoint(e, e.t1)));
       return out;
     }
-    case 'solid': {
-      const curves = topCurves(e);
+    case 'solid': case 'view': {
+      const l = e.type === 'view' ? doc.views.lines(e) : null;
+      const curves = l ? [...l.visible, ...l.hidden] : topCurves(e as SolidEnt);
       if (curves.length > 3000) return [];
       return curves.flatMap((c) => (c.t === 'seg' ? ends(c) : [hit('cen', c.c), ...(isFull(c) ? quads(c.c, c.r) : ends(c))]));
     }

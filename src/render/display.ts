@@ -103,6 +103,11 @@ export function display(e: Entity, ctx: DisplayContext, opt: DisplayOptions, sin
       q.forEach((p, i) => { const n = q[(i + 1) % 4]!; sink.line(p.x, p.y, n.x, n.y, look); });
       return false;
     }
+    case 'view': {
+      const inherit: Inherit = { layer: layerName, color: style.color, linetype: e.linetype, weight: e.weight ?? layer.weight };
+      for (const d of ctx.views?.drafts(e) ?? []) display({ layer: layerName, color: null, linetype: null, weight: null, ...d, id: e.id } as Entity, ctx, opt, sink, inherit, depth + 1);
+      return true;
+    }
     case 'solid': if (!opt.flat) for (const c of topCurves(e)) stroke(flatten(c, tol)); return true;
     case 'hatch': drawHatch(e, opt, sink, style, plain); return true;
     case 'insert': {

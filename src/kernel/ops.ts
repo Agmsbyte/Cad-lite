@@ -1,8 +1,10 @@
 import type { OpenCascadeInstance as OC, TopoDS_Edge, TopoDS_Face, TopoDS_Shape, TopoDS_Wire } from 'replicad-opencascadejs';
-import type { Shape } from '../document/types';
-import { type Arc, type Curve, arc, flatten, isFull, pathCurves, pointAt, reversed, signedArea } from '../geometry/curves';
+import { LOOKS, type LookName, project } from '../document/looks';
+import type { Projection, Shape } from '../document/types';
+import { type Arc, type Curve, arc, flatten, isFull, pathCurves, pointAt, reversed, seg, signedArea } from '../geometry/curves';
+import { tidy } from '../geometry/tidy';
 import { type Mat3D, isSimilarity3 } from '../geometry/mat3d';
-import { type Vec, TAU, cross, dist, sub } from '../geometry/vec';
+import { type Vec, TAU, angleOf, cross, dist, sub } from '../geometry/vec';
 import { type Job, type JobResult, KernelError, type Loop, type Placed, type Profile, isOval } from './protocol';
 
 /** Obiekty silnika żyją poza pamięcią JavaScriptu i trzeba je zwolnić ręcznie. */
@@ -61,6 +63,7 @@ class Runner {
       case 'union': return { shapes: [this.combine('union', job.a, job.b)] };
       case 'subtract': return { shapes: [this.combine('subtract', job.a, job.b)] };
       case 'intersect': return { shapes: [this.combine('intersect', job.a, job.b)] };
+      case 'project': return { projection: this.project(job.a, job.look) };
       case 'stepOut': return { text: this.stepOut(job.a, job.toMm) };
       case 'stepIn': return { shapes: this.stepIn(job.text, job.fromMm) };
     }
@@ -243,6 +246,76 @@ class Runner {
     // Dziewięć cyfr wystarcza do wyświetlania i skraca plik o połowę; dokładny kształt jest w BRep.
     const short = (list: readonly number[]) => list.map((x) => Number(x.toPrecision(9)));
     return { pos: short(pos), idx, edges: edges.map(short) };
+  }
+
+  // ── Rzut z ukrywaniem linii ───────────────────────────────────────────────
+
+  private project(solids: readonly Placed[], look: LookName): Projection {
+    const { oc, s } = this;
+    if (!solids.length) return { visible: [], hidden: [], axes: [] };
+    const { back, right } = LOOKS[look];
+    const shapes = solids.map((p) => this.placed(p));
+    const hlr = s.use(new oc.HLRBRep_Algo());
+    for (const x of shapes) hlr.Add(x, 0);
+    const axes = s.use(new oc.gp_Ax2(this.point(0, 0, 0), s.use(new oc.gp_Dir(back.x, back.y, back.z)), s.use(new oc.gp_Dir(right.x, right.y, right.z))));
+    hlr.Projector(s.use(new oc.HLRAlgo_Projector(axes)));
+    hlr.Update();
+    hlr.Hide();
+    const out = s.use(new oc.HLRBRep_HLRToShape(hlr));
+    // Ostre krawędzie i zarysy. Linie styczności (przejście ściany w zaokrąglenie) na rysunku technicznym się pomija.
+    const visible = [out.VCompound(), out.OutLineVCompound()].flatMap((c) => this.flat(c));
+    const hidden = [out.HCompound(), out.OutLineHCompound()].flatMap((c) => this.flat(c));
+    return { ...tidy(visible, hidden), axes: tidy(shapes.flatMap((x) => this.axes(x, look))).visible };
+  }
+
+  /** Krawędzie rzutu jako odcinki i łuki. Elipsy i inne krzywe zamieniają się w łamane. */
+  private flat(shape: TopoDS_Shape): Curve[] {
+    const { oc, s } = this;
+    if (!shape) return [];
+    s.use(shape);
+    if (shape.IsNull()) return [];
+    oc.BRepLib.BuildCurves3d(shape);
+    const curves: Curve[] = [];
+    for (const x of this.each(shape, 'EDGE')) {
+      const c = s.use(new oc.BRepAdaptor_Curve(s.use(oc.TopoDS.Edge(x))));
+      const [t0, t1] = [c.FirstParameter(), c.LastParameter()];
+      const at = (t: number): Vec => { const p = s.use(c.Value(t)); return { x: p.X(), y: p.Y() }; };
+      const type = c.GetType();
+      if (type === oc.GeomAbs_CurveType.GeomAbs_Line) curves.push(seg(at(t0), at(t1)));
+      else if (type === oc.GeomAbs_CurveType.GeomAbs_Circle) {
+        const k = s.use(c.Circle());
+        const o = s.use(k.Location());
+        const up = s.use(s.use(k.Axis()).Direction()).Z() > 0 ? 1 : -1;
+        const center = { x: o.X(), y: o.Y() };
+        curves.push(arc(center, k.Radius(), angleOf(sub(at(t0), center)), up * (t1 - t0)));
+      } else {
+        const points = s.use(new oc.GCPnts_TangentialDeflection(c, 0.06, Math.max(dist(at(t0), at((t0 + t1) / 2)) * 1e-3, 1e-7)));
+        const line = Array.from({ length: points.NbPoints() }, (_, i): Vec => { const p = s.use(points.Value(i + 1)); return { x: p.X(), y: p.Y() }; });
+        for (let i = 1; i < line.length; i++) curves.push(seg(line[i - 1]!, line[i]!));
+      }
+    }
+    return curves;
+  }
+
+  /** Osie walców i otworów: krzyż, gdy patrzymy wzdłuż osi, a linia, gdy z boku. Zaokrąglenia krawędzi osi nie mają. */
+  private axes(shape: TopoDS_Shape, look: LookName): Curve[] {
+    const { oc, s } = this;
+    const { back } = LOOKS[look];
+    const curves: Curve[] = [];
+    for (const x of this.each(shape, 'FACE')) {
+      const f = s.use(new oc.BRepAdaptor_Surface(s.use(oc.TopoDS.Face(x)), true));
+      if (f.GetType() !== oc.GeomAbs_SurfaceType.GeomAbs_Cylinder || f.LastUParameter() - f.FirstUParameter() < Math.PI - 1e-6) continue;
+      const cyl = s.use(f.Cylinder());
+      const axis = s.use(cyl.Axis());
+      const [o, d] = [s.use(axis.Location()), s.use(axis.Direction())];
+      const along = d.X() * back.x + d.Y() * back.y + d.Z() * back.z;
+      const at = (t: number) => project(look, { x: o.X() + d.X() * t, y: o.Y() + d.Y() * t, z: o.Z() + d.Z() * t });
+      if (Math.abs(along) > 1 - 1e-6) {
+        const [c, r] = [at(0), cyl.Radius()];
+        curves.push(seg({ x: c.x - r, y: c.y }, { x: c.x + r, y: c.y }), seg({ x: c.x, y: c.y - r }, { x: c.x, y: c.y + r }));
+      } else if (Math.abs(along) < 1e-6) curves.push(seg(at(f.FirstVParameter()), at(f.LastVParameter())));
+    }
+    return curves;
   }
 
   // ── STEP ──────────────────────────────────────────────────────────────────

@@ -3,9 +3,10 @@ import type { BBox } from '../geometry/bbox';
 import type { BlockSession } from './blockEdit';
 import { type Context, boundsOf } from './entity';
 import { refreshHatches } from './hatch';
+import { Projections } from './projection';
 import {
   type BlockDef, DEFAULT_LAYER, DEFAULT_SETTINGS, type Draft, type Entity, type EntityId, type Layer, type Layout, type Linetype, MODEL, type Settings, type Sheet, paperMm,
-} from './types';
+type Projection } from './types';
 
 /** Jedna zmiana rekordu: brak before = dodanie, brak after = usunięcie. */
 export interface EntityChange { t: 'entity'; key: EntityId; space: number; before?: Entity; after?: Entity }
@@ -91,6 +92,8 @@ export class Drawing {
   readonly layouts = new Map<number, Layout>();
   /** Typy linii z wczytanego pliku. */
   readonly linetypes = new Map<string, Linetype>();
+  /** Linie rzutów brył; liczone z modelu, więc poza historią cofania. */
+  readonly views = new Projections(this);
   /** Trwająca edycja bloku w miejscu albo null. */
   session: BlockSession | null = null;
 
@@ -168,7 +171,7 @@ export class Drawing {
   get settings(): Settings { return this.space === MODEL ? this.base : this.paper; }
   get modelSettings(): Settings { return this.base; }
   contextOf(space: number): Context & { readonly layers: ReadonlyMap<string, Layer>; readonly linetypes: ReadonlyMap<string, Linetype> } {
-    return { blocks: this.blocks, layers: this.layers, linetypes: this.linetypes, settings: space === MODEL ? this.base : this.paper };
+    return { views: this.views, blocks: this.blocks, layers: this.layers, linetypes: this.linetypes, settings: space === MODEL ? this.base : this.paper };
   }
 
   // ── Historia ──────────────────────────────────────────────────────────────
@@ -244,22 +247,33 @@ export class Drawing {
     }
     // Definicja bloku lub skala opisu zmienia obrys obiektów, które z nich korzystają.
     if (!ids) for (const s of [MODEL, ...this.layouts.keys()]) for (const e of this.at(s).entities.values()) if (e.type === 'insert' || e.type === 'dim') this.at(s).reindex(e, this.contextOf(s));
+    if (writes.some((w) => w.t !== 'entity' || w.space === MODEL)) { this.views.touch(); this.reindexViews(); }
     if (this.space !== MODEL && !this.layouts.has(this.space)) this.switchTo(MODEL);
     this.emit({ ids, space: touched ?? this.space });
   }
+
+  private reindexViews(): Set<EntityId> {
+    const ids = new Set<EntityId>();
+    for (const s of this.layouts.keys()) for (const e of this.at(s).entities.values()) if (e.type === 'view') { this.at(s).reindex(e, this.contextOf(s)); if (s === this.space) ids.add(e.id); }
+    return ids;
+  }
+  /** Silnik policzył nowe linie: rysunek jest ten sam, zmienia się tylko to, co widać. */
+  refreshViews(): void { const ids = this.reindexViews(); if (ids.size) this.emit({ ids, space: this.space }); }
 
   private emit(event: ChangeEvent): void { for (const fn of this.listeners) fn(event); }
 
   private setBase(s: Settings): void { this.base = s; this.paper = paperSettings(s); }
 
   /** Wymiana całej zawartości (nowy plik, import). Czyści historię i wraca do modelu. */
-  load(data: { entities: Iterable<Entity>; layers: Iterable<Layer>; blocks: Iterable<BlockDef>; settings: Settings; layouts?: Iterable<Sheet>; linetypes?: Iterable<Linetype> }): void {
+  load(data: { entities: Iterable<Entity>; layers: Iterable<Layer>; blocks: Iterable<BlockDef>; settings: Settings; layouts?: Iterable<Sheet>; linetypes?: Iterable<Linetype>; projections?: Iterable<readonly [EntityId, Projection]> }): void {
     if (this.open) this.open.rollback();
     const { model } = this;
     model.entities.clear(); model.items.clear(); model.index.clear(); model.links.clear(); this.sheets.clear();
     this.layers.clear(); this.blocks.clear(); this.layouts.clear(); this.linetypes.clear();
     for (const t of data.linetypes ?? []) this.linetypes.set(t.name, t);
     this.undoStack = []; this.redoStack = []; this.session = null;
+    this.views.clear();
+    const projections = new Map(data.projections ?? []);
     for (const l of data.layers) this.layers.set(l.name, l);
     if (!this.layers.has('0')) this.layers.set('0', DEFAULT_LAYER);
     for (const b of data.blocks) this.blocks.set(b.name, b);
@@ -267,6 +281,8 @@ export class Drawing {
     model.load(data.entities, this.contextOf(MODEL));
     for (const { entities, ...layout } of data.layouts ?? []) {
       this.layouts.set(layout.id, layout);
+      // Zapisane linie pasują do zapisanych brył, więc rysunek otwiera się bez silnika.
+      for (const e of entities) if (e.type === 'view' && projections.has(e.id)) this.views.set(this.views.key(e), projections.get(e.id)!);
       this.at(layout.id).load(entities, this.contextOf(layout.id));
     }
     this.nextId = 1;

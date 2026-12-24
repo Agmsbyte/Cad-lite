@@ -110,6 +110,7 @@ export class SpaceView {
     bar.append(
       h('div', {}, h('b', {}, 'Widok 3D'), ' ', h('span', {}, matchMedia('(pointer: coarse)').matches ? 'Obróć palcem' : 'Przeciągnij, aby obrócić')),
       ...LOOKS.map(([k, name]) => h('button', { type: 'button', class: 'btn', onclick: () => this.look(k) }, name)),
+      h('button', { type: 'button', class: 'btn', title: 'Nowy arkusz z rzutami brył', onclick: () => this.cad.run('VIEWBASE') }, 'Rzuty'),
       h('button', { type: 'button', class: 'btn main', onclick: () => this.cad.run('3D') }, 'Wróć do 2D'));
   }
 

@@ -16,6 +16,9 @@ import { UNIT_MM } from './document/types';
 import { I3 } from './geometry/mat3d';
 import { kernelReady, solve } from './kernel/client';
 import { SpaceView } from './ui/view3d';
+import { VIEWS } from './commands/views';
+import { addViewSheet } from './document/viewSet';
+import { ViewUpdater } from './interaction/viewUpdater';
 import { writeDxf } from './io/dxfWrite';
 import { DEG, type Vec } from './geometry/vec';
 import { CommandManager, Selection } from './interaction/command';
@@ -60,6 +63,11 @@ loadPrefs();
 
 const line = new CommandLine(cad, () => (space.visible ? space.cursor : canvas.cursor), () => escape());
 const canvas = new CanvasView(doc, view, selection, cad, modes);
+const views = new ViewUpdater(doc, (job) => {
+  const task = solve(job);
+  if (!kernelReady()) { toast(LOADING); void task.done.finally(() => { if ($('toast').textContent === LOADING) $('toast').hidden = true; }).catch(() => {}); }
+  return task;
+}, (m) => { line.print(m); toast(m); });
 const space = new SpaceView(doc, selection, cad, modes, () => canvas.modelTheme, (m) => toast(m));
 canvas.onTheme = () => space.refresh();
 const panel = new Panel(doc, view, selection, cad, (m) => toast(m), {
@@ -230,6 +238,7 @@ function guard(then: () => void): void {
 }
 
 async function saveDrawing(): Promise<void> {
+  await views.ready();
   const at = doc.revision;
   const m = await saveFile(`${title()}${EXTENSION}`, save(doc));
   if (m.startsWith('Zapisano')) savedAt = at;
@@ -240,8 +249,10 @@ const actions: Record<string, () => void | Promise<void>> = {
   new: () => guard(() => { cad.cancel(); selection.clear(); places.clear(); emptyDrawing(doc); fileName.value = 'Bez nazwy'; savedAt = doc.revision; fit(); }),
   open: () => guard(() => $('file-input').click()),
   save: () => settleBlock(() => void saveDrawing()),
-  dxf: () => settleBlock(async () => { const m = await saveFile(`${title()}.dxf`, writeDxf(doc)); toast(placedSolids(doc).length ? `${m}. Bryły są w nim siatkami; dokładny kształt zapisuje STEP` : m); }),
-  plot: () => settleBlock(() => (doc.layout ? openSheetPlot(doc, title(), toast) : openPlot(doc, view, title(), toast))),
+  dxf: () => settleBlock(async () => { await views.ready(); const m = await saveFile(`${title()}.dxf`, writeDxf(doc)); toast(placedSolids(doc).length ? `${m}. Bryły są w nim siatkami; dokładny kształt zapisuje STEP` : m); }),
+  plot: () => settleBlock(async () => { await views.ready(); if (doc.layout) openSheetPlot(doc, title(), toast); else openPlot(doc, view, title(), toast); }),
+  // Zakładkę wolno zmienić dopiero po zamknięciu transakcji komendy.
+  views: () => queueMicrotask(newViewSheet),
   sheet: () => newSheet(),
   space: () => toggleSpace(),
   step: () => settleBlock(() => void saveStep()),
@@ -261,7 +272,7 @@ function openHelp(): void {
       table('Jak podawać punkty', [['10,20', 'współrzędne X,Y'], ['@30,0', 'przesunięcie od ostatniego punktu'], ['@50<45', 'długość i kąt'], ['50', 'długość w kierunku kursora'], ['Enter, spacja', 'zatwierdza albo powtarza ostatnią komendę'], ['Esc', 'przerywa'], ["'ZOOM", 'uruchamia widok w trakcie innej komendy']]),
       table('Mysz i dotyk', [['Kółko', 'powiększa w miejscu kursora'], ['Środkowy przycisk', 'przesuwa kartkę'], ['Prawy przycisk', 'działa jak Enter'], ['Okno w prawo', 'zaznacza obiekty w całości w środku'], ['Okno w lewo', 'zaznacza także przecięte'], ['Dwuklik', 'otwiera blok, tekst albo widok w rzucie'], ['Dwa palce', 'przesuwają i powiększają']]),
       table('Klawisze', [['F3', 'przyciąganie do obiektów'], ['F7', 'siatka'], ['F8', 'ortho'], ['F9', 'skok do siatki'], ['F10', 'śledzenie biegunowe'], ['Ctrl+Z, Ctrl+Y', 'cofnij, ponów'], ['Ctrl+C, Ctrl+V', 'kopiuj, wklej'], ['Ctrl+A', 'zaznacz wszystko'], ['Delete', 'usuń zaznaczone']]),
-      table('Rysowanie', list(DRAW)), table('Zmiany', list(MODIFY)), table('Bryły 3D', list(SOLIDS)), table('Widok i pliki', list([...VIEW, ...SPACE]))),
+      table('Rysowanie', list(DRAW)), table('Zmiany', list(MODIFY)), table('Bryły 3D', list([...SOLIDS, ...VIEWS])), table('Widok i pliki', list([...VIEW, ...SPACE]))),
     h('div', { class: 'foot' },
       h('button', { type: 'button', class: 'btn', onclick: () => { box.close(); void actions['sample']!(); } }, 'Otwórz rysunek przykładowy'),
       h('button', { type: 'button', class: 'btn main', onclick: () => box.close() }, 'Zamknij')));
@@ -282,6 +293,7 @@ document.addEventListener('drop', (e) => { e.preventDefault(); const f = e.dataT
 /** Ostatni widok każdej zakładki. */
 const places = new Map<number, { center: Vec; scale: number }>();
 doc.onActivate((to, from) => {
+  views.retry();
   places.set(from, { center: view.center, scale: view.scale });
   view.forget();
   if (to !== MODEL && space.visible) { space.close(); spaceButton.setAttribute('aria-pressed', 'false'); }
@@ -304,6 +316,21 @@ function newSheet(): void {
     const info = last ? { width: last.width, height: last.height, frame: last.frame, title: last.title, author: last.author } : { title: title() };
     const l = doc.transact('Nowy arkusz', (tx) => addLayout(doc, tx, { ...info, date: today() }));
     doc.activate(l.id);
+  });
+}
+
+/** Arkusz z kompletem rzutów. Zaznaczone bryły ograniczają go do siebie. */
+function newViewSheet(): void {
+  settleBlock(() => {
+    const chosen = selection.entities.filter((e) => e.type === 'solid' || e.type === 'insert').map((e) => e.id);
+    const sources = chosen.length && doc.views.box(chosen) ? chosen : null;
+    const last = doc.layoutList.at(-1);
+    const info = last ? { width: last.width, height: last.height, frame: last.frame, title: last.title, author: last.author } : { title: title() };
+    const l = doc.transact('Rzuty brył', (tx) => addViewSheet(doc, tx, { ...info, date: today() }, sources));
+    if (!l) { toast('Model nie ma brył, które da się rzutować. Utwórz bryłę albo wczytaj ją ze STEP'); return; }
+    selection.clear();
+    doc.activate(l.id);
+    line.print('Rzuty zmieniają się razem z bryłami. Kolejne dodasz komendą RZUTY, a wymiary wstawisz prosto na rzucie');
   });
 }
 
@@ -372,7 +399,7 @@ const GROUPS: [string, string[]][] = [
   ['Zmień', ['MOVE', 'COPY', 'ROTATE', 'SCALE', 'MIRROR', 'TRIM', 'EXTEND', 'OFFSET', 'FILLET', 'CHAMFER', 'ARRAY', 'JOIN', 'EXPLODE', 'ERASE']],
   ['Bryły', ['EXTRUDE', 'REVOLVE', 'BOX', 'CYLINDER', 'SPHERE', 'UNION', 'SUBTRACT', 'INTERSECT', 'MOVEZ', 'ROTATE3D']],
   ['Bloki', ['BLOCK', 'INSERT', 'BEDIT']],
-  ['Arkusz', ['MVIEW']],
+  ['Arkusz', ['MVIEW', 'VIEWBASE']],
   ['Zmierz', ['DIST', 'AREA']],
 ];
 $('tools').append(...GROUPS.flatMap(([name, list]) => [h('h2', {}, name), h('div', {}, ...list.map((n) => {

@@ -5,11 +5,16 @@ import { lift, mul3 } from '../geometry/mat3d';
 import { type Vec, TAU, add, angleOf, dist, len, mul, normAngle, perp, v } from '../geometry/vec';
 import { textBox } from './strokeFont';
 import { dimShape } from './dimension';
+import { type Projections, viewPlaceholder } from './projection';
 import { box3, topCurves } from './solid';
 import type { ArcEnt, BlockDef, CircleEnt, Draft, EllipseEnt, Entity, InsertEnt, Settings, ViewportEnt } from './types';
 
 /** Tyle z rysunku potrzebują funkcje geometryczne obiektów. */
-export interface Context { readonly blocks: ReadonlyMap<string, BlockDef>; readonly settings: Settings }
+export interface Context {
+  readonly blocks: ReadonlyMap<string, BlockDef>; readonly settings: Settings;
+  /** Linie rzutów brył; brak = rzuty są puste. */
+  readonly views?: Pick<Projections, 'lines' | 'drafts'>;
+}
 
 const MAX_NEST = 12;
 
@@ -56,6 +61,10 @@ export function curvesOf(e: Entity, ctx: Context, tol = 0.01, depth = 0): Curve[
       return chain([...q, q[0]!]);
     }
     case 'solid': return topCurves(e);
+    case 'view': {
+      const l = ctx.views?.lines(e);
+      return l && l.visible.length + l.hidden.length ? [...l.visible, ...l.hidden, ...l.axes] : viewPlaceholder(e.p);
+    }
     case 'insert': {
       const def = ctx.blocks.get(e.block);
       if (!def || depth > MAX_NEST) return [];
@@ -163,6 +172,8 @@ export function transform(e: Entity, m: Mat): Entity {
     // Okno rzutu pozostaje proste; skala widoku w nim się nie zmienia.
     case 'viewport': return { ...e, p: apply(m, e.p), w: e.w * k, h: e.h * k };
     case 'solid': return { ...e, m: mul3(lift(m), e.m) };
+    // Kierunek patrzenia zostaje; skalowanie zmienia skalę rzutu.
+    case 'view': return { ...e, p: apply(m, e.p), scale: e.scale / k };
     case 'insert': return {
       ...e, p: apply(m, e.p),
       rot: normAngle(angleOf(applyDir(m, v(Math.cos(e.rot), Math.sin(e.rot))))),
@@ -214,6 +225,7 @@ export function explode(e: Entity, ctx: Context): Draft[] | null {
       return [strip({ ...transform(c, m), ...own })];
     });
   }
+  if (e.type === 'view') return ctx.views?.lines(e).visible.length ? ctx.views.drafts(e).map((d) => ({ ...common, ...d })) : null;
   if (e.type === 'dim') {
     const s = dimShape(e, ctx.settings);
     return [
@@ -239,7 +251,7 @@ export function curveToDraft(c: Curve): Draft {
 
 /** Długość i pole do zapytań; null, gdy obiekt ich nie ma. */
 export function measure(e: Entity, ctx: Context): { length: number; area: number | null } | null {
-  if (e.type === 'text' || e.type === 'dim' || e.type === 'point' || e.type === 'insert' || e.type === 'viewport' || e.type === 'solid') return null;
+  if (e.type === 'text' || e.type === 'dim' || e.type === 'point' || e.type === 'insert' || e.type === 'viewport' || e.type === 'solid' || e.type === 'view') return null;
   const curves = curvesOf(e, ctx, 1e-3);
   const length = curves.reduce((s, c) => s + (c.t === 'seg' ? dist(c.a, c.b) : Math.abs(c.sweep) * c.r), 0);
   return { length, area: areaOf(e) };

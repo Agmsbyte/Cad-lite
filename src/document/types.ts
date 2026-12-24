@@ -1,6 +1,7 @@
-import type { Path } from '../geometry/curves';
-import type { Mat3D } from '../geometry/mat3d';
+import type { Curve, Path } from '../geometry/curves';
+import type { Mat3D, Vec3 } from '../geometry/mat3d';
 import type { Vec } from '../geometry/vec';
+import type { LookName } from './looks';
 
 /** Trwały identyfikator obiektu, niezależny od miejsca w pamięci. */
 export type EntityId = number;
@@ -106,9 +107,28 @@ export interface Shape {
 }
 export interface SolidEnt extends Common { readonly type: 'solid'; readonly shape: Shape; readonly m: Mat3D }
 
+/** Bryły widziane z jednej strony, w jednostkach modelu na płaszczyźnie rzutu. Osie bez wysunięcia poza kształt. */
+export interface Projection { readonly visible: readonly Curve[]; readonly hidden: readonly Curve[]; readonly axes: readonly Curve[] }
+
+/**
+ * Rzut brył na arkuszu. Obiekt mówi tylko, co i skąd widać; linie liczy silnik i trzyma je Projections,
+ * więc zmiana bryły ani jej cofnięcie nie zmieniają samego rzutu.
+ */
+export interface ViewEnt extends Common {
+  readonly type: 'view'; readonly look: LookName;
+  /** Miejsce na papierze (mm), w które trafia punkt o. Wspólny punkt o utrzymuje rzuty w jednej linii. */
+  readonly p: Vec; readonly o: Vec3;
+  /** Mianownik skali: 50 = 1:50. */
+  readonly scale: number;
+  /** Bryły i wstawienia bloków z modelu; null = wszystkie widoczne. */
+  readonly sources: readonly EntityId[] | null;
+  /** Czy rysować krawędzie niewidoczne i osie. */
+  readonly hidden: boolean; readonly axes: boolean;
+}
+
 export type Entity =
   | LineEnt | PolylineEnt | CircleEnt | ArcEnt | EllipseEnt | PointEnt
-  | TextEnt | HatchEnt | DimEnt | InsertEnt | ViewportEnt | SolidEnt;
+  | TextEnt | HatchEnt | DimEnt | InsertEnt | ViewportEnt | SolidEnt | ViewEnt;
 export type EntityType = Entity['type'];
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;

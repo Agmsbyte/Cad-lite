@@ -1,17 +1,18 @@
-import { type BlockDef, DEFAULT_LAYER, DEFAULT_SETTINGS, type Entity, type Layer, type Linetype, type Settings, type Shape, type Sheet } from '../document/types';
+import { type BlockDef, DEFAULT_LAYER, DEFAULT_SETTINGS, type Entity, type Layer, type Linetype, type Settings, type Shape, type Sheet, type EntityId, type Projection, type ViewEnt } from '../document/types';
 import { settled } from '../document/blockEdit';
+import { LOOKS } from '../document/looks';
 import type { Drawing } from '../document/document';
 
 /** Format własny: JSON z numerem wersji. Każda zmiana struktury podnosi VERSION i dopisuje migrację. */
 export const MAGIC = 'cad-lite';
 /** Program nazywał się wcześniej Kreska; jego pliki mają tę samą budowę i nadal się otwierają. */
 const OLD_MAGIC = 'kreska';
-export const VERSION = 3;
-/** Rysunek bez brył zapisuje się w poprzedniej wersji, żeby otwierał się też w starszym programie. */
-const FLAT_VERSION = 2;
+export const VERSION = 4;
+/** Rysunek bez brył lub bez rzutów zapisuje się w starszej wersji, żeby otwierał się też w starszym programie. */
+const [FLAT_VERSION, SOLID_VERSION] = [2, 3];
 export const EXTENSION = '.cadlite';
 
-export interface DrawingData { settings: Settings; layers: Layer[]; blocks: BlockDef[]; entities: Entity[]; layouts: Sheet[]; linetypes: Linetype[] }
+export interface DrawingData { settings: Settings; layers: Layer[]; blocks: BlockDef[]; entities: Entity[]; layouts: Sheet[]; linetypes: Linetype[]; projections?: [EntityId, Projection][] }
 
 type Raw = Record<string, unknown>;
 /** migrations[n] zamienia dane w wersji n na wersję n + 1. */
@@ -20,10 +21,15 @@ const migrations: Record<number, (raw: Raw) => Raw> = {
   1: (raw) => ({ ...raw, layouts: [] }),
   // Wersja 3 dodała bryły i wspólną listę ich kształtów.
   2: (raw) => raw,
+  // Wersja 4 dodała rzuty brył na arkuszach.
+  3: (raw) => raw,
 };
 
 export function snapshot(doc: Drawing): DrawingData {
-  return { settings: doc.modelSettings, layers: [...doc.layers.values()], linetypes: [...doc.linetypes.values()], ...settled(doc) };
+  const data = { settings: doc.modelSettings, layers: [...doc.layers.values()], linetypes: [...doc.linetypes.values()], ...settled(doc) };
+  // Linie rzutów idą do pliku, żeby otwarcie arkusza nie wymagało silnika. Nieaktualne policzą się po wczytaniu.
+  const views = data.layouts.flatMap((l) => l.entities.filter((e): e is ViewEnt => e.type === 'view'));
+  return views.length ? { ...data, projections: views.flatMap((e): [EntityId, Projection][] => { const p = doc.views.current(e); return p ? [[e.id, p]] : []; }) } : data;
 }
 
 export function save(doc: Drawing): string {
@@ -39,7 +45,8 @@ export function save(doc: Drawing): string {
     ...data, blocks: data.blocks.map((b) => ({ ...b, entities: pack(b.entities) })),
     entities: pack(data.entities), layouts: data.layouts.map((l) => ({ ...l, entities: pack(l.entities) })),
   };
-  return JSON.stringify(shapes.size ? { format: MAGIC, version: VERSION, ...packed, shapes: [...shapes.keys()] } : { format: MAGIC, version: FLAT_VERSION, ...data });
+  const version = data.projections ? VERSION : shapes.size ? SOLID_VERSION : FLAT_VERSION;
+  return JSON.stringify(shapes.size ? { format: MAGIC, version, ...packed, shapes: [...shapes.keys()] } : { format: MAGIC, version, ...data });
 }
 
 export function parse(text: string): DrawingData {
@@ -65,6 +72,7 @@ export function parse(text: string): DrawingData {
     entities,
     linetypes: list('linetypes').filter((t) => typeof t['name'] === 'string' && typeof t['label'] === 'string' && Array.isArray(t['dashes']) && (t['dashes'] as unknown[]).every(num)) as unknown as Linetype[],
     layouts: list('layouts').filter(isLayout).map((l) => ({ ...l, entities: unpack(l['entities']).filter(isEntity) }) as unknown as Sheet),
+    ...(raw['projections'] !== undefined && { projections: (list('projections') as unknown[]).filter(isProjection) }),
   };
 }
 
@@ -74,6 +82,13 @@ const isLayout = (l: Raw): boolean => num(l['id']) && (l['id'] as number) > 0 &&
 const num = (x: unknown): boolean => typeof x === 'number' && Number.isFinite(x);
 const isVec = (x: unknown): boolean => !!x && num((x as Raw)['x']) && num((x as Raw)['y']);
 const isPath = (x: unknown): boolean => !!x && Array.isArray((x as Raw)['pts']) && ((x as Raw)['pts'] as unknown[]).length > 0 && ((x as Raw)['pts'] as Raw[]).every((p) => isVec(p) && (p['wide'] === undefined || (Array.isArray(p['wide']) && p['wide'].length === 2 && p['wide'].every(num))));
+
+const isCurve = (x: unknown): boolean => {
+  const c = x as Raw;
+  return !!c && (c['t'] === 'seg' ? isVec(c['a']) && isVec(c['b']) : c['t'] === 'arc' && isVec(c['c']) && num(c['r']) && (c['r'] as number) > 0 && num(c['a0']) && num(c['sweep']));
+};
+const isProjection = (x: unknown): x is [EntityId, Projection] => Array.isArray(x) && num(x[0]) && !!x[1]
+  && ['visible', 'hidden', 'axes'].every((k) => Array.isArray((x[1] as Raw)[k]) && ((x[1] as Raw)[k] as unknown[]).every(isCurve));
 
 /** Siatka z numerem wierzchołka spoza zakresu zawiesiłaby kartę graficzną, więc sprawdzamy ją całą. */
 function isShape(x: unknown): x is Shape {
@@ -87,6 +102,8 @@ function isShape(x: unknown): x is Shape {
 
 /** Wymagane pola każdego typu. Plik z zewnątrz nie może wprowadzić do modelu NaN ani braków. */
 const SHAPE: Record<Entity['type'], (e: Raw) => boolean> = {
+  view: (e) => isVec(e['p']) && isVec(e['o']) && num((e['o'] as Raw)['z']) && num(e['scale']) && (e['scale'] as number) > 0 && Object.hasOwn(LOOKS, e['look'] as string)
+    && (e['sources'] === null || (Array.isArray(e['sources']) && e['sources'].every(num))) && typeof e['hidden'] === 'boolean' && typeof e['axes'] === 'boolean',
   solid: (e) => !!e['shape'] && typeof e['shape'] === 'object' && Array.isArray(e['m']) && e['m'].length === 12 && e['m'].every(num),
   line: (e) => isVec(e['a']) && isVec(e['b']),
   polyline: isPath,

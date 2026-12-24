@@ -95,7 +95,7 @@ export function gripsOf(e: Entity, factor = 1): Grip[] {
         p, shape: 'point', move: (to) => resizeViewport(e, viewportCorners(e)[(i + 2) % 4]!, to, factor),
       })),
     ];
-    case 'point': case 'text': case 'insert': return [shift(e.p)];
+    case 'point': case 'text': case 'insert': case 'view': return [shift(e.p)];
     case 'dim': return [
       { p: e.a, shape: 'point', move: (a) => ({ ...e, a }) },
       { p: e.b, shape: 'point', move: (b) => ({ ...e, b }) },

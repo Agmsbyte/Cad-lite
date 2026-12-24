@@ -1,10 +1,11 @@
-import { type PVertex, arcFrom3, bulgeCurve, bulgeOf, circleFrom3, closestPoint, distanceTo, tangentAt, tangentBulge } from '../geometry/curves';
+import { type Curve, type PVertex, isFull, arcFrom3, bulgeCurve, bulgeOf, circleFrom3, closestPoint, distanceTo, tangentAt, tangentBulge } from '../geometry/curves';
 import { type Vec, TAU, add, angleOf, cross, dist, mid, mul, normAngle, perp, polar, sub, dot, norm } from '../geometry/vec';
 import { linearAngle } from '../document/dimension';
-import { arcCurve } from '../document/entity';
+import { curvesOf } from '../document/entity';
+import { viewUnder, viewsOf } from '../document/viewSet';
 import { canBound, outlineAt } from '../document/hatch';
 import { fitModel, scaleLabel, viewportDraft } from '../document/layout';
-import { type Draft, type HatchEnt, paperUnit } from '../document/types';
+import { type Draft, type Entity, type HatchEnt, UNIT_MM, paperUnit } from '../document/types';
 import { type CommandContext, type CommandDef, type Script, askEntity, askNumber, askObjects, askPoint, askText, needPoint } from '../interaction/command';
 import { HATCHES } from '../render/patterns';
 
@@ -264,13 +265,34 @@ function* drawHatch(ctx: CommandContext): Script {
 
 // ── Wymiary ─────────────────────────────────────────────────────────────────
 
+/**
+ * Mnożnik, który zamienia milimetry papieru na wielkość obiektu. W modelu niepotrzebny (pusty obiekt),
+ * a null oznacza, że punkty nie leżą na jednym rzucie i nie ma czego mierzyć.
+ */
+function dimScale(ctx: CommandContext, pts: readonly Vec[]): { factor?: number } | null {
+  const { doc } = ctx;
+  if (!doc.layout) return {};
+  const view = viewUnder(doc, pts);
+  if (!view) { ctx.print('Oba punkty muszą leżeć na tym samym rzucie brył'); return null; }
+  if (view.look === 'iso') { ctx.print('Na izometrii długości są skrócone. Zwymiaruj rzut z przodu, z góry albo z boku'); return null; }
+  return { factor: view.scale / UNIT_MM[doc.modelSettings.units] };
+}
+
+/** Krzywa rzutu lub bryły najbliżej wskazania. */
+function curveAt(ctx: CommandContext, e: Entity, p: Vec, t: 'arc' | 'seg'): Curve | null {
+  const all = e.type === 'view' ? [...ctx.doc.views.lines(e).visible, ...ctx.doc.views.lines(e).hidden] : curvesOf(e, ctx.doc);
+  return all.filter((c) => c.t === t).reduce<Curve | null>((a, c) => (a && distanceTo(a, p) <= distanceTo(c, p) ? a : c), null);
+}
+
 function dimLinear(kind: 'linear' | 'aligned') {
   return function* (ctx: CommandContext): Script {
     const a = yield* askPoint('Początek pierwszej linii pomocniczej');
     if (!a || typeof a === 'string') return;
     const b = yield* needPoint('Początek drugiej linii pomocniczej', { base: a, preview: (q) => [line(a, q)] });
     if (dist(a, b) === 0) return;
-    const make = (at: Vec): Draft => ({ type: 'dim', kind, a, b, at, ...(kind === 'linear' && { angle: linearAngle(a, b, at) }) });
+    const scale = dimScale(ctx, [a, b]);
+    if (!scale) return;
+    const make = (at: Vec): Draft => ({ type: 'dim', kind, a, b, at, ...scale, ...(kind === 'linear' && { angle: linearAngle(a, b, at) }) });
     const at = yield* needPoint('Położenie linii wymiarowej', { preview: (q) => [make(q)] });
     ctx.tx.add(make(at));
   };
@@ -278,10 +300,14 @@ function dimLinear(kind: 'linear' | 'aligned') {
 
 function dimRound(kind: 'radius' | 'diameter') {
   return function* (ctx: CommandContext): Script {
-    const hit = yield* askEntity('Wskaż okrąg lub łuk', { accept: (e) => e.type === 'circle' || e.type === 'arc' });
-    if (!hit || typeof hit === 'string' || (hit.e.type !== 'circle' && hit.e.type !== 'arc')) return;
-    const { c, r } = hit.e;
-    const curve = hit.e.type === 'arc' ? arcCurve(hit.e) : null;
+    const hit = yield* askEntity('Wskaż okrąg lub łuk', { accept: (e) => ['circle', 'arc', 'view', 'solid'].includes(e.type) });
+    if (!hit || typeof hit === 'string') return;
+    const round = curveAt(ctx, hit.e, hit.p, 'arc');
+    if (round?.t !== 'arc') { ctx.print('W tym miejscu nie ma okręgu ani łuku'); return; }
+    const { c, r } = round;
+    const scale = dimScale(ctx, [c]);
+    if (!scale) return;
+    const curve = isFull(round) ? null : round;
     // Na łuku strzałka musi trafić w istniejący fragment: wprost, po przeciwnej stronie albo w bliższy koniec.
     const tip = (at: Vec): Vec => {
       const u = norm(sub(at, c));
@@ -290,19 +316,21 @@ function dimRound(kind: 'radius' | 'diameter') {
       const across = add(c, mul(u, -r));
       return distanceTo(curve, across) < r * 1e-6 ? across : closestPoint(curve, at);
     };
-    const make = (at: Vec): Draft => ({ type: 'dim', kind, a: c, b: tip(at), at });
+    const make = (at: Vec): Draft => ({ type: 'dim', kind, a: c, b: tip(at), at, ...scale });
     const at = yield* needPoint('Położenie wymiaru', { preview: (q) => [make(q)] });
     if (dist(at, c) > 0) ctx.tx.add(make(at));
   };
 }
 
 function* dimAngular(ctx: CommandContext): Script {
-  const accept = (e: { type: string }) => e.type === 'line';
+  const accept = (e: { type: string }) => ['line', 'view', 'solid'].includes(e.type);
   const first = yield* askEntity('Wskaż pierwszą linię', { accept });
-  if (!first || typeof first === 'string' || first.e.type !== 'line') return;
+  if (!first || typeof first === 'string') return;
   const second = yield* askEntity('Wskaż drugą linię', { accept });
-  if (!second || typeof second === 'string' || second.e.type !== 'line') return;
-  const [p, q] = [first.e, second.e];
+  if (!second || typeof second === 'string') return;
+  const [p, q] = [first, second].map((h) => curveAt(ctx, h.e, h.p, 'seg'));
+  if (p?.t !== 'seg' || q?.t !== 'seg') { ctx.print('W tym miejscu nie ma prostej krawędzi'); return; }
+  if (!dimScale(ctx, [first.p, second.p])) return;
   const d1 = sub(p.b, p.a);
   const d2 = sub(q.b, q.a);
   const k = cross(d1, d2);
@@ -325,9 +353,9 @@ function* dimAngular(ctx: CommandContext): Script {
   if (dist(at, c) > 0) ctx.tx.add(make(at));
 }
 
-/** Wymiar na arkuszu mierzyłby papier, a nie obiekt, więc wymiary wstawia się w modelu. */
-const inModel = (run: CommandDef['run']): CommandDef['run'] => function* (ctx) {
-  if (ctx.doc.layout) { ctx.print('Wymiary wstaw w zakładce Model. Na arkuszu mierzyłyby papier, a nie obiekt'); return; }
+/** Na arkuszu wymiaruje się rzuty brył; cała reszta mierzyłaby papier, a nie obiekt. */
+const measurable = (run: CommandDef['run']): CommandDef['run'] => function* (ctx) {
+  if (ctx.doc.layout && !viewsOf(ctx.doc, ctx.doc.active).length) { ctx.print('Na arkuszu można wymiarować tylko rzuty brył. Rysunek zwymiaruj w zakładce Model'); return; }
   yield* run(ctx);
 };
 
@@ -359,10 +387,10 @@ export const DRAW: readonly CommandDef[] = [
   { name: 'POINT', label: 'Punkt', aliases: ['PO', 'PUNKT'], run: drawPoint, keepOnCancel: true },
   { name: 'HATCH', label: 'Kreskowanie', aliases: ['H', 'KRESKOWANIE'], run: drawHatch, keepOnCancel: true },
   { name: 'TEXT', label: 'Tekst', aliases: ['T', 'DT', 'TEKST'], run: drawText },
-  { name: 'DIMLINEAR', label: 'Wymiar liniowy', aliases: ['DLI', 'DIM', 'WYMIAR'], run: inModel(dimLinear('linear')) },
-  { name: 'DIMALIGNED', label: 'Wymiar dopasowany', aliases: ['DAL'], run: inModel(dimLinear('aligned')) },
-  { name: 'DIMRADIUS', label: 'Wymiar promienia', aliases: ['DRA', 'PROMIEN'], run: inModel(dimRound('radius')) },
-  { name: 'DIMDIAMETER', label: 'Wymiar średnicy', aliases: ['DDI', 'SREDNICA'], run: inModel(dimRound('diameter')) },
-  { name: 'DIMANGULAR', label: 'Wymiar kąta', aliases: ['DAN', 'KAT'], run: inModel(dimAngular) },
+  { name: 'DIMLINEAR', label: 'Wymiar liniowy', aliases: ['DLI', 'DIM', 'WYMIAR'], run: measurable(dimLinear('linear')) },
+  { name: 'DIMALIGNED', label: 'Wymiar dopasowany', aliases: ['DAL'], run: measurable(dimLinear('aligned')) },
+  { name: 'DIMRADIUS', label: 'Wymiar promienia', aliases: ['DRA', 'PROMIEN'], run: measurable(dimRound('radius')) },
+  { name: 'DIMDIAMETER', label: 'Wymiar średnicy', aliases: ['DDI', 'SREDNICA'], run: measurable(dimRound('diameter')) },
+  { name: 'DIMANGULAR', label: 'Wymiar kąta', aliases: ['DAN', 'KAT'], run: measurable(dimAngular) },
   { name: 'MVIEW', label: 'Dodaj rzut', aliases: ['MV', 'RZUT'], run: addViewport },
 ];

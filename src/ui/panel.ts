@@ -2,6 +2,7 @@ import type { Drawing, Transaction } from '../document/document';
 import { formatNumber } from '../document/dimension';
 import { insertable } from '../document/blockEdit';
 import { attached } from '../document/hatch';
+import { LOOKS } from '../document/looks';
 import { box3, solidSize } from '../document/solid';
 import { mul3, shift3 } from '../geometry/mat3d';
 import { PAPERS, SCALES, fitModel, paperName, resizeLayout, scaleLabel } from '../document/layout';
@@ -16,7 +17,7 @@ import { ICONS } from './icons';
 
 const TYPE_NAMES: Record<Entity['type'], string> = {
   solid: 'Bryła', line: 'Linia', polyline: 'Polilinia', circle: 'Okrąg', arc: 'Łuk', ellipse: 'Elipsa', point: 'Punkt',
-  text: 'Tekst', hatch: 'Kreskowanie', dim: 'Wymiar', insert: 'Wstawienie bloku', viewport: 'Rzut',
+  text: 'Tekst', hatch: 'Kreskowanie', dim: 'Wymiar', insert: 'Wstawienie bloku', viewport: 'Rzut modelu', view: 'Rzut brył',
 };
 const VARIES = '*różne*';
 
@@ -214,6 +215,14 @@ export class Panel {
           ...(e.shape.brep ? [] : row('Rodzaj', 'siatka: bez składania i STEP')),
         ];
       }
+      case 'view': return [
+        ...this.choice('w-look', 'Widok', e.look, Object.entries(LOOKS).map(([k, l]) => [k, l.label] as const), (look) => put({ ...e, look: look as typeof e.look })),
+        ...this.choice('w-scale', 'Skala', String(e.scale), scaleOptions(e.scale), (s) => put({ ...e, scale: Number(s) })),
+        ...this.check('w-hidden', 'Niewidoczne', e.hidden, (hidden) => put({ ...e, hidden })),
+        ...this.check('w-axes', 'Osie', e.axes, (axes) => put({ ...e, axes })),
+        ...row('Bryły', e.sources ? `wybrane (${e.sources.length})` : 'wszystkie'),
+        ...(this.doc.views.skipped(e) ? row('Pominięto', `siatki: ${this.doc.views.skipped(e)}`) : []),
+      ];
       case 'point': return xy('p-p', 'Punkt', e.p, (p) => put({ ...e, p }));
     }
   }
@@ -254,10 +263,11 @@ export class Panel {
         ...(l.frame ? [...text('s-title', 'Tytuł', l.title, 'title'), ...text('s-author', 'Autor', l.author, 'author'), ...text('s-date', 'Data', l.date, 'date')] : []),
       ),
       h('div', { class: 'buttons' },
-        h('button', { type: 'button', class: 'btn main', onclick: () => this.cad.run('MVIEW') }, 'Dodaj rzut'),
+        h('button', { type: 'button', class: 'btn main', onclick: () => this.cad.run('MVIEW') }, 'Rzut modelu'),
+          h('button', { type: 'button', class: 'btn', title: 'Widoki brył z przodu, z góry i z boku', onclick: () => this.cad.run('VIEWBASE') }, 'Rzuty brył'),
         h('button', { type: 'button', class: 'btn', onclick: () => this.host.copySheet(l.id) }, 'Powiel arkusz'),
         h('button', { type: 'button', class: 'btn', onclick: () => this.host.removeSheet(l.id) }, 'Usuń arkusz')),
-      h('p', {}, 'Dwukliknij rzut, żeby ustawić w nim widok i skalę. Kliknij jego obrys, żeby wybrać warstwy albo zmienić rozmiar.'));
+      h('p', {}, 'Dwukliknij rzut modelu, żeby ustawić w nim widok i skalę. Kliknij jego obrys, żeby wybrać warstwy albo zmienić rozmiar.'));
   }
 
   /** Bez zaznaczenia panel pokazuje ustawienia rysunku. */

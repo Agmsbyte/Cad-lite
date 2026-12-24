@@ -1,6 +1,7 @@
 import type { Path } from '../geometry/curves';
+import type { LookName } from '../document/looks';
 import type { Mat3D } from '../geometry/mat3d';
-import type { Shape } from '../document/types';
+import type { Projection, Shape } from '../document/types';
 import type { Vec } from '../geometry/vec';
 
 /** Pełna elipsa: środek, dłuższa półoś i stosunek półosi (najwyżej 1). */
@@ -20,11 +21,12 @@ export type Job =
   | { op: 'sphere'; r: number }
   /** subtract: od brył a odejmuje b; w pozostałych a i b liczą się razem. */
   | { op: 'union' | 'subtract' | 'intersect'; a: readonly Placed[]; b: readonly Placed[] }
+  | { op: 'project'; a: readonly Placed[]; look: LookName }
   /** toMm i fromMm: ile milimetrów ma jednostka rysunku. */
   | { op: 'stepOut'; a: readonly Placed[]; toMm: number }
   | { op: 'stepIn'; text: string; fromMm: number };
 
-export interface JobResult { shapes?: Shape[]; text?: string }
+export interface JobResult { shapes?: Shape[]; text?: string; projection?: Projection }
 
 /** Błąd zrozumiały dla użytkownika. */
 export class KernelError extends Error {}

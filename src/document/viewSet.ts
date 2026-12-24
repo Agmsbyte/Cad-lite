@@ -1,0 +1,69 @@
+import type { Vec3 } from '../geometry/mat3d';
+import { type Vec, v } from '../geometry/vec';
+import type { Drawing, Transaction } from './document';
+import { type Rect, addLayout, paperArea, standardScale } from './layout';
+import { type LookName, project } from './looks';
+import type { Box3 } from './solid';
+import { type Draft, type EntityId, type Layout, UNIT_MM, type ViewEnt } from './types';
+
+export const boxMiddle = (b: Box3): Vec3 => ({ x: (b.minX + b.maxX) / 2, y: (b.minY + b.maxY) / 2, z: (b.minZ + b.maxZ) / 2 });
+
+/** Szerokość i wysokość bryły widzianej z danej strony, w jednostkach modelu. */
+export function viewSize(look: LookName, b: Box3): { w: number; h: number } {
+  const pts = [b.minX, b.maxX].flatMap((x) => [b.minY, b.maxY].flatMap((y) => [b.minZ, b.maxZ].map((z) => project(look, { x, y, z }))));
+  const span = (k: 'x' | 'y') => Math.max(...pts.map((p) => p[k])) - Math.min(...pts.map((p) => p[k]));
+  return { w: span('x'), h: span('y') };
+}
+
+/** Izometria służy do oglądania, więc nie dostaje linii niewidocznych ani osi. */
+export const viewDraft = (look: LookName, p: Vec, o: Vec3, scale: number, sources: ViewEnt['sources']): Draft & { type: 'view' } =>
+  ({ type: 'view', look, p, o, scale, sources, hidden: look !== 'iso', axes: look !== 'iso' });
+
+/**
+ * Komplet rzutów w układzie europejskim: z przodu, pod nim z góry, po prawej od lewej strony, a w wolnym rogu izometria.
+ * Skala jest największą znormalizowaną, przy której zostaje miejsce na wymiary.
+ */
+export function viewSet(doc: Drawing, area: Rect, sources: ViewEnt['sources']): (Draft & { type: 'view' })[] {
+  const box = doc.views.box(sources);
+  if (!box) return [];
+  const mm = UNIT_MM[doc.modelSettings.units];
+  const [w, d, h] = [box.maxX - box.minX, box.maxY - box.minY, box.maxZ - box.minZ].map((x) => x * mm) as [number, number, number];
+  const gap = Math.min(25, area.w * 0.08, area.h * 0.1);
+  const scale = standardScale(w + d, h + d, { w: area.w - 3 * gap, h: area.h - 3 * gap });
+  const [pw, pd, ph] = [w / scale, d / scale, h / scale];
+  const [gx, gy] = [(area.w - pw - pd) / 3, (area.h - ph - pd) / 3];
+  const o = boxMiddle(box);
+  const [x, y] = [area.x + gx + pw / 2, area.y + area.h - gy - ph / 2];
+  const side = area.x + 2 * gx + pw;
+  const below = area.y + gy;
+  const iso = viewSize('iso', box);
+  const room = { w: area.x + area.w - side - 8, h: ph + pd + gy > 0 ? area.y + area.h - gy - ph - gap * 0.6 - area.y - 8 : 1 };
+  const isoScale = Math.max(scale, standardScale(iso.w * mm, iso.h * mm, { w: Math.max(room.w, 5), h: Math.max(room.h, 5) }));
+  return [
+    viewDraft('front', v(x, y), o, scale, sources),
+    viewDraft('top', v(x, below + pd / 2), o, scale, sources),
+    viewDraft('left', v(side + pd / 2, y), o, scale, sources),
+    viewDraft('iso', v(side + room.w / 2, area.y + 4 + room.h / 2), o, isoScale, sources),
+  ];
+}
+
+/** Nowy arkusz z kompletem rzutów; null, gdy model nie ma brył z dokładnym kształtem. */
+export function addViewSheet(doc: Drawing, tx: Transaction, info: Partial<Omit<Layout, 'id' | 'order'>>, sources: readonly EntityId[] | null): Layout | null {
+  if (!doc.views.box(sources)) return null;
+  const layout = addLayout(doc, tx, info, false);
+  for (const d of viewSet(doc, paperArea(layout.width, layout.height, layout.frame), sources)) tx.add(d, layout.id);
+  return layout;
+}
+
+export const viewsOf = (doc: Drawing, layout: number): ViewEnt[] =>
+  [...doc.entitiesOf(layout).values()].filter((e): e is ViewEnt => e.type === 'view').sort((a, b) => a.id - b.id);
+
+/** Rzut, na którym leżą wszystkie podane punkty; przy nakładaniu się wygrywa mniejszy. */
+export function viewUnder(doc: Drawing, pts: readonly Vec[]): ViewEnt | null {
+  const size = (e: ViewEnt) => { const b = doc.boxOf(e.id)!; return (b.maxX - b.minX) * (b.maxY - b.minY); };
+  return viewsOf(doc, doc.active).filter((e) => {
+    const b = doc.boxOf(e.id);
+    return !!b && doc.isVisible(e) && pts.every((p) => p.x > b.minX - 0.5 && p.x < b.maxX + 0.5 && p.y > b.minY - 0.5 && p.y < b.maxY + 0.5);
+  }).sort((a, b) => size(a) - size(b))[0] ?? null;
+}
+

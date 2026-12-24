@@ -1,0 +1,54 @@
+import type { Drawing } from '../document/document';
+import type { ViewEnt } from '../document/types';
+import type { Job } from '../kernel/protocol';
+import type { Task } from './command';
+
+/** Pilnuje, żeby rzuty na arkuszach odpowiadały bryłom. Liczy tylko to, co się zmieniło i co ma być widoczne. */
+export class ViewUpdater {
+  private readonly failed = new Set<string>();
+  private work: Promise<void> | null = null;
+  private queued = false;
+
+  constructor(private readonly doc: Drawing, private readonly solve: (job: Job) => Task, private readonly say: (message: string) => void) {
+    doc.onChange(() => this.queue());
+  }
+
+  /** Otwarty arkusz; zmiana w modelu czeka, aż ktoś na arkusz zajrzy. */
+  private queue(): void {
+    if (this.queued) return;
+    this.queued = true;
+    queueMicrotask(() => { this.queued = false; if (this.doc.layout) void this.ready([this.doc.active]); });
+  }
+
+  private next(layouts: readonly number[]): ViewEnt | undefined {
+    return this.doc.views.missing(layouts.filter((id) => this.doc.layouts.has(id))).find((e) => !this.failed.has(this.doc.views.key(e)));
+  }
+
+  /** Czeka, aż rzuty na podanych arkuszach będą aktualne; bez argumentu – na wszystkich. Przydaje się przed wydrukiem i zapisem. */
+  async ready(layouts?: readonly number[]): Promise<void> {
+    while (this.next(layouts ?? [...this.doc.layouts.keys()])) {
+      this.work ??= this.one(layouts ?? [...this.doc.layouts.keys()]).finally(() => { this.work = null; });
+      await this.work;
+    }
+  }
+
+  private async one(layouts: readonly number[]): Promise<void> {
+    const { views } = this.doc;
+    const e = this.next(layouts);
+    if (!e) return;
+    const key = views.key(e);
+    const a = views.sources(e);
+    try {
+      const empty = { visible: [], hidden: [], axes: [] };
+      views.set(key, a.length ? (await this.solve({ op: 'project', a, look: e.look }).done).projection ?? empty : empty);
+    } catch (error) {
+      // Bez zapamiętania błędu to samo zadanie wracałoby w kółko.
+      this.failed.add(key);
+      this.say(`Nie udało się przygotować rzutu: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    this.doc.refreshViews();
+  }
+
+  /** Po błędzie wczytania silnika warto spróbować jeszcze raz. */
+  retry(): void { this.failed.clear(); this.queue(); }
+}

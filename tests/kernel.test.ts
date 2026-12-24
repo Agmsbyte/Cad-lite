@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import type { OpenCascadeInstance } from 'replicad-opencascadejs';
 import { loadForNode, patchLoader } from '../scripts/occt';
 import type { Shape } from '../src/document/types';
-import { type Path, bulgeOf } from '../src/geometry/curves';
+import { type Curve, type Path, bulgeOf, lengthOf } from '../src/geometry/curves';
 import { I3, type Mat3D, mul3, scale3, shift3 } from '../src/geometry/mat3d';
 import { type Vec, v } from '../src/geometry/vec';
 import { runJob } from '../src/kernel/ops';
@@ -102,6 +102,46 @@ describe('składanie', () => {
     expect(() => runJob(oc, { op: 'intersect', a: [at(c)], b: [at(c, shift3(50, 0, 0))] })).toThrow(/części wspólnej/);
     expect(() => runJob(oc, { op: 'subtract', a: [at(c)], b: [at(c)] })).toThrow(/nic nie zostało/);
     expect(() => runJob(oc, { op: 'union', a: [at(c)], b: [at(c, [2, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0])] })).toThrow(/nierówno/);
+  });
+});
+
+describe('rzut z ukrywaniem linii', () => {
+  const plate = () => at(make({ op: 'extrude', profiles: [profile(rect(0, 0, 100, 50), disc(30, 25, 10))], height: 20 }));
+  const view = (a: Placed[], look: 'front' | 'top' | 'left' | 'iso' | 'bottom') => runJob(oc, { op: 'project', a, look }).projection!;
+  const size = (l: readonly Curve[]) => l.reduce((n, c) => n + lengthOf(c), 0);
+  it('płyta z otworem: przód ma otwór kreskowany i jego oś', () => {
+    const f = view([plate()], 'front');
+    expect(f.visible).toHaveLength(4);
+    expect(size(f.visible)).toBeCloseTo(240);
+    expect(f.hidden).toHaveLength(2);
+    expect(f.hidden.map((c) => Math.round((c as { a: Vec }).a.x)).sort()).toEqual([20, 40]);
+    expect(f.axes).toHaveLength(1);
+    expect(size(f.axes)).toBeCloseTo(20);
+  });
+  it('z góry otwór jest prawdziwym okręgiem z krzyżem osi, a nic nie jest ukryte', () => {
+    const t = view([plate()], 'top');
+    expect(t.visible).toHaveLength(5);
+    expect(t.visible.find((c) => c.t === 'arc')).toMatchObject({ r: 10, c: { x: 30, y: 25 } });
+    expect(t.hidden).toHaveLength(0);
+    expect(t.axes).toHaveLength(2);
+    expect(view([plate()], 'bottom').visible.find((c) => c.t === 'arc')).toMatchObject({ c: { x: 30, y: -25 } });
+  });
+  it('od lewej głębokość biegnie w prawo ku patrzącemu, a bryła z tyłu jest zasłonięta', () => {
+    const xs = view([plate()], 'left').visible.flatMap((c) => (c.t === 'seg' ? [c.a.x, c.b.x] : []));
+    expect([Math.min(...xs), Math.max(...xs)].map(Math.round)).toEqual([-50, 0]);
+    const small = at(make({ op: 'box', w: 10, d: 10, h: 10 }), shift3(45, 200, 5));
+    const f = view([plate(), small], 'front');
+    expect(size(f.hidden)).toBeCloseTo(40 + 40);
+  });
+  it('kula, walec z boku i obrócona bryła', () => {
+    expect(view([at(make({ op: 'sphere', r: 5 }))], 'front').visible).toMatchObject([{ t: 'arc', r: 5 }]);
+    const c = view([at(make({ op: 'cylinder', r: 5, h: 30 }), [0, 1, 0, -1, 0, 0, 0, 0, 1, 0, 0, 0])], 'front');
+    expect(c.visible).toHaveLength(4);
+    expect(size(c.visible)).toBeCloseTo(80);
+    const iso = view([plate()], 'iso');
+    expect(iso.visible.length).toBeGreaterThan(20);
+    expect(iso.axes).toHaveLength(0);
+    expect(view([], 'front')).toEqual({ visible: [], hidden: [], axes: [] });
   });
 });
 

@@ -4,7 +4,7 @@ import type { Drawing, Transaction } from './document';
 import type { Context } from './entity';
 import { copyEntities } from './hatch';
 import { textWidth } from './strokeFont';
-import { type Draft, type HAlign, type Layer, type Layout, type Linetype, MODEL, type Settings, UNIT_MM, type ViewportEnt, paperMm } from './types';
+import { type Draft, type HAlign, type Layer, type Layout, type Linetype, MODEL, type Settings, UNIT_MM, type ViewEnt, type ViewportEnt, paperMm } from './types';
 
 export const PAPERS: Record<string, readonly [number, number]> = {
   A4: [210, 297], A3: [297, 420], A2: [420, 594], A1: [594, 841], A0: [841, 1189],
@@ -73,10 +73,12 @@ export function viewportContext(doc: Drawing, vp: ViewportEnt): Context & { laye
 export const viewportsOf = (doc: Drawing, layout: number): ViewportEnt[] =>
   [...doc.entitiesOf(layout).values()].filter((e): e is ViewportEnt => e.type === 'viewport').sort((a, b) => a.id - b.id);
 
-/** Skala do tabelki: największego rzutu na arkuszu. */
+/** Skala do tabelki: największego rzutu modelu, a bez niego głównego rzutu brył. Izometria skali nie wyznacza. */
 export function mainScale(doc: Drawing, layout: number): number | null {
   const list = viewportsOf(doc, layout);
-  return list.length ? list.reduce((a, b) => (b.w * b.h > a.w * a.h ? b : a)).scale : null;
+  if (list.length) return list.reduce((a, b) => (b.w * b.h > a.w * a.h ? b : a)).scale;
+  const views = [...doc.entitiesOf(layout).values()].filter((e): e is ViewEnt => e.type === 'view').sort((a, b) => a.id - b.id);
+  return (views.find((e) => e.look !== 'iso') ?? views[0])?.scale ?? null;
 }
 
 // ── Arkusze ─────────────────────────────────────────────────────────────────
@@ -91,8 +93,8 @@ export const viewportDraft = (rect: Rect, view: { scale: number; center: Vec }):
   type: 'viewport', p: v(rect.x + rect.w / 2, rect.y + rect.h / 2), w: rect.w, h: rect.h, ...view, hidden: [], border: false,
 });
 
-/** Nowy arkusz z jednym rzutem na całe pole, dopasowanym do modelu. */
-export function addLayout(doc: Drawing, tx: Transaction, info: Partial<Omit<Layout, 'id' | 'order'>> = {}): Layout {
+/** Nowy arkusz z jednym rzutem na całe pole, dopasowanym do modelu; fill = false zostawia go pustym. */
+export function addLayout(doc: Drawing, tx: Transaction, info: Partial<Omit<Layout, 'id' | 'order'>> = {}, fill = true): Layout {
   let n = doc.layouts.size + 1;
   while (freeName(doc, `Arkusz ${n}`) !== `Arkusz ${n}`) n++;
   const layout: Layout = {
@@ -101,7 +103,7 @@ export function addLayout(doc: Drawing, tx: Transaction, info: Partial<Omit<Layo
   };
   tx.setLayout(layout);
   const area = paperArea(layout.width, layout.height, layout.frame);
-  tx.add(viewportDraft(area, fitModel(doc, area)), layout.id);
+  if (fill) tx.add(viewportDraft(area, fitModel(doc, area)), layout.id);
   return layout;
 }
 

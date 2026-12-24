@@ -25,6 +25,7 @@ i wymaga otwarcia programu ze strony internetowej, bo przeglądarka nie pozwala 
 | Opis | wymiar liniowy, dopasowany, promienia, średnicy, kąta; kreskowanie z wyspami, skojarzone z obrysem; skala opisu |
 | Struktura | warstwy (kolor, typ, grubość, widoczność, blokada, druk), bloki z edycją w miejscu, właściwości |
 | Bryły 3D | widok 3D, wyciągnięcie i obrót obrysu, prostopadłościan, walec, kula, suma, różnica, część wspólna, przesuwanie w pionie i obrót w przestrzeni |
+| Rzuty brył | komplet w układzie europejskim na nowym arkuszu, krawędzie niewidoczne, osie, izometria, wymiary w prawdziwym rozmiarze; rzuty zmieniają się razem z bryłą |
 | Arkusze | kartki A4–A0 z ramką i tabelką, rzuty w różnych skalach, warstwy osobno w każdym rzucie, rysowanie na papierze |
 | Precyzja | przyciąganie do 9 rodzajów punktów, ortho, śledzenie biegunowe, siatka, współrzędne z klawiatury |
 | Pliki | własny format `.cadlite` z numerem wersji, DXF z arkuszami (zapis R2004, odczyt od R12 do R2018), PDF w skali, także wielostronicowy, STEP w obie strony, STL |
@@ -54,6 +55,7 @@ Zasady, których warto pilnować:
 - Kreskowanie pamięta obiekty obrysu (`assoc`). `Transaction.commit` przelicza je w tej samej transakcji (`src/document/hatch.ts`), więc cofają się razem z obrysem. Kopie tworzy `copyEntities`, bo przepina powiązania.
 - Edycja bloku (`src/document/blockEdit.ts`) jest częścią stanu rysunku, więc cofanie przechodzi przez jej początek i koniec.
 - Bryła (`solid`) trzyma dokładny kształt, gotową siatkę i macierz położenia. Wyświetlanie, przesuwanie, cofanie i zapis nie potrzebują silnika. Kopie dzielą jeden kształt.
+- Rzut bryły (`view`) mówi tylko, co i skąd widać. Linie liczy silnik, a `Projections` trzyma je pod kluczem z kształtów i położeń, poza historią cofania. `ViewUpdater` przelicza brakujące na otwartym arkuszu oraz przed zapisem i wydrukiem.
 - Komenda czeka na silnik przez `yield { kind: 'wait' }`. Esc porzuca wynik, a błąd silnika zostawia rysunek bez zmian.
 - `scripts/occt.ts` podmienia w loaderze silnika dwa miejsca, które składały kod w locie. Gdy nowa wersja pakietu nie pasuje, budowanie się zatrzymuje.
 - Zmiana struktury pliku podnosi `VERSION` w `src/io/native.ts` i dodaje migrację.
@@ -72,12 +74,15 @@ python scripts/check_dxf.py out/kontrola.dxf out/arkusz.png Kontrola
 ## Ograniczenia
 
 - Brak DWG, więzów, xref i skryptów.
-- W 3D nie ma jeszcze zaokrągleń i faz, rysowania na dowolnej ścianie, historii operacji ani rzutów z ukrytymi liniami. Na arkuszu bryła jest obrysem widzianym z góry.
+- W 3D nie ma jeszcze zaokrągleń i faz, rysowania na dowolnej ścianie ani historii operacji. W rzucie modelu bryła jest obrysem widzianym z góry; rzuty z ukrytymi liniami daje komenda RZUTY.
+- Rzuty brył nie pokazują przekrojów ani linii przenikania brył, których nie połączono. Siatki z DXF są w nich pomijane.
+- Wymiary na rzucie pokazują rozmiar z chwili wstawienia. Po zmianie bryły trzeba je przesunąć.
+- W DXF rzuty brył są zwykłymi liniami i łukami.
 - Do DXF bryły trafiają jako siatki. Dokładny kształt zachowują STEP i `.cadlite`. Siatki z DXF można oglądać i przesuwać, ale nie składać.
 - STEP wczytuje kształty bez nazw i kolorów. Zapis sprawdzono odczytem w Open CASCADE, a nie w innych programach.
 - Wstawienia bloków leżą na wysokości 0, także gdy w DXF są uniesione.
 - Wymiary i wzory linii mają w każdym rzucie tę samą wielkość na papierze. DXF tego nie zapisze: w innych programach wymiary mają wielkość z modelu.
-- Wymiary wstawia się w modelu, nie na arkuszu. Rzuty są prostokątne i nieobrócone.
+- Wymiary wstawia się w modelu albo na rzutach brył. Rzuty modelu są prostokątne i nieobrócone.
 - DXF sprawdzono na 3191 publicznych plikach (LibreDWG, LibreCAD, QCAD, ezdxf i inne) i w `ezdxf`, a nie w samym AutoCAD-zie.
 - Import pomija obrazy, bryły ACIS (3DSOLID), regiony, maski (WIPEOUT), tolerancje geometryczne i obiekty nakładek. Program wypisuje, co pominął. Binarnego DXF nie czyta.
 - Linie konstrukcyjne (XLINE, RAY) po wczytaniu mają długość rysunku, a multilinie, tabele i odnośniki są zwykłymi obiektami.

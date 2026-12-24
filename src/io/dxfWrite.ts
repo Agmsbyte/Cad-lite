@@ -268,6 +268,8 @@ class Writer {
   }
 
   private onPaper = false;
+  /** Numery obiektów, które powstają dopiero przy zapisie. */
+  private loose = -1e9;
 
   /** Obiekty arkusza: główne okno (wymagane przez format), rzuty, rysunek na papierze i ramka. */
   private sheet(s: SheetOut): void {
@@ -355,6 +357,8 @@ class Writer {
       // Rzuty zapisuje sheet(); poza arkuszem nie mają znaczenia.
       case 'viewport': return;
       case 'solid': this.mesh(e, owner); return;
+      // DXF nie zna naszych rzutów, więc trafiają do niego jako zwykłe linie i łuki papieru.
+      case 'view': (explode(e, this.doc.contextOf(space)) ?? []).forEach((d) => this.entity({ ...d, id: --this.loose } as Entity, owner, space)); return;
       case 'line': this.common('LINE', e, owner, 'AcDbLine'); this.pt(10, e.a); this.pt(11, e.b); return;
       case 'point': this.common('POINT', e, owner, 'AcDbPoint'); this.pt(10, e.p); return;
       case 'circle': this.common('CIRCLE', e, owner, 'AcDbCircle'); this.pt(10, e.c); this.real(40, e.r); return;
