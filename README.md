@@ -24,7 +24,7 @@ i wymaga otwarcia programu ze strony internetowej, bo przeglądarka nie pozwala 
 | Zmiany | przesuń, kopiuj, obróć, skaluj, lustro, utnij, wydłuż, odsuń, zaokrąglij, fazuj, szyk, połącz, rozbij, usuń, uchwyty |
 | Opis | wymiar liniowy, dopasowany, promienia, średnicy, kąta; kreskowanie z wyspami, skojarzone z obrysem; skala opisu |
 | Struktura | warstwy (kolor, typ, grubość, widoczność, blokada, druk), bloki z edycją w miejscu, właściwości |
-| Bryły 3D | widok 3D, wyciągnięcie i obrót obrysu, prostopadłościan, walec, kula, suma, różnica, część wspólna, przesuwanie w pionie i obrót w przestrzeni |
+| Bryły 3D | widok 3D, wyciągnięcie i obrót obrysu, prostopadłościan, walec, kula, suma, różnica, część wspólna, zaokrąglenia i fazy krawędzi, przesuwanie w pionie i obrót w przestrzeni |
 | Rzuty brył | komplet w układzie europejskim na nowym arkuszu, krawędzie niewidoczne, osie, izometria, wymiary w prawdziwym rozmiarze; rzuty zmieniają się razem z bryłą |
 | Arkusze | kartki A4–A0 z ramką i tabelką, rzuty w różnych skalach, warstwy osobno w każdym rzucie, rysowanie na papierze |
 | Precyzja | przyciąganie do 9 rodzajów punktów, ortho, śledzenie biegunowe, siatka, współrzędne z klawiatury |
@@ -74,7 +74,8 @@ python scripts/check_dxf.py out/kontrola.dxf out/arkusz.png Kontrola
 ## Ograniczenia
 
 - Brak DWG, więzów, xref i skryptów.
-- W 3D nie ma jeszcze zaokrągleń i faz, rysowania na dowolnej ścianie ani historii operacji. W rzucie modelu bryła jest obrysem widzianym z góry; rzuty z ukrytymi liniami daje komenda RZUTY.
+- W 3D nie ma jeszcze rysowania na dowolnej ścianie ani historii operacji: promienia gotowego zaokrąglenia nie da się zmienić, trzeba cofnąć i zrobić nowe.
+- Zaokrąglenie ma stały promień, a faza jest równa z obu stron krawędzi. Krawędzie brył w bloku zmienia się w edycji bloku. W rzucie modelu bryła jest obrysem widzianym z góry; rzuty z ukrytymi liniami daje komenda RZUTY.
 - Rzuty brył nie pokazują przekrojów ani linii przenikania brył, których nie połączono. Siatki z DXF są w nich pomijane.
 - Wymiary na rzucie pokazują rozmiar z chwili wstawienia. Po zmianie bryły trzeba je przesunąć.
 - W DXF rzuty brył są zwykłymi liniami i łukami.

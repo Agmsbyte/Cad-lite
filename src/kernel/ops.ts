@@ -63,6 +63,7 @@ class Runner {
       case 'union': return { shapes: [this.combine('union', job.a, job.b)] };
       case 'subtract': return { shapes: [this.combine('subtract', job.a, job.b)] };
       case 'intersect': return { shapes: [this.combine('intersect', job.a, job.b)] };
+      case 'fillet': case 'chamfer': return { shapes: [this.soften(job.op, job.a, job.edges, job.size)] };
       case 'project': return { projection: this.project(job.a, job.look) };
       case 'stepOut': return { text: this.stepOut(job.a, job.toMm) };
       case 'stepIn': return { shapes: this.stepIn(job.text, job.fromMm) };
@@ -194,19 +195,11 @@ class Runner {
 
   private mesh(shape: TopoDS_Shape): Omit<Shape, 'brep'> {
     const { oc, s } = this;
-    const box = s.use(new oc.Bnd_Box());
-    oc.BRepBndLib.Add(shape, box, false);
-    const [lo, hi] = [s.use(box.CornerMin()), s.use(box.CornerMax())];
-    const size = Math.hypot(hi.X() - lo.X(), hi.Y() - lo.Y(), hi.Z() - lo.Z());
-    const [sag, turn] = [Math.max(size * 5e-4, 1e-7), 0.15];
+    const { sag, turn } = this.detail(shape);
     s.use(new oc.BRepMesh_IncrementalMesh(shape, sag, false, turn, false));
 
     const pos: number[] = [];
     const idx: number[] = [];
-    const edges: number[][] = [];
-    const seen = new Set<string>();
-    const cell = Math.max(size * 1e-6, 1e-9);
-    const key = (e: readonly number[], i: number) => [e[i]!, e[i + 1]!, e[i + 2]!].map((x) => Math.round(x / cell)).join();
     for (const f of this.each(shape, 'FACE')) {
       const face = s.use(oc.TopoDS.Face(f));
       const loc = s.use(new oc.TopLoc_Location());
@@ -227,11 +220,35 @@ class Runner {
         idx.push(base + a, base + (flip ? c : b), base + (flip ? b : c));
         t.delete();
       }
+    }
+    return { pos: short(pos), idx, edges: this.edgesOf(shape).map((e) => e.line) };
+  }
+
+  /** Dokładność siatki i krawędzi dobrana do wielkości kształtu. */
+  private detail(shape: TopoDS_Shape): { size: number; sag: number; turn: number } {
+    const { oc, s } = this;
+    const box = s.use(new oc.Bnd_Box());
+    oc.BRepBndLib.Add(shape, box, false);
+    const [lo, hi] = [s.use(box.CornerMin()), s.use(box.CornerMax())];
+    const size = Math.hypot(hi.X() - lo.X(), hi.Y() - lo.Y(), hi.Z() - lo.Z());
+    return { size, sag: Math.max(size * 5e-4, 1e-7), turn: 0.15 };
+  }
+
+  /** Krawędzie kształtu razem z łamaną, pod którą zna je rysunek. Ten sam kształt daje zawsze ten sam wynik. */
+  private edgesOf(shape: TopoDS_Shape): { edge: TopoDS_Edge; line: number[] }[] {
+    const { oc, s } = this;
+    const { size, sag, turn } = this.detail(shape);
+    const cell = Math.max(size * 1e-6, 1e-9);
+    const key = (e: readonly number[], i: number) => [e[i]!, e[i + 1]!, e[i + 2]!].map((x) => Math.round(x / cell)).join();
+    const seen = new Set<string>();
+    const out: { edge: TopoDS_Edge; line: number[] }[] = [];
+    for (const f of this.each(shape, 'FACE')) {
+      const face = s.use(oc.TopoDS.Face(f));
       for (const x of this.each(face, 'EDGE')) {
-        const e = s.use(oc.TopoDS.Edge(x));
+        const edge = s.use(oc.TopoDS.Edge(x));
         // Szew walca to krawędź techniczna, a nie kształtu.
-        if (oc.BRep_Tool.Degenerated(e) || oc.BRep_Tool.IsClosed(e, face)) continue;
-        const curve = s.use(new oc.BRepAdaptor_Curve(e));
+        if (oc.BRep_Tool.Degenerated(edge) || oc.BRep_Tool.IsClosed(edge, face)) continue;
+        const curve = s.use(new oc.BRepAdaptor_Curve(edge));
         const points = s.use(new oc.GCPnts_TangentialDeflection(curve, turn, sag));
         const line: number[] = [];
         for (let i = 1; i <= points.NbPoints(); i++) { const p = points.Value(i); line.push(p.X(), p.Y(), p.Z()); p.delete(); }
@@ -240,12 +257,38 @@ class Runner {
         const p = curve.Value((curve.FirstParameter() + curve.LastParameter()) / 2);
         const id = [...[key(line, 0), key(line, line.length - 3)].sort(), key([p.X(), p.Y(), p.Z()], 0)].join('/');
         p.delete();
-        if (!seen.has(id)) { seen.add(id); edges.push(line); }
+        if (!seen.has(id)) { seen.add(id); out.push({ edge, line: short(line) }); }
       }
     }
-    // Dziewięć cyfr wystarcza do wyświetlania i skraca plik o połowę; dokładny kształt jest w BRep.
-    const short = (list: readonly number[]) => list.map((x) => Number(x.toPrecision(9)));
-    return { pos: short(pos), idx, edges: edges.map(short) };
+    return out;
+  }
+
+  // ── Zaokrąglenia i fazy ───────────────────────────────────────────────────
+
+  private soften(op: 'fillet' | 'chamfer', a: Placed, edges: readonly (readonly number[])[], size: number): Shape {
+    const { oc, s } = this;
+    if (!(size > 1e-9)) throw new KernelError(op === 'fillet' ? 'Promień musi być większy od zera' : 'Faza musi być większa od zera');
+    if (!edges.length) throw new KernelError('Wskaż co najmniej jedną krawędź');
+    if (!isSimilarity3(a.m)) throw new KernelError('Ta bryła jest rozciągnięta nierówno i nie nadaje się do tej operacji');
+    // Kształt zostaje w swoim układzie, więc wielkość przelicza się przez skalę położenia.
+    const local = size / Math.hypot(a.m[0], a.m[1], a.m[2]);
+    const shape = this.load(a.brep);
+    const known = this.edgesOf(shape);
+    const cell = this.detail(shape).size * 1e-6;
+    const same = (p: readonly number[], q: readonly number[]) => p.length === q.length && p.every((x, i) => Math.abs(x - q[i]!) <= Math.max(cell, Math.abs(x) * 1e-8));
+    const found = edges.map((line) => known.find((k) => same(k.line, line)));
+    if (found.some((e) => !e)) throw new KernelError('Nie znaleziono wskazanej krawędzi. Wskaż ją jeszcze raz');
+    let out: TopoDS_Shape | null = null;
+    try {
+      const make = s.use(op === 'fillet' ? new oc.BRepFilletAPI_MakeFillet(shape, oc.ChFi3d_FilletShape.ChFi3d_Rational) : new oc.BRepFilletAPI_MakeChamfer(shape));
+      for (const e of found) make.Add(local, e!.edge);
+      make.Build(this.progress());
+      if (make.IsDone()) out = s.use(make.Shape());
+    } catch { /* silnik zgłasza za duży promień wyjątkiem */ }
+    if (!out || out.IsNull() || !this.isValid(out) || !this.each(out, 'SOLID').next().value) {
+      throw new KernelError(op === 'fillet' ? 'Promień jest za duży dla wskazanych krawędzi. Zmniejsz go albo wskaż mniej krawędzi' : 'Faza jest za duża dla wskazanych krawędzi. Zmniejsz ją albo wskaż mniej krawędzi');
+    }
+    return this.solid(out);
   }
 
   // ── Rzut z ukrywaniem linii ───────────────────────────────────────────────
@@ -347,6 +390,9 @@ class Runner {
     return out;
   }
 }
+
+/** Dziewięć cyfr wystarcza do wyświetlania i skraca plik o połowę; dokładny kształt jest w BRep. */
+const short = (list: readonly number[]): number[] => list.map((x) => Number(x.toPrecision(9)));
 
 function positive(...sizes: number[]): void {
   if (sizes.some((x) => !(x > 1e-9))) throw new KernelError('Wymiar musi być większy od zera');

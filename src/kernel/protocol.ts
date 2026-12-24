@@ -21,6 +21,8 @@ export type Job =
   | { op: 'sphere'; r: number }
   /** subtract: od brył a odejmuje b; w pozostałych a i b liczą się razem. */
   | { op: 'union' | 'subtract' | 'intersect'; a: readonly Placed[]; b: readonly Placed[] }
+  /** Zaokrąglenie albo faza. edges to krawędzie z kształtu bryły, size w jednostkach rysunku; wynik zostaje w układzie bryły. */
+  | { op: 'fillet' | 'chamfer'; a: Placed; edges: readonly (readonly number[])[]; size: number }
   | { op: 'project'; a: readonly Placed[]; look: LookName }
   /** toMm i fromMm: ile milimetrów ma jednostka rysunku. */
   | { op: 'stepOut'; a: readonly Placed[]; toMm: number }

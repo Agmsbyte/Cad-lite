@@ -1,6 +1,6 @@
 import { type Vec, DEG, add, angleOf, dist, norm, mul, polar, sub } from '../geometry/vec';
 import type { Drawing, Transaction } from '../document/document';
-import type { Draft, Entity, EntityId } from '../document/types';
+import type { Draft, Entity, EntityId, SolidEnt } from '../document/types';
 import type { Job, JobResult } from '../kernel/protocol';
 import type { View } from './view';
 
@@ -16,8 +16,13 @@ export type Ask =
   | (AskBase & { kind: 'select' })
   | (AskBase & { kind: 'pick'; accept?: (e: Entity) => boolean; hint?: (e: Entity, p: Vec) => readonly Draft[] })
   | (AskBase & { kind: 'text' })
+  /** Krawędzie brył w widoku 3D; chosen są już wybrane. Wpisana liczba zmienia wielkość. */
+  | (AskBase & { kind: 'edge'; chosen: readonly EdgeRef[] })
   /** Komenda czeka na silnik 3D, a nie na użytkownika. */
   | (AskBase & { kind: 'wait'; task: Task });
+
+/** Krawędź bryły: numer w shape.edges. */
+export interface EdgeRef { readonly id: EntityId; readonly i: number }
 
 /** Zadanie w toku. Po cancel() wynik już nikogo nie interesuje. */
 export interface Task { readonly done: Promise<JobResult>; cancel(): void }
@@ -29,6 +34,7 @@ export type Answer =
   | { t: 'text'; s: string }
   | { t: 'pick'; e: Entity; p: Vec }
   | { t: 'enter' }
+  | { t: 'edge'; e: SolidEnt; i: number }
   | { t: 'done'; result: JobResult }
   | { t: 'failed'; message: string };
 
@@ -242,6 +248,11 @@ export class CommandManager {
     }
     const kw = matchKeyword(ask.keywords, text);
     if (kw) { this.answer({ t: 'key', key: kw.key }); return; }
+    if (ask.kind === 'edge') {
+      const n = parseNumber(text);
+      if (n !== null && n > 0) this.answer({ t: 'number', n }); else this.host.print('Wskaż krawędzie w widoku 3D albo wpisz wielkość większą od zera');
+      return;
+    }
     if (ask.kind === 'number') {
       const n = parseNumber(text);
       if (n === null || (ask.positive && n <= 0)) { this.host.print(ask.positive ? 'Podaj liczbę większą od zera' : 'Podaj liczbę'); return; }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { SolidEnt } from '../src/document/types';
 import { I3, type Mat3D, shift3 } from '../src/geometry/mat3d';
-import { Camera, hitSolid, onPlane, riseAt } from '../src/interaction/camera';
+import { Camera, hitEdge, hitSolid, onPlane, riseAt } from '../src/interaction/camera';
 import { boxShape } from './shapes';
 
 const cam = () => { const c = new Camera(); c.width = 800; c.height = 600; return c; };
@@ -61,6 +61,28 @@ describe('kamera 3D', () => {
     expect(hitSolid(c.ray({ x: 5, y: 5 }), list)).toBeNull();
     // Odbita bryła ma odwrócone trójkąty i też musi dać się wskazać.
     expect(hitSolid(c.ray(c.toScreen({ x: -5, y: 0, z: 15 })), [solid(4, [-1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0])])?.e.id).toBe(4);
+  });
+  it('wskazuje widoczną krawędź pod kursorem, a zasłoniętej nie', () => {
+    const c = cam();
+    c.scale = 10;
+    c.look('front');
+    const list = [solid(1), solid(2, shift3(0, 100, 0))];
+    // Z przodu pionowa krawędź x = 10 ma przed sobą tylko bryłę 1.
+    const hit = hitEdge(c, { ...c.toScreen({ x: 10, y: 0, z: 15 }), x: c.toScreen({ x: 10, y: 0, z: 15 }).x + 4 }, list, 8)!;
+    expect(hit.e.id).toBe(1);
+    const e = hit.e.shape.edges[hit.i]!;
+    expect([e[0], e[1], e[3], e[4]]).toEqual([10, 0, 10, 0]);
+    expect(hitEdge(c, c.toScreen({ x: 5, y: 0, z: 15 }), list, 8)).toBeNull();
+    // Krawędź za ścianą: z góry widać górne, a nie dolne.
+    c.look('top');
+    c.orbit(0, -30);
+    const low = c.toScreen({ x: 5, y: 20, z: 0 });
+    expect(hitEdge(c, low, [solid(1)], 4)).toBeNull();
+    const high = hitEdge(c, c.toScreen({ x: 5, y: 20, z: 30 }), [solid(1)], 4)!;
+    expect(high.e.shape.edges[high.i]!.filter((_, i) => i % 3 === 2)).toEqual([30, 30]);
+    // Siatka bez dokładnego kształtu nie ma krawędzi do zaokrąglenia.
+    const { brep: _, ...mesh } = boxShape(10, 20, 30);
+    expect(hitEdge(c, c.toScreen({ x: 5, y: 20, z: 30 }), [{ ...solid(1), shape: mesh }], 4)).toBeNull();
   });
   it('wysokość pokazana myszą liczy się wzdłuż pionu', () => {
     const c = cam();

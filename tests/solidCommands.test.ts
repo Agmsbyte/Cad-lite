@@ -189,6 +189,77 @@ describe('składanie i położenie', () => {
   });
 });
 
+describe('zaokrąglenia i fazy krawędzi', () => {
+  const cube = async (x = 0) => { type('BOX', `${x},0`, `${x + 10},10`, '10'); await done(); return solids().at(-1)!; };
+  const upright = (e: SolidEnt) => e.shape.edges.flatMap((l, i) => (l.length === 6 && Math.abs(l[2]! - l[5]!) > 1 ? [i] : []));
+  const edge = (e: SolidEnt, i: number) => cad.answer({ t: 'edge', e, i });
+  it('wskazane krawędzie, liczba zmienia promień, ponowne kliknięcie odznacza, jedno undo', async () => {
+    const c = await cube();
+    const m = c.m;
+    const before = save(doc);
+    type('FE', '2');
+    const [a, b] = upright(c);
+    edge(c, a!); edge(c, b!); edge(c, b!);
+    expect(cad.ask).toMatchObject({ kind: 'edge', chosen: [{ id: c.id, i: a }] });
+    type('');
+    await done();
+    expect(volumes()[0]! / (1000 - (1 - Math.PI / 4) * 40)).toBeCloseTo(1, 6);
+    expect(solids()[0]).toMatchObject({ id: c.id, m });
+    doc.undo();
+    expect(save(doc)).toBe(before);
+    // Następnym razem promień jest ten sam.
+    type('FE');
+    expect(cad.ask!.prompt).toContain('2');
+    cad.cancel();
+  });
+  it('faza na dwóch bryłach naraz i na wszystkich krawędziach jednej', async () => {
+    const [p, q] = [await cube(), await cube(50)];
+    type('CE', '1');
+    edge(p, upright(p)[0]!); edge(q, upright(q)[0]!);
+    type('');
+    await done();
+    expect(volumes().map((x) => Math.round(x * 1e4) / 1e4)).toEqual([995, 995]);
+    doc.undo();
+    type('FE', '1', 'W');
+    cad.answer({ t: 'pick', e: solids()[1]!, p: v(50, 0) });
+    expect((cad.ask as unknown as { chosen: unknown[] }).chosen).toHaveLength(12);
+    type('');
+    await done();
+    expect(volumes()[0]).toBeCloseTo(1000);
+    expect(volumes()[1]).toBeLessThan(980);
+  });
+  it('za duży promień zostawia bryły bez zmian, nawet gdy pierwsza się udała', async () => {
+    const [p, q] = [await cube(), await cube(50)];
+    const before = save(doc);
+    type('FE', '4.9');
+    edge(p, upright(p)[0]!);
+    for (const i of upright(q)) edge(q, i);
+    type('R', '6', '');
+    await done();
+    expect(save(doc)).toBe(before);
+    expect(log.at(-1)).toMatch(/za duży/);
+    expect(cad.active).toBeNull();
+  });
+  it('zwykłe zaokrąglenie wskazane na bryle podpowiada właściwą komendę', async () => {
+    const c = await cube();
+    for (const [cmd, hint] of [['F', 'FE'], ['CHA', 'CE']] as const) {
+      type(cmd);
+      cad.answer({ t: 'pick', e: c, p: v(0, 0) });
+      expect(cad.active).toBeNull();
+      expect(log.at(-1)).toContain(`komenda ${hint}`);
+    }
+  });
+  it('Enter bez krawędzi kończy, a brak brył jest wyjaśniony', async () => {
+    type('FE');
+    expect(cad.active).toBeNull();
+    expect(log.at(-1)).toMatch(/brył/);
+    await cube();
+    type('FE', '');
+    expect(cad.active).toBeNull();
+    expect(volumes()[0]).toBeCloseTo(1000);
+  });
+});
+
 describe('czekanie na silnik', () => {
   it('Esc porzuca wynik, nawet gdy silnik i tak skończy', async () => {
     let free = () => {};

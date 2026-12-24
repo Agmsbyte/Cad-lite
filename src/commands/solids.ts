@@ -9,7 +9,7 @@ import { canBound, outlineAt } from '../document/hatch';
 import { solidSize } from '../document/solid';
 import type { Draft, Entity, Shape, SolidEnt } from '../document/types';
 import { formatNumber } from '../document/dimension';
-import { type Answer, type Ask, type CommandContext, type CommandDef, type Script, askNumber, askObjects, askPoint, needPoint } from '../interaction/command';
+import { type Answer, type Ask, type CommandContext, type CommandDef, type EdgeRef, type Script, askEntity, askNumber, askObjects, askPoint, needPoint } from '../interaction/command';
 import { type Job, type Loop, type Placed, type Profile, isOval } from '../kernel/protocol';
 
 // ── Obrysy z rysunku ────────────────────────────────────────────────────────
@@ -182,6 +182,51 @@ const combine = (op: 'union' | 'intersect' | 'subtract', doing: string) => funct
   ctx.print(`Wynik: objętość ${formatNumber(shapes[0].volume ?? 0, 3).replace('.', ',')} ${ctx.doc.settings.units}³`);
 };
 
+// ── Krawędzie ───────────────────────────────────────────────────────────────
+
+const soften = (op: 'fillet' | 'chamfer') => function* (ctx: CommandContext): Script {
+  const { doc } = ctx;
+  const usable = (e: Entity): e is SolidEnt => e.type === 'solid' && !!e.shape.brep && doc.isEditable(e);
+  const solids = [...doc.entities.values()].filter(usable);
+  if (!solids.length) { ctx.print('Model nie ma brył z dokładnym kształtem. Utwórz bryłę albo wczytaj ją ze STEP'); return; }
+  ctx.ui('space-open');
+  const [word, key, label] = op === 'fillet' ? ['promień', 'R', 'Promień'] : ['faza', 'D', 'Długość fazy'];
+  const memory = `edge-${op}`;
+  let size = (ctx.vars[memory] as number) ?? 2;
+  let chosen: EdgeRef[] = [];
+  const shown = () => formatNumber(size, 4).replace('.', ',');
+  for (;;) {
+    const a = yield { kind: 'edge', prompt: `Wskaż krawędzie w widoku 3D (${word} ${shown()}${chosen.length ? `, wybrano ${chosen.length}` : ''})`, chosen, keywords: [{ key, label }, { key: 'W', label: 'Wszystkie' }] };
+    if (a.t === 'enter') break;
+    if (a.t === 'number') size = a.n;
+    else if (a.t === 'edge') {
+      const known = chosen.some((c) => c.id === a.e.id && c.i === a.i);
+      chosen = known ? chosen.filter((c) => c.id !== a.e.id || c.i !== a.i) : [...chosen, { id: a.e.id, i: a.i }];
+    } else if (a.t === 'key' && a.key === key) {
+      const n = yield* askNumber(label, { def: size, positive: true });
+      if (typeof n === 'number') size = n;
+    } else if (a.t === 'key') {
+      const hit = solids.length === 1 ? { e: solids[0]! } : yield* askEntity('Bryła, której wszystkie krawędzie obrobić', { accept: usable });
+      if (hit && typeof hit !== 'string' && hit.e.type === 'solid') {
+        const { id, shape } = hit.e;
+        chosen = [...chosen.filter((c) => c.id !== id), ...shape.edges.map((_, i) => ({ id, i }))];
+      }
+    }
+    ctx.vars[memory] = size;
+  }
+  // Wyniki trafiają do rysunku dopiero, gdy udały się wszystkie.
+  const ready: SolidEnt[] = [];
+  for (const id of new Set(chosen.map((c) => c.id))) {
+    const e = doc.entities.get(id) as SolidEnt;
+    const edges = chosen.filter((c) => c.id === id).map((c) => e.shape.edges[c.i]!);
+    const shapes = yield* compute(ctx, op === 'fillet' ? 'Zaokrąglam krawędzie' : 'Fazuję krawędzie', { op, a: placed(e), edges, size });
+    if (!shapes?.[0]) return;
+    ready.push({ ...e, shape: shapes[0] });
+  }
+  for (const e of ready) ctx.tx.replace(e);
+  if (ready.length) ctx.print(`${op === 'fillet' ? 'Zaokrąglono' : 'Sfazowano'} krawędzie: ${chosen.length}, ${word} ${shown()}`);
+};
+
 // ── Położenie w przestrzeni ─────────────────────────────────────────────────
 
 function* onlySolids(ctx: CommandContext): Generator<Ask, SolidEnt[], Answer> {
@@ -225,6 +270,8 @@ export const SOLIDS: readonly CommandDef[] = [
   { name: 'UNION', label: 'Suma brył', aliases: ['UNI', 'SUMA'], run: inModel(combine('union', 'Łączę bryły')) },
   { name: 'SUBTRACT', label: 'Różnica brył', aliases: ['SU', 'ROZNICA'], run: inModel(combine('subtract', 'Odejmuję bryły')) },
   { name: 'INTERSECT', label: 'Część wspólna brył', aliases: ['IN', 'ILOCZYN'], run: inModel(combine('intersect', 'Szukam części wspólnej')) },
+  { name: 'FILLETEDGE', label: 'Zaokrąglij krawędzie', aliases: ['FE', 'ZAOKR3D'], run: inModel(soften('fillet')) },
+  { name: 'CHAMFEREDGE', label: 'Fazuj krawędzie', aliases: ['CE', 'FAZA3D'], run: inModel(soften('chamfer')) },
   { name: 'MOVEZ', label: 'Przesuń bryłę w pionie', aliases: ['MZ', 'PRZESUNZ'], run: inModel(moveZ) },
   { name: 'ROTATE3D', label: 'Obróć bryłę w przestrzeni', aliases: ['R3', '3DROTATE'], run: inModel(rotate3) },
 ];

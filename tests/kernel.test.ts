@@ -105,6 +105,51 @@ describe('składanie', () => {
   });
 });
 
+describe('zaokrąglenia i fazy', () => {
+  const plate = () => make({ op: 'extrude', profiles: [profile(rect(0, 0, 100, 50), disc(30, 25, 10))], height: 20 });
+  const edge = (s: Shape, test: (e: readonly number[]) => boolean) => s.edges.filter(test);
+  /** Krawędź równoległa do osi z. */
+  const upright = (e: readonly number[]) => e.length === 6 && Math.abs(e[2]! - e[5]!) > 1;
+  const round = (e: readonly number[]) => e.length > 12;
+  const cut = (shape: Shape, op: 'fillet' | 'chamfer', edges: readonly (readonly number[])[], size: number) => make({ op, a: at(shape), edges, size });
+  it('ubytek objętości zgadza się ze wzorem dla prostej krawędzi', () => {
+    const c = cube();
+    const one = edge(c, upright).slice(0, 1);
+    near(cut(c, 'fillet', one, 2).volume!, 1000 - (1 - Math.PI / 4) * 4 * 10);
+    near(cut(c, 'chamfer', one, 2).volume!, 1000 - 2 * 10);
+    near(cut(c, 'fillet', edge(c, upright), 1).volume!, 1000 - 4 * (1 - Math.PI / 4) * 10);
+  });
+  it('faza na okrągłym otworze i zaokrąglenie wszystkich krawędzi', () => {
+    const p = plate();
+    const top = edge(p, (e) => round(e) && e[2]! > 19);
+    expect(top).toHaveLength(1);
+    near(cut(p, 'chamfer', top, 2).volume!, p.volume! - Math.PI * (10 * 4 + 8 / 3));
+    const c = cube();
+    // Kostka o zaokrąglonych krawędziach: rdzeń, ściany, ćwiartki walców i ósemki kul.
+    near(cut(c, 'fillet', c.edges, 2).volume!, 6 ** 3 + 6 * 36 * 2 + 12 * 6 * Math.PI + (32 / 3) * Math.PI);
+  });
+  it('kształt po zapisie w pliku nadal rozpoznaje swoje krawędzie, także po kolejnych operacjach', () => {
+    const c = JSON.parse(JSON.stringify(cut(cube(), 'fillet', edge(cube(), upright).slice(0, 1), 2))) as Shape;
+    const next = cut(c, 'chamfer', edge(c, (e) => e.length === 6 && Math.abs(e[0]! - e[3]!) > 9), 1);
+    expect(next.volume!).toBeLessThan(c.volume!);
+    expect(next.volume!).toBeGreaterThan(c.volume! - 4 * 5.5);
+  });
+  it('skala położenia dotyczy też promienia, a wynik zostaje w układzie bryły', () => {
+    const c = cube();
+    const s = make({ op: 'fillet', a: at(c, mul3(shift3(100, 0, 0), scale3(10))), edges: edge(c, upright).slice(0, 1), size: 20 });
+    near(s.volume!, 1000 - (1 - Math.PI / 4) * 4 * 10);
+    expect(Math.max(...s.pos)).toBeCloseTo(10);
+  });
+  it('za duży promień, zły rozmiar i obca krawędź dają zrozumiały błąd', () => {
+    const c = cube();
+    expect(() => cut(c, 'fillet', edge(c, upright), 6)).toThrow(/za duży/);
+    expect(() => cut(c, 'chamfer', edge(c, upright).slice(0, 1), 11)).toThrow(/za duż/);
+    expect(() => cut(c, 'fillet', edge(c, upright), 0)).toThrow(/większy od zera/);
+    expect(() => cut(c, 'fillet', [[1, 2, 3, 4, 5, 6]], 1)).toThrow(/krawędzi/);
+    expect(() => cut(c, 'fillet', [], 1)).toThrow(/Wskaż/);
+  });
+});
+
 describe('rzut z ukrywaniem linii', () => {
   const plate = () => at(make({ op: 'extrude', profiles: [profile(rect(0, 0, 100, 50), disc(30, 25, 10))], height: 20 }));
   const view = (a: Placed[], look: 'front' | 'top' | 'left' | 'iso' | 'bottom') => runJob(oc, { op: 'project', a, look }).projection!;

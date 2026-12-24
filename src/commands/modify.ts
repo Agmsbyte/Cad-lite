@@ -150,7 +150,7 @@ function cornerCmd(mode: 'fillet' | 'chamfer') {
     const accept = (e: Entity) => (e.type === 'line' || e.type === 'polyline') && doc.isEditable(e);
     for (;;) {
       const first = yield* askEntity(`Pierwszy bok (${what.toLowerCase()}: ${formatNumber(size(), 3)})`, {
-        accept, keywords: [mode === 'fillet' ? { key: 'R', label: 'Promień' } : { key: 'D', label: 'Długość' }, { key: 'P', label: 'Cała polilinia' }],
+        accept: (e) => accept(e) || e.type === 'solid', keywords: [mode === 'fillet' ? { key: 'R', label: 'Promień' } : { key: 'D', label: 'Długość' }, { key: 'P', label: 'Cała polilinia' }],
       });
       if (first === null) return;
       if (first === 'R' || first === 'D') {
@@ -168,6 +168,7 @@ function cornerCmd(mode: 'fillet' | 'chamfer') {
         return;
       }
       if (typeof first === 'string') continue;
+      if (first.e.type === 'solid') { ctx.print(`Krawędzie bryły ${mode === 'fillet' ? 'zaokrągla komenda FE' : 'fazuje komenda CE'}`); return; }
       const second = yield* askEntity('Drugi bok', { accept });
       if (!second || typeof second === 'string') return;
       const [a, b] = [first.e, second.e];

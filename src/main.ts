@@ -255,6 +255,7 @@ const actions: Record<string, () => void | Promise<void>> = {
   views: () => queueMicrotask(newViewSheet),
   sheet: () => newSheet(),
   space: () => toggleSpace(),
+  'space-open': () => queueMicrotask(() => { if (!space.visible) toggleSpace(); }),
   step: () => settleBlock(() => void saveStep()),
   stl: () => settleBlock(() => void saveStl()),
   layers: () => { document.body.classList.remove('no-panel'); savePrefs(); $('layers').scrollIntoView({ block: 'start' }); },
@@ -397,7 +398,7 @@ const GROUPS: [string, string[]][] = [
   ['Rysuj', ['LINE', 'PLINE', 'CIRCLE', 'ARC', 'RECTANG', 'POLYGON', 'ELLIPSE', 'POINT', 'HATCH', 'TEXT']],
   ['Wymiaruj', ['DIMLINEAR', 'DIMALIGNED', 'DIMRADIUS', 'DIMDIAMETER', 'DIMANGULAR']],
   ['Zmień', ['MOVE', 'COPY', 'ROTATE', 'SCALE', 'MIRROR', 'TRIM', 'EXTEND', 'OFFSET', 'FILLET', 'CHAMFER', 'ARRAY', 'JOIN', 'EXPLODE', 'ERASE']],
-  ['Bryły', ['EXTRUDE', 'REVOLVE', 'BOX', 'CYLINDER', 'SPHERE', 'UNION', 'SUBTRACT', 'INTERSECT', 'MOVEZ', 'ROTATE3D']],
+  ['Bryły', ['EXTRUDE', 'REVOLVE', 'BOX', 'CYLINDER', 'SPHERE', 'UNION', 'SUBTRACT', 'INTERSECT', 'FILLETEDGE', 'CHAMFEREDGE', 'MOVEZ', 'ROTATE3D']],
   ['Bloki', ['BLOCK', 'INSERT', 'BEDIT']],
   ['Arkusz', ['MVIEW', 'VIEWBASE']],
   ['Zmierz', ['DIST', 'AREA']],
@@ -581,4 +582,4 @@ if (!canvas.renderer) toast('Przeglądarka nie obsługuje WebGL2. Rysowanie dzia
 if (hot?.ready) hot.ready(start); else start(hot?.data);
 
 // Dostęp z konsoli do eksperymentów i testów w przeglądarce.
-Object.assign(globalThis, { cadlite: { doc, view, cad, selection, canvas, modes } });
+Object.assign(globalThis, { cadlite: { doc, view, cad, selection, canvas, space, modes } });

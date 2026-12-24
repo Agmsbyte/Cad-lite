@@ -107,6 +107,42 @@ export function hitSolid(ray: Ray, solids: Iterable<SolidEnt>): Hit | null {
   return best;
 }
 
+/** Krawędź bryły: numer w e.shape.edges. */
+export interface EdgeHit { e: SolidEnt; i: number }
+
+/** Widoczna krawędź najbliżej kursora, najdalej reach pikseli; blockers to wszystko, co może ją zasłaniać. Siatki bez dokładnego kształtu nie mają krawędzi do obróbki. */
+export function hitEdge(cam: Camera, s: Vec, solids: readonly SolidEnt[], reach: number, blockers: readonly SolidEnt[] = solids): EdgeHit | null {
+  const near: { e: SolidEnt; i: number; d: number; x: number; y: number; depth: number }[] = [];
+  for (const e of solids) {
+    if (!e.shape.brep) continue;
+    e.shape.edges.forEach((line, i) => {
+      let best: (typeof near)[number] | null = null;
+      let a = cam.toScreen(apply3(e.m, line[0]!, line[1]!, line[2]!));
+      for (let k = 3; k < line.length; k += 3) {
+        const b = cam.toScreen(apply3(e.m, line[k]!, line[k + 1]!, line[k + 2]!));
+        const [ux, uy] = [b.x - a.x, b.y - a.y];
+        const l2 = ux * ux + uy * uy;
+        // Krawędź widziana na wprost jest punktem; liczy się wtedy jej bliższy koniec.
+        const t = l2 > 1e-9 ? Math.max(0, Math.min(1, ((s.x - a.x) * ux + (s.y - a.y) * uy) / l2)) : a.depth > b.depth ? 0 : 1;
+        const [x, y] = [a.x + ux * t, a.y + uy * t];
+        const d = Math.hypot(s.x - x, s.y - y);
+        if (d <= reach && (!best || d < best.d)) best = { e, i, d, x, y, depth: a.depth + (b.depth - a.depth) * t };
+        a = b;
+      }
+      if (best) near.push(best);
+    });
+  }
+  // Przy prawie równej odległości wygrywa krawędź bliżej patrzącego.
+  near.sort((a, b) => (Math.abs(a.d - b.d) > 1.5 ? a.d - b.d : b.depth - a.depth));
+  for (const c of near) {
+    const front = hitSolid(cam.ray(c), blockers);
+    const b = box3(c.e);
+    const slack = Math.max(1.5 / cam.scale, Math.hypot(b.maxX - b.minX, b.maxY - b.minY, b.maxZ - b.minZ) * 2e-3);
+    if (!front || -front.t <= c.depth + slack) return { e: c.e, i: c.i };
+  }
+  return null;
+}
+
 /** Prosta promienia przecina prostopadłościan? Rzut jest równoległy, więc liczy się także to, co za płaszczyzną ekranu. */
 function crosses({ o, d }: Ray, b: Box3): boolean {
   let [lo, hi] = [-Infinity, Infinity];

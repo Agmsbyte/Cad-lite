@@ -2,10 +2,10 @@ import type { Drawing } from '../document/document';
 import type { Box3 } from '../document/solid';
 import { type PlacedSolid, placedSolids, spaceBox } from '../document/space';
 import type { Draft, Entity, EntityId } from '../document/types';
-import type { Vec3 } from '../geometry/mat3d';
+import { type Vec3, apply3 } from '../geometry/mat3d';
 import { type Vec, dist } from '../geometry/vec';
 import { formatNumber } from '../document/dimension';
-import { Camera, type Look, hitSolid, onPlane, riseAt } from '../interaction/camera';
+import { Camera, type EdgeHit, type Look, hitEdge, hitSolid, onPlane, riseAt } from '../interaction/camera';
 import type { CommandManager, Selection } from '../interaction/command';
 import { pickAt } from '../interaction/pick';
 import { PICK_PX, SNAPS, type SnapHit, constrain, findSnap, toGrid } from '../interaction/snap';
@@ -45,6 +45,7 @@ export class SpaceView {
   private snap: SnapHit | null = null;
   private rise: number | null = null;
   private hover: EntityId | null = null;
+  private edge: EdgeHit | null = null;
   private press: { at: Vec; last: Vec; mode: 'orbit' | 'pan'; button: number; moved: boolean } | null = null;
   private readonly touches = new Map<number, Vec>();
   private pinch: { d: number; c: Vec } | null = null;
@@ -153,8 +154,21 @@ export class SpaceView {
     if (this.sel.size <= 2000) this.sketch(this.sel.entities.filter(flat), 0, theme.select, 2);
     const hovered = this.hover === null || this.sel.ids.has(this.hover) ? undefined : this.doc.entities.get(this.hover);
     if (flat(hovered)) this.sketch([hovered], 0, theme.select, 3);
+    this.paintEdges(theme);
     if (this.screen) this.paintAsk(theme);
     this.paintAxes();
+  }
+
+  /** Krawędzie wybrane do obróbki i ta pod kursorem. */
+  private paintEdges(theme: Theme & { snap: string }): void {
+    const { ask } = this.cad;
+    if (ask?.kind !== 'edge') return;
+    const draw = (e: Entity | undefined, i: number, color: string, width: number) => {
+      const line = e?.type === 'solid' ? e.shape.edges[i] : undefined;
+      if (line && e?.type === 'solid') this.stroke(Array.from({ length: line.length / 3 }, (_, k) => apply3(e.m, line[k * 3]!, line[k * 3 + 1]!, line[k * 3 + 2]!)), color, width);
+    };
+    for (const c of ask.chosen) draw(this.doc.entities.get(c.id), c.i, theme.select, 4);
+    if (this.edge) draw(this.edge.e, this.edge.i, theme.snap, 4);
   }
 
   private paintAsk(theme: Theme & { snap: string }): void {
@@ -251,6 +265,7 @@ export class SpaceView {
     this.snap = null;
     this.rise = null;
     this.hover = null;
+    this.edge = null;
     const { ask } = this.cad;
     const ray = this.cam.ray(screen);
     const raw = onPlane(ray);
@@ -259,7 +274,8 @@ export class SpaceView {
       // Wartość zaokrąglona do tego, co na ekranie da się odróżnić.
       const step = 10 ** Math.floor(Math.log10(5 / this.cam.scale));
       this.rise = n === null ? null : Math.round(n / step) * step;
-    } else if (this.wantsPoint && raw) {
+    } else if (ask?.kind === 'edge') this.edge = this.pickEdge(screen);
+    else if (this.wantsPoint && raw) {
       const { modes, cam } = this;
       const scale = cam.scale * Math.max(0.3, Math.abs(cam.axes().back.z));
       const base = ask && (ask.kind === 'point' || ask.kind === 'number') ? (ask.base ?? null) : null;
@@ -296,6 +312,12 @@ export class SpaceView {
     return flat ? { e: flat, p: p! } : null;
   }
 
+  /** Tylko bryły rysunku: krawędzi bryły z bloku nie da się zmienić poza edycją bloku. */
+  private pickEdge(screen: Vec): EdgeHit | null {
+    const own = this.solids.filter((s) => s.owner === s.solid.id && this.doc.isEditable(s.solid)).map((s) => s.solid);
+    return hitEdge(this.cam, screen, own, this.touches.size ? 20 : 10, this.solids.map((s) => s.solid));
+  }
+
   private click(at: Vec, shift: boolean): void {
     this.track(at);
     const { cad, sel } = this;
@@ -305,6 +327,7 @@ export class SpaceView {
       else if (this.rise !== 0) cad.answer({ t: 'number', n: this.rise });
       return;
     }
+    if (ask?.kind === 'edge') { if (this.edge) cad.answer({ t: 'edge', e: this.edge.e, i: this.edge.i }); return; }
     if (this.wantsPoint) {
       if (!onPlane(this.cam.ray(at))) this.say('Z boku nie da się wskazać punktu na rysunku. Obróć widok albo wpisz współrzędne');
       else cad.click(this.cursor);
@@ -363,7 +386,7 @@ export class SpaceView {
       const [dx, dy] = [at.x - p.last.x, at.y - p.last.y];
       if (p.mode === 'orbit') this.cam.orbit(dx, dy); else this.cam.pan(dx, dy);
       p.last = at;
-      this.hover = null;
+      this.hover = this.edge = null;
       this.refresh();
     });
     c.addEventListener('pointerup', (e) => {
