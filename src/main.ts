@@ -22,6 +22,7 @@ import { ViewUpdater } from './interaction/viewUpdater';
 import { dxfPackage } from './io/dxfWrite';
 import { unzip, zip } from './io/zip';
 import { IMAGES, holdPictures } from './commands/images';
+import { UNDERLAYS, holdUnderlay } from './commands/underlay';
 import { baseName, fillPictures, missingPictures, swapPicture, withPictures } from './document/pictures';
 import { DEG, type Vec } from './geometry/vec';
 import { CommandManager, Selection } from './interaction/command';
@@ -36,6 +37,7 @@ import { saveFile } from './ui/files';
 import { type PictureSource, readPicture } from './ui/pictures';
 import { ICONS } from './ui/icons';
 import { Panel } from './ui/panel';
+import { choosePdf } from './ui/pdfDialog';
 import { openPlot, openSheetPlot, today } from './ui/plotDialog';
 
 const AUTOSAVE = 'cad-lite:autosave';
@@ -156,7 +158,10 @@ async function readPictures(files: readonly PictureSource[]): Promise<Picture[]>
 const sources = (files: readonly File[]): Promise<PictureSource[]> => Promise.all(files.map(async (f) => ({ name: f.name, data: new Uint8Array(await f.arrayBuffer()) })));
 
 /** Wybrane, upuszczone albo wklejone obrazy: najpierw uzupełniają brakujące pliki, a reszta czeka na wskazanie miejsca. */
-async function addPictures(files: readonly File[]): Promise<void> {
+async function addPictures(all: readonly File[]): Promise<void> {
+  const pdf = all.find((f) => PDF.test(f.name));
+  if (pdf) { await addPdf(pdf); return; }
+  const files = all;
   const found = await readPictures(await sources(files));
   if (!found.length) return;
   if (cad.active) cad.cancel();
@@ -168,6 +173,23 @@ async function addPictures(files: readonly File[]): Promise<void> {
   holdPictures(rest);
   cad.run('IMAGE');
 }
+
+const PDF = /\.pdf$/i;
+/** Okno wyboru strony i skali, a potem wskazanie miejsca na rysunku. */
+async function addPdf(file: File): Promise<void> {
+  if (cad.active) cad.cancel();
+  if (space.visible) toggleSpace();
+  const u = await choosePdf({ name: baseName(file.name), data: new Uint8Array(await file.arrayBuffer()) }, doc, (m) => { line.print(m); toast(m); });
+  if (!u) return;
+  holdUnderlay(u);
+  cad.run('PDFATTACH');
+}
+$<HTMLInputElement>('pdf-input').addEventListener('change', (e) => {
+  const input = e.target as HTMLInputElement;
+  const f = input.files?.[0];
+  input.value = '';
+  if (f) void addPdf(f);
+});
 
 /** Obraz, który użytkownik chce zastąpić innym plikiem. */
 let swap: Picture | null = null;
@@ -321,6 +343,7 @@ const actions: Record<string, () => void | Promise<void>> = {
   new: () => guard(() => { cad.cancel(); selection.clear(); places.clear(); emptyDrawing(doc); fileName.value = 'Bez nazwy'; savedAt = doc.revision; fit(); }),
   open: () => guard(() => $('file-input').click()),
   image: () => { swap = null; $('image-input').click(); },
+  pdf: () => $('pdf-input').click(),
   save: () => settleBlock(() => void saveDrawing()),
   dxf: () => settleBlock(async () => { await views.ready(); const list = dxfPackage(doc, title()); const saved = list.length > 1 ? await saveFile(`${title()}.zip`, zip(list)) : await saveFile(`${title()}.dxf`, list[0]!.data); const m = list.length > 1 && saved.startsWith('Zapisano') ? `${saved}: DXF i obrazy (${list.length - 1})` : saved; toast(placedSolids(doc).length ? `${m}. Bryły są w nim siatkami; dokładny kształt zapisuje STEP` : m); }),
   plot: () => settleBlock(async () => { await views.ready(); if (doc.layout) openSheetPlot(doc, title(), toast); else openPlot(doc, view, title(), toast); }),
@@ -346,7 +369,7 @@ function openHelp(): void {
       table('Jak podawać punkty', [['10,20', 'współrzędne X,Y'], ['@30,0', 'przesunięcie od ostatniego punktu'], ['@50<45', 'długość i kąt'], ['50', 'długość w kierunku kursora'], ['Enter, spacja', 'zatwierdza albo powtarza ostatnią komendę'], ['Esc', 'przerywa'], ["'ZOOM", 'uruchamia widok w trakcie innej komendy']]),
       table('Mysz i dotyk', [['Kółko', 'powiększa w miejscu kursora'], ['Środkowy przycisk', 'przesuwa kartkę'], ['Prawy przycisk', 'działa jak Enter'], ['Okno w prawo', 'zaznacza obiekty w całości w środku'], ['Okno w lewo', 'zaznacza także przecięte'], ['Dwuklik', 'otwiera blok, tekst albo widok w rzucie'], ['Dwa palce', 'przesuwają i powiększają']]),
       table('Klawisze', [['F3', 'przyciąganie do obiektów'], ['F7', 'siatka'], ['F8', 'ortho'], ['F9', 'skok do siatki'], ['F10', 'śledzenie biegunowe'], ['Ctrl+Z, Ctrl+Y', 'cofnij, ponów'], ['Ctrl+C, Ctrl+V', 'kopiuj, wklej'], ['Ctrl+A', 'zaznacz wszystko'], ['Delete', 'usuń zaznaczone']]),
-      table('Rysowanie', list(DRAW)), table('Obrazy', list(IMAGES)), table('Zmiany', list(MODIFY)), table('Bryły 3D', list([...SOLIDS, ...VIEWS])), table('Widok i pliki', list([...VIEW, ...SPACE]))),
+      table('Rysowanie', list(DRAW)), table('Obrazy i podkłady', list([...IMAGES, ...UNDERLAYS])), table('Zmiany', list(MODIFY)), table('Bryły 3D', list([...SOLIDS, ...VIEWS])), table('Widok i pliki', list([...VIEW, ...SPACE]))),
     h('div', { class: 'foot' },
       h('button', { type: 'button', class: 'btn', onclick: () => { box.close(); void actions['sample']!(); } }, 'Otwórz rysunek przykładowy'),
       h('button', { type: 'button', class: 'btn main', onclick: () => box.close() }, 'Zamknij')));
@@ -474,7 +497,7 @@ const GROUPS: [string, string[]][] = [
   ['Zmień', ['MOVE', 'COPY', 'ROTATE', 'SCALE', 'MIRROR', 'TRIM', 'EXTEND', 'OFFSET', 'FILLET', 'CHAMFER', 'ARRAY', 'JOIN', 'EXPLODE', 'ERASE']],
   ['Bryły', ['EXTRUDE', 'REVOLVE', 'BOX', 'CYLINDER', 'SPHERE', 'UNION', 'SUBTRACT', 'INTERSECT', 'FILLETEDGE', 'CHAMFEREDGE', 'MOVEZ', 'ROTATE3D']],
   ['Bloki', ['BLOCK', 'INSERT', 'BEDIT']],
-  ['Obraz', ['IMAGE', 'IMAGESCALE']],
+  ['Podkład', ['IMAGE', 'PDFATTACH', 'IMAGESCALE']],
   ['Arkusz', ['MVIEW', 'VIEWBASE', 'SECTIONVIEW']],
   ['Zmierz', ['DIST', 'AREA']],
 ];
@@ -615,7 +638,7 @@ const state = () => ({ name: fileName.value, data: save(doc), dirty: doc.revisio
 function autosave(): void {
   clearTimeout(saveTimer);
   saveTimer = window.setTimeout(() => {
-    if (doc.entitiesOf(MODEL).size > 30000) return;
+    if ([...doc.blocks.values()].reduce((n, b) => n + b.entities.length, doc.entitiesOf(MODEL).size) > 150_000) return;
     void keepDraft(AUTOSAVE, JSON.stringify(state()));
   }, 1200);
 }

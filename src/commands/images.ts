@@ -1,5 +1,6 @@
 import { imageDraft } from '../document/pictures';
-import type { Entity, ImageEnt, Picture } from '../document/types';
+import type { Entity, Picture } from '../document/types';
+import { UNDERLAY_LAYER, rescaleDashes } from '../document/underlay';
 import { transform } from '../document/entity';
 import { scaling } from '../geometry/mat';
 import { dist } from '../geometry/vec';
@@ -32,31 +33,39 @@ function* placeImages(ctx: CommandContext): Script {
   }
 }
 
-const isImage = (e: Entity): e is ImageEnt => e.type === 'image';
+/** Obrazy i strony PDF. Podkład wolno skalować mimo blokady warstwy, bo komenda dotyczy właśnie jego. */
+const isBackground = (e: Entity): boolean => e.type === 'image' || (e.type === 'insert' && e.layer === UNDERLAY_LAYER);
 
-/** Dopasowuje podkład do rysunku: znany wymiar na obrazie dostaje swoją prawdziwą długość. */
-function* calibrate(ctx: CommandContext): Script {
-  const { doc } = ctx;
-  const chosen = ctx.selection.entities.filter(isImage);
-  const all = [...doc.entities.values()].filter((e) => isImage(e) && doc.isEditable(e)) as ImageEnt[];
-  if (!all.length) { ctx.print('Nie ma tu obrazów, które można skalować'); return; }
-  let e = chosen.length === 1 ? chosen[0]! : all.length === 1 ? all[0]! : null;
-  if (!e) {
-    const hit = yield* askEntity('Wskaż krawędź obrazu', { accept: isImage });
-    if (!hit || typeof hit === 'string') return;
-    e = hit.e as ImageEnt;
-  }
-  if (!doc.isEditable(e)) { ctx.print('Warstwa obrazu jest zablokowana'); return; }
-  const a = yield* needPoint('Pierwszy koniec znanego wymiaru na obrazie');
+/** Pyta o znany wymiar na obiekcie i skaluje go tak, żeby miał prawdziwą długość. */
+export function* askTrueLength(ctx: CommandContext, e: Entity): Script {
+  const a = yield* needPoint('Pierwszy koniec znanego wymiaru');
   const b = yield* needPoint('Drugi koniec', { base: a, preview: (q) => [{ type: 'line', a, b: q }] });
   const now = dist(a, b);
   if (!now) return;
   const real = yield* askNumber('Prawdziwa długość', { positive: true, def: now });
   if (typeof real !== 'number' || real <= 0) return;
   ctx.tx.replace(transform(e, scaling(real / now, undefined, a)));
+  rescaleDashes(ctx.doc, ctx.tx, e, real / now);
+}
+
+/** Dopasowuje podkład do rysunku. */
+function* calibrate(ctx: CommandContext): Script {
+  const { doc } = ctx;
+  const usable = (e: Entity) => (isBackground(e) || ctx.selection.ids.has(e.id)) && (doc.isEditable(e) || (e.layer === UNDERLAY_LAYER && doc.isVisible(e) && doc.inScope(e)));
+  const chosen = ctx.selection.entities;
+  const all = [...doc.entities.values()].filter((e) => isBackground(e) && usable(e));
+  let e = chosen.length === 1 ? chosen[0]! : all.length === 1 ? all[0]! : null;
+  if (!e) {
+    if (!all.length) { ctx.print('Nie ma tu obrazu ani podkładu PDF, który można skalować'); return; }
+    const hit = yield* askEntity('Wskaż krawędź obrazu albo linię podkładu', { accept: (x) => isBackground(x) && usable(x) });
+    if (!hit || typeof hit === 'string') return;
+    e = hit.e;
+  }
+  if (!usable(e)) { ctx.print('Warstwa tego obiektu jest zablokowana'); return; }
+  yield* askTrueLength(ctx, e);
 }
 
 export const IMAGES: readonly CommandDef[] = [
   { name: 'IMAGE', label: 'Wstaw obraz', aliases: ['OBRAZ', 'IAT', 'IMAGEATTACH'], run: placeImages, keepOnCancel: true },
-  { name: 'IMAGESCALE', label: 'Skaluj obraz według wymiaru', aliases: ['KALIBRUJ'], run: calibrate },
+  { name: 'IMAGESCALE', label: 'Skaluj podkład według wymiaru', aliases: ['KALIBRUJ'], run: calibrate },
 ];

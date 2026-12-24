@@ -1,5 +1,6 @@
 import { type Vec, DEG, angleOf, dist, normAngle, sub } from '../geometry/vec';
 import { apply } from '../geometry/mat';
+import { heavyOutline } from '../document/blockIndex';
 import type { Drawing } from '../document/document';
 import { SCALES, fitModel, layoutFrame, viewportContext, viewportFactor, viewportRect, viewportsOf } from '../document/layout';
 import { type Draft, type Entity, MODEL, type ViewportEnt, type Picture } from '../document/types';
@@ -243,7 +244,7 @@ export class CanvasView {
       }
     } else if (!this.windowStart && !this.press?.panning && !this.hand && !this.adjust) {
       // Komendy mogą wskazywać tło edytowanego bloku (np. jako krawędź), ale zaznaczyć go nie można.
-      const accept = ask?.kind === 'pick' ? ask.accept : (e: Entity) => this.doc.inScope(e);
+      const accept = ask?.kind === 'pick' ? ask.accept : (e: Entity) => this.doc.isEditable(e);
       this.hover = pickAt(this.doc, raw, (this.touch ? 18 : PICK_PX) / this.view.scale, accept);
     }
     this.cursor = p;
@@ -445,7 +446,7 @@ export class CanvasView {
     const [a, b] = [this.windowStart!, this.view.toWorld(this.screen!)];
     this.windowStart = null;
     const box = { minX: Math.min(a.x, b.x), minY: Math.min(a.y, b.y), maxX: Math.max(a.x, b.x), maxY: Math.max(a.y, b.y) };
-    const ids = pickBox(this.doc, box, b.x >= a.x ? 'window' : 'crossing').filter((e) => this.doc.inScope(e)).map((e) => e.id);
+    const ids = pickBox(this.doc, box, b.x >= a.x ? 'window' : 'crossing').filter((e) => this.doc.isEditable(e)).map((e) => e.id);
     if (remove) this.sel.remove(ids); else if (ids.length) this.sel.add(ids);
     this.refresh();
   }
@@ -496,15 +497,15 @@ export class CanvasView {
 
     if (this.hover && !this.sel.ids.has(this.hover.id)) {
       g.globalAlpha = 0.45;
-      drawOnCanvas(g, view, this.doc, [this.hover], { ...look, color: c.select, width: 3 });
+      drawOnCanvas(g, view, this.doc, this.light([this.hover]), { ...look, color: c.select, width: 3 });
       g.globalAlpha = 1;
     }
     const ask = this.cad.ask;
     if (this.screen && ask?.kind === 'pick' && ask.hint && this.hover) {
       try { drawOnCanvas(g, view, this.doc, asEntities(ask.hint(this.hover, view.toWorld(this.screen))), { ...look, color: c.snap, width: 3 }); } catch { /* podpowiedź jest opcjonalna */ }
     }
-    if (this.grip) drawOnCanvas(g, view, this.doc, [this.grip.grip.move(this.cursor)], { ...look, color: c.select, width: 1.5 });
-    else if (this.screen && this.wantsPoint) drawOnCanvas(g, view, this.doc, asEntities(this.cad.preview(this.cursor)), { ...look, color: c.select, width: 1.5 });
+    if (this.grip) drawOnCanvas(g, view, this.doc, this.light([this.grip.grip.move(this.cursor)]), { ...look, color: c.select, width: 1.5 });
+    else if (this.screen && this.wantsPoint) drawOnCanvas(g, view, this.doc, this.light(asEntities(this.cad.preview(this.cursor))), { ...look, color: c.select, width: 1.5 });
 
     for (const { grip } of this.grips()) {
       const p = view.toScreen(grip.p);
@@ -583,6 +584,11 @@ export class CanvasView {
       g.restore();
     }
     drawOnCanvas(g, view, this.doc, sheet.frame, look);
+  }
+
+  /** Podgląd pod myszą odświeża się z każdym jej ruchem, więc zamiast tysięcy linii podkładu pokazuje jego obrys. */
+  private light(list: readonly Entity[]): Entity[] {
+    return list.map((e) => { const pts = heavyOutline(e, this.doc); return pts ? { ...e, type: 'polyline', closed: true, pts } as Entity : e; });
   }
 
   private paintCursor(): void {

@@ -7,7 +7,7 @@ import { DEFAULT_LAYER, type Entity, type EntityId, type ImageEnt, type Layout, 
 import type { Vec } from '../geometry/vec';
 import type { View } from '../interaction/view';
 import { decodePicture } from './bitmaps';
-import { faded, legible } from './colors';
+import { AREA_CONTRAST, faded, legible } from './colors';
 import { type DisplayContext, type Sink, type Style, display } from './display';
 
 /** desk i shadow: stół i cień kartki, gdy otwarty jest arkusz. */
@@ -165,7 +165,7 @@ class Batch implements Sink {
     readonly region: BBox, readonly ox: number, readonly oy: number, readonly scale: number,
     /** Region obejmuje cały rysunek. */
     readonly complete: boolean,
-    private readonly ink: (c: string, dim: boolean) => number,
+    private readonly ink: (c: string, dim: boolean, area?: boolean) => number,
   ) {}
 
   line(ax: number, ay: number, bx: number, by: number, style: Style): void {
@@ -185,7 +185,7 @@ class Batch implements Sink {
   }
 
   fill(coords: number[], indices: number[], style: Style, faint: boolean): void {
-    const c = this.ink(style.color, this.dim);
+    const c = this.ink(style.color, this.dim, true);
     const packed = faint ? ((c & 0xffffff) | (0x50 << 24)) >>> 0 : c;
     while (this.verts + indices.length > this.triColor.length) this.growTris();
     for (const j of indices) {
@@ -290,7 +290,7 @@ class Scene {
 
   constructor(
     private readonly gl: WebGL2RenderingContext, corner: WebGLBuffer, private readonly doc: Drawing,
-    private readonly ink: (c: string, dim: boolean) => number,
+    private readonly ink: (c: string, dim: boolean, area?: boolean) => number,
     /** Zapas wokół widoku, jako część jego rozmiaru. */
     private readonly margin: number,
   ) {
@@ -485,7 +485,7 @@ export class Renderer {
   private main!: Scene;
   private readonly windows = new Map<EntityId, Scene>();
   private palette = new Map<string, number>();
-  private inks = [new Map<string, number>(), new Map<string, number>()] as const;
+  private inks = [0, 1, 2, 3].map(() => new Map<string, number>());
   private theme!: Theme;
   /** Grubości linii w skali papieru; wyłączone = wszystkie włosowe. */
   showWeights = true;
@@ -519,11 +519,11 @@ export class Renderer {
   }
 
   /** Kolor obiektu dopasowany do tła; dim = wyblakły, poza edytowanym blokiem. */
-  private ink = (c: string, dim: boolean): number => {
-    const cache = this.inks[dim ? 1 : 0];
+  private ink = (c: string, dim: boolean, area = false): number => {
+    const cache = this.inks[(dim ? 1 : 0) + (area ? 2 : 0)]!;
     let n = cache.get(c);
     if (n === undefined) {
-      const shown = legible(c, this.theme.bg, this.theme.fg);
+      const shown = legible(c, this.theme.bg, this.theme.fg, area ? AREA_CONTRAST : undefined);
       cache.set(c, (n = this.rgba(dim ? faded(shown, this.theme.bg) : shown)));
     }
     return n;

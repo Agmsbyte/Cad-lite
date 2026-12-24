@@ -3,6 +3,7 @@ import { type Curve, closestPoint, closestT, distanceTo, isFull, tangentPoints }
 import { intersect } from '../geometry/intersect';
 import { type Vec, add, angleOf, dist, mul, normAngle, polar, projectT, lerp, sub } from '../geometry/vec';
 import type { Drawing } from '../document/document';
+import { partsNear } from '../document/blockIndex';
 import { curvesOf } from '../document/entity';
 import { type SnapHit, type SnapKind, fixedPoints } from '../document/points';
 
@@ -26,10 +27,13 @@ export function findSnap(doc: Drawing, cursor: Vec, scale: number, opt: SnapOpti
   const { modes, base } = opt;
   if (!modes.size) return null;
   const r = SNAP_PX / scale;
+  const area = inflate({ minX: cursor.x, minY: cursor.y, maxX: cursor.x, maxY: cursor.y }, r);
   const near = doc
-    .search(inflate({ minX: cursor.x, minY: cursor.y, maxX: cursor.x, maxY: cursor.y }, r))
+    .search(area)
     .filter((e) => doc.isVisible(e) && !opt.exclude?.has(e.id))
-    .slice(-150);
+    .slice(-150)
+    // Z dużego bloku wystarczą części pod kursorem.
+    .flatMap((e) => (e.type === 'insert' ? partsNear(e, area, doc)?.slice(-300) ?? [e] : [e]));
 
   let best: SnapHit | null = null;
   let bestScore = Infinity;

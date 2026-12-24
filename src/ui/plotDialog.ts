@@ -13,7 +13,7 @@ export const today = (): string => { const d = new Date(); return `${d.getFullYe
 const memory = { paper: 'A3', landscape: true, mono: false, frame: true, author: '', area: 'all' };
 
 /** Rysuje stronę wydruku na płótnie podglądu. */
-function drawPage(canvas: HTMLCanvasElement, page: Page, bitmaps: Bitmaps): void {
+export function drawPage(canvas: HTMLCanvasElement, page: Page, bitmaps: Bitmaps): void {
   const w = 1100;
   const k = w / page.width;
   canvas.width = w;

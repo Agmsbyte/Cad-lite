@@ -9,6 +9,9 @@ function luminance(rgb: readonly number[]): number {
 
 const contrast = (a: number, b: number): number => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
 
+/** Pole widać już przy małej różnicy jasności; cienka linia potrzebuje trzykrotnej. */
+export const AREA_CONTRAST = 1.2;
+
 /** Kolor obiektu, który podczas edycji bloku jest tylko tłem. */
 export function faded(color: string, bg: string): string {
   const [a, b] = [channels(color), channels(bg)];

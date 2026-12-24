@@ -1,6 +1,7 @@
 import type { Plugin } from 'vite';
 import { defineConfig } from 'vitest/config';
 import { engine } from './scripts/occt';
+import { pdfReader } from './scripts/pdfjs';
 
 /** Wkleja skrypt i style do index.html. Jeden plik działa po dwukrotnym kliknięciu, bez serwera. */
 const singleFile = (): Plugin => ({
@@ -25,7 +26,7 @@ const singleFile = (): Plugin => ({
 
 export default defineConfig({
   base: './',
-  plugins: [singleFile(), engine()],
+  plugins: [singleFile(), engine(), pdfReader()],
   build: { target: 'es2022', minify: false, modulePreload: false },
   test: { include: ['tests/**/*.test.ts'] },
 });

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Cad-lite</title>
-<meta name="claude:search" content="Edytor CAD 2D i 3D w przeglądarce, w stylu AutoCAD LT i LibreCAD. Rysujesz linie, polilinie, okręgi i łuki, dodajesz wymiary, kreskowanie i bloki, pracujesz na warstwach i z linią komend. Składasz arkusze z rzutami w różnych skalach, czytasz i zapisujesz DXF, drukujesz do PDF. Biała kartka, bordowy pasek, z boku narzędzia i warstwy.">
+<meta name="claude:search" content="Edytor CAD 2D i 3D w przeglądarce, w stylu AutoCAD LT i LibreCAD. Rysujesz linie, polilinie, okręgi i łuki, dodajesz wymiary, kreskowanie i bloki, pracujesz na warstwach i z linią komend. Składasz arkusze z rzutami w różnych skalach, wstawiasz zdjęcia i podkłady PDF, czytasz i zapisujesz DXF, drukujesz do PDF. Biała kartka, bordowy pasek, z boku narzędzia i warstwy.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
@@ -43,10 +43,12 @@
 </section>
 <footer id="status"></footer>
 <dialog id="plot" aria-labelledby="plot-title"></dialog>
+<dialog id="pdf" aria-labelledby="pdf-title"></dialog>
 <dialog id="help" aria-labelledby="help-title"></dialog>
 <dialog id="confirm" aria-labelledby="confirm-title"></dialog>
-<input id="file-input" type="file" accept=".cadlite,.kreska,.json,.dxf,.step,.stp,.zip,image/*" multiple hidden>
-<input id="image-input" type="file" accept="image/*,.svg" multiple hidden>
+<input id="file-input" type="file" accept=".cadlite,.kreska,.json,.dxf,.step,.stp,.zip,.pdf,image/*" multiple hidden>
+<input id="image-input" type="file" accept="image/*,.svg,.pdf" multiple hidden>
+<input id="pdf-input" type="file" accept=".pdf,application/pdf" hidden>
 <script type="module" src="/src/main.ts"></script>
 </body>
 </html>

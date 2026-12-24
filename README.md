@@ -15,6 +15,7 @@ npm run dev
 Obok leży silnik brył (`occt.js` i `occt.wasm`, 23 MB, ok. 7 MB po kompresji). Wczytuje się przy pierwszej operacji 3D
 i wymaga otwarcia programu ze strony internetowej, bo przeglądarka nie pozwala na to plikom z dysku.
 `npm test` uruchamia testy.
+Folder `pdf` to czytnik pdf.js (3 MB, na początek pobiera się ok. 0,6 MB po kompresji). Wczytuje się przy pierwszym pliku PDF, a sam plik nie opuszcza przeglądarki.
 
 ## Co działa
 
@@ -28,6 +29,7 @@ i wymaga otwarcia programu ze strony internetowej, bo przeglądarka nie pozwala 
 | Rzuty brył | komplet w układzie europejskim na nowym arkuszu, krawędzie niewidoczne, osie, izometria, przekroje z kreskowaniem i oznaczeniem A–A, wymiary w prawdziwym rozmiarze; rzuty zmieniają się razem z bryłą |
 | Arkusze | kartki A4–A0 z ramką i tabelką, rzuty w różnych skalach, warstwy osobno w każdym rzucie, rysowanie na papierze |
 | Precyzja | przyciąganie do 9 rodzajów punktów, ortho, śledzenie biegunowe, siatka, współrzędne z klawiatury |
+| Podkłady PDF | strona jako linie, łuki i teksty, do których działa przyciąganie, albo jako obraz (skany); skala z opisu na rysunku, z listy albo według znanego wymiaru; jeden obiekt na zablokowanej warstwie |
 | Obrazy | podkład do obrysowania i logotyp na arkuszu: z pliku, przeciągnięte albo ze schowka (PNG, JPEG, WebP, GIF, SVG); skalowanie według znanego wymiaru, wyblaknięcie, przezroczystość; w PDF w pełnej jakości |
 | Pliki | własny format `.cadlite` z numerem wersji, DXF z arkuszami, a z obrazami jako ZIP (zapis R2004, odczyt od R12 do R2018), PDF w skali, także wielostronicowy, STEP w obie strony, STL |
 
@@ -55,6 +57,9 @@ Zasady, których warto pilnować:
 - Ekran, podgląd, PDF i DXF korzystają z tych samych funkcji `display` i `dimShape`, więc pokazują to samo.
 - Kreskowanie pamięta obiekty obrysu (`assoc`). `Transaction.commit` przelicza je w tej samej transakcji (`src/document/hatch.ts`), więc cofają się razem z obrysem. Kopie tworzy `copyEntities`, bo przepina powiązania.
 - Wymiar pamięta obiekty, na których stoją jego punkty (`links`). W modelu przenosi go ta sama transakcja (`src/document/dimLinks.ts`). Na rzucie robi to `Drawing.followViews` poza historią cofania, bo linie rzutów też są poza nią.
+- `src/io/pdfRead.ts` wykonuje operatory strony, które podaje pdf.js, i zapisuje je jako obiekty: krzywe zamienia na łuki, cienkie pola na linie, przycięcia i desenie na gotową geometrię. Nie zna przeglądarki, więc testy uruchamiają go w Node. Czytnik działa w osobnym wątku, który można przerwać (`src/ui/pdfClient.ts`).
+- Podkład jest zwykłym blokiem. Przyciąganie i wskazywanie w dużych blokach korzysta z indeksu (`src/document/blockIndex.ts`), więc 100 tysięcy linii nie spowalnia myszy.
+- Obiektów z zablokowanej warstwy nie da się zaznaczyć na rysunku, ale nadal działa do nich przyciąganie.
 - Dane obrazu (`Picture`) są wspólne dla kopii i zapisują się raz. `src/io/pictureFile.ts` usuwa z pliku metadane, w tym miejsce zrobienia zdjęcia, i przygotowuje obraz do PDF. Formaty inne niż PNG i JPEG przerabia przeglądarka (`src/ui/pictures.ts`).
 - Kopia robocza większa niż pamięć `localStorage` przechodzi do IndexedDB (`src/ui/draft.ts`).
 - Edycja bloku (`src/document/blockEdit.ts`) jest częścią stanu rysunku, więc cofanie przechodzi przez jej początek i koniec.
@@ -91,7 +96,9 @@ python scripts/check_dxf.py out/kontrola.dxf out/arkusz.png Kontrola
 - Wymiary wstawia się w modelu albo na rzutach brył. Rzuty modelu są prostokątne i nieobrócone.
 - DXF sprawdzono na 3191 publicznych plikach (LibreDWG, LibreCAD, QCAD, ezdxf i inne) i w `ezdxf`, a nie w samym AutoCAD-zie.
 - DXF trzyma obrazy w osobnych plikach. Program zapisuje je razem jako ZIP, a przy otwieraniu samego DXF mówi, których brakuje. Nie czyta plików TIFF; pasuje za to ten sam obraz zapisany jako PNG albo JPEG. Przycięte obrazy wczytuje w całości.
-- Obrazy leżą zawsze pod rysunkiem, a w widoku 3D widać tylko ich obrys. Na ekranie mają najwyżej 4096 pikseli, w pliku i PDF pełną rozdzielczość. Podkładów PDF jeszcze nie ma.
+- Obrazy leżą zawsze pod rysunkiem, a w widoku 3D widać tylko ich obrys. Na ekranie mają najwyżej 4096 pikseli, w pliku i PDF pełną rozdzielczość.
+- Podkład PDF w postaci linii nie pokazuje cieniowań, masek przezroczystości ani tekstów w alfabetach, których nie ma czcionka programu. Okno wstawiania wypisuje, czego brakuje; wszystko pokazuje „Obraz strony”. Teksty mają krój programu z szerokością z PDF. Pola półprzezroczyste zostają obrysem, żeby nie zasłaniały planu. Plików z hasłem program nie otwiera.
+- Zamianę PDF na linie sprawdzono na 1134 plikach testowych pdf.js i 131 rysunkach z publicznych DXF, porównując obraz z `pdftoppm`.
 - Import pomija bryły ACIS (3DSOLID), regiony, maski (WIPEOUT), tolerancje geometryczne i obiekty nakładek. Program wypisuje, co pominął. Binarnego DXF nie czyta.
 - Linie konstrukcyjne (XLINE, RAY) po wczytaniu mają długość rysunku, a multilinie, tabele i odnośniki są zwykłymi obiektami.
 - Gdy wymiar w pliku ma inny zapis niż w programie (stopy i cale, tolerancje), zostaje tekst z pliku i nie zmienia się razem z geometrią.
@@ -108,4 +115,5 @@ python scripts/check_dxf.py out/kontrola.dxf out/arkusz.png Kontrola
 
 [MIT](LICENSE). Program korzysta z bibliotek `rbush` (MIT), `earcut` (ISC) i `quickselect` (ISC).
 Silnik brył to Open CASCADE Technology w wydaniu `replicad-opencascadejs` (LGPL 2.1 z wyjątkiem Open CASCADE). Leży w osobnych plikach, które można podmienić; `occt-LICENSE.txt` zawiera jego licencję i opis zmian.
+Czytnik PDF to pdf.js fundacji Mozilla (Apache 2.0), dołączony bez zmian; `pdf/LICENSE.txt` zawiera jego licencję oraz licencje dekoderów i czcionek.
 Kształty liter: Hershey Simplex, A. V. Hershey, U.S. National Bureau of Standards.

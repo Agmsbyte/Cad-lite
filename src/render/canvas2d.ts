@@ -2,7 +2,7 @@ import type { Entity, Picture } from '../document/types';
 import { type Vec, add } from '../geometry/vec';
 import { paintBitmap } from './bitmaps';
 import type { Camera } from './renderer';
-import { legible } from './colors';
+import { AREA_CONTRAST, legible } from './colors';
 import { type DisplayContext, type Sink, display } from './display';
 
 /** Rysuje obiekty na zwykłym płótnie: podgląd komend i tryb awaryjny bez WebGL2. */
@@ -19,7 +19,7 @@ export function drawOnCanvas(
   g.lineJoin = 'round';
   const x = (n: number) => (n - view.center.x) * view.scale + view.width / 2;
   const y = (n: number) => view.height / 2 - (n - view.center.y) * view.scale;
-  const ink = (c: string) => legible(c, style.bg, style.fg);
+  const ink = (c: string, min?: number) => legible(c, style.bg, style.fg, min);
   const sink: Sink = {
     line(ax, ay, bx, by, s) {
       const c = style.color ?? ink(s.color);
@@ -30,7 +30,7 @@ export function drawOnCanvas(
     },
     fill(coords, indices, s, faint) {
       flush();
-      g.fillStyle = style.color ?? ink(s.color);
+      g.fillStyle = style.color ?? ink(s.color, AREA_CONTRAST);
       g.globalAlpha = faint ? 0.3 : 1;
       g.beginPath();
       for (let i = 0; i < indices.length; i += 3) {

@@ -3,6 +3,7 @@ import { curveTouchesBox, insideLoops } from '../geometry/clip';
 import { distanceTo, flattenPath } from '../geometry/curves';
 import type { Vec } from '../geometry/vec';
 import type { Drawing } from '../document/document';
+import { partsNear } from '../document/blockIndex';
 import { curvesOf } from '../document/entity';
 import { textBox } from '../document/strokeFont';
 import { dimShape } from '../document/dimension';
@@ -13,6 +14,10 @@ const hatchLoops = (e: HatchEnt, tol: number) => e.loops.map((l) => flattenPath(
 /** Odległość od obiektu; wnętrze tekstu i kreskowania liczy się jako trafienie. */
 export function distanceToEntity(e: Entity, p: Vec, doc: Drawing, r: number): number {
   if (e.type === 'point') return Math.hypot(e.p.x - p.x, e.p.y - p.y);
+  if (e.type === 'insert') {
+    const parts = partsNear(e, inflate({ minX: p.x, minY: p.y, maxX: p.x, maxY: p.y }, r), doc);
+    if (parts) return parts.reduce((d, x) => Math.min(d, distanceToEntity(x, p, doc, r)), Infinity);
+  }
   let d = Infinity;
   for (const c of curvesOf(e, doc, r * 0.05)) d = Math.min(d, distanceTo(c, p));
   if (e.type === 'text' && insideLoops(p, [textBox(e)])) return Math.min(d, r * 0.4);
@@ -41,7 +46,8 @@ export function pickBox(doc: Drawing, box: BBox, mode: 'window' | 'crossing'): E
     if (containsBox(box, doc.boxOf(e.id)!)) return true;
     if (mode === 'window') return false;
     if (e.type === 'point') return true;
-    if (curvesOf(e, doc).some((c) => curveTouchesBox(c, box))) return true;
+    const parts = e.type === 'insert' ? partsNear(e, box, doc) : null;
+    if ((parts ?? [e]).some((x) => curvesOf(x, doc).some((c) => curveTouchesBox(c, box)))) return true;
     return e.type === 'hatch' && insideLoops({ x: box.minX, y: box.minY }, hatchLoops(e, 0.1));
   });
 }

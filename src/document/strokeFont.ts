@@ -82,8 +82,10 @@ function build(ch: string): Glyph {
   const plain = ch.normalize('NFD')[0]!;
   if (plain !== ch && GLYPHS[plain]) return glyph(plain);
   // Nieznany znak widać jako ramkę, zamiast żeby cicho znikał.
-  return parse('16|3 0 3 21 13 21 13 0 3 0');
+  return (unknown ??= parse('16|3 0 3 21 13 21 13 0 3 0'));
 }
+let unknown: Glyph | undefined;
+export const hasGlyph = (ch: string): boolean => { const g = glyph(ch); return g !== unknown; };
 
 export function glyph(ch: string): Glyph {
   let g = cache.get(ch);
