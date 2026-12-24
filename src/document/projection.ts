@@ -1,21 +1,33 @@
-import { type Curve, type Seg, lengthOf, seg } from '../geometry/curves';
-import { compose, scaling, translation } from '../geometry/mat';
+import { type BBox, emptyBox, inflate, union } from '../geometry/bbox';
+import { type Curve, type Seg, curveBox, lengthOf, seg } from '../geometry/curves';
+import { type Mat, apply, compose, scaling, translation } from '../geometry/mat';
 import { type Mat3D, isSimilarity3 } from '../geometry/mat3d';
 import { chains } from '../geometry/tidy';
-import { type Vec, add, mul, norm, sub } from '../geometry/vec';
+import { type Vec, add, dot, len, mul, norm, perp, sub, v } from '../geometry/vec';
 import type { Drawing } from './document';
 import { curveToDraft, transformCurve } from './entity';
-import { project } from './looks';
+import { frameOf, project } from './looks';
 import { box3 } from './solid';
+import { textWidth } from './strokeFont';
 import { type PlacedSolid, placedSolids } from './space';
 import { type Draft, type EntityId, type Projection, type Shape, UNIT_MM, type ViewEnt } from './types';
 
 /** Linie rzutu na papierze, w milimetrach. */
-export interface ViewLines { readonly visible: readonly Curve[]; readonly hidden: readonly Curve[]; readonly axes: readonly Curve[] }
+export interface ViewLines {
+  readonly visible: readonly Curve[]; readonly hidden: readonly Curve[]; readonly axes: readonly Curve[];
+  /** Linie oznaczeń przekrojów, które prowadzą przez ten rzut. */
+  readonly marks: readonly Curve[];
+  /** Sam rzut oraz rzut razem z oznaczeniami i podpisem. */
+  readonly body: BBox; readonly box: BBox;
+}
+
+/** Wygląd oznaczenia przekroju w milimetrach papieru, według ISO 128. */
+const MARK = { over: 4, thick: 7, shaft: 10, head: 3.5, letter: 5 };
 
 /** Tyle wystaje oś poza kształt. */
 const AXIS_OVER = 3;
 const KEEP = 300;
+const NONE: readonly ViewEnt[] = [];
 
 /**
  * Pamięć gotowych linii rzutów. Kluczem jest to, co widać (kształty, położenia i kierunek), a nie sam rzut,
@@ -25,7 +37,8 @@ export class Projections {
   private readonly known = new Map<string, Projection>();
   /** Ostatnie pokazane linie; zostają na ekranie, dopóki silnik nie policzy nowych. */
   private readonly shown = new Map<EntityId, Projection>();
-  private readonly made = new WeakMap<ViewEnt, { from: Projection | null; mm: number; lines: ViewLines; drafts: Draft[] }>();
+  private readonly made = new WeakMap<ViewEnt, { from: Projection | null; mm: number; tag: string; cutters: readonly ViewEnt[]; lines: ViewLines; drafts: Draft[] }>();
+  private family: Map<EntityId, ViewEnt[]> | null = null;
   private readonly shapes = new WeakMap<Shape, number>();
   private count = 0;
   private solids: PlacedSolid[] | null = null;
@@ -34,7 +47,9 @@ export class Projections {
   constructor(private readonly doc: Drawing) {}
 
   /** Model się zmienił: bryły trzeba przejrzeć od nowa przy najbliższym pytaniu. */
-  touch(): void { this.solids = null; this.keys = new WeakMap(); }
+  touch(): void { this.solids = null; this.keys = new WeakMap(); this.family = null; }
+  /** Zmienił się rzut na arkuszu: oznaczenia przekrojów mogły trafić gdzie indziej. */
+  touchSheets(): void { this.family = null; }
   clear(): void { this.touch(); this.known.clear(); this.shown.clear(); }
 
   private all(e: ViewEnt): PlacedSolid[] {
@@ -55,7 +70,7 @@ export class Projections {
     let key = this.keys.get(e);
     if (key === undefined) {
       const id = (s: Shape) => { let n = this.shapes.get(s); if (!n) this.shapes.set(s, n = ++this.count); return n; };
-      key = `${e.look}|${this.all(e).filter((s) => s.solid.shape.brep).map((s) => `${id(s.solid.shape)}:${s.solid.m.join()}`).join('|')}`;
+      key = `${e.section ? JSON.stringify([e.section.right, e.section.up, e.section.back, e.section.through]) : e.look}|${this.all(e).filter((s) => s.solid.shape.brep).map((s) => `${id(s.solid.shape)}:${s.solid.m.join()}`).join('|')}`;
       this.keys.set(e, key);
     }
     return key;
@@ -73,15 +88,32 @@ export class Projections {
     return [...layouts].flatMap((id) => [...this.doc.entitiesOf(id).values()].filter((e): e is ViewEnt => e.type === 'view' && !this.current(e)));
   }
 
+  /** Przekroje poprowadzone przez dany rzut. */
+  cutters(id: EntityId): readonly ViewEnt[] {
+    if (!this.family) {
+      this.family = new Map();
+      for (const l of this.doc.layouts.keys()) for (const e of this.doc.entitiesOf(l).values()) if (e.type === 'view' && e.section) this.family.set(e.section.parent, [...(this.family.get(e.section.parent) ?? []), e]);
+    }
+    return this.family.get(id) ?? NONE;
+  }
+  parent(e: ViewEnt): ViewEnt | null {
+    if (!e.section) return null;
+    for (const l of this.doc.layouts.keys()) { const p = this.doc.entitiesOf(l).get(e.section.parent); if (p?.type === 'view') return p; }
+    return null;
+  }
+
   private build(e: ViewEnt) {
     const now = this.current(e);
     if (now) this.shown.set(e.id, now);
     const from = now ?? this.shown.get(e.id) ?? null;
     const mm = UNIT_MM[this.doc.modelSettings.units];
+    const cutters = this.cutters(e.id);
+    const parent = this.parent(e);
+    // Skala przy podpisie jest potrzebna tylko wtedy, gdy różni się od rzutu macierzystego.
+    const tag = e.section ? `${e.section.name}–${e.section.name}${parent && parent.scale !== e.scale ? ` (${scaleText(e.scale)})` : ''}` : '';
     const old = this.made.get(e);
-    if (old && old.from === from && old.mm === mm) return old;
-    const lines = from ? placeLines(e, from, mm) : { visible: [], hidden: [], axes: [] };
-    const made = { from, mm, lines, drafts: draftsOf(e, lines, from ? 'Brak brył w rzucie' : 'Rzut w przygotowaniu') };
+    if (old && old.from === from && old.mm === mm && old.tag === tag && old.cutters.length === cutters.length && old.cutters.every((c, i) => c === cutters[i])) return old;
+    const made = { from, mm, tag, cutters, ...assemble(e, from, mm, tag, cutters) };
     this.made.set(e, made);
     return made;
   }
@@ -102,32 +134,94 @@ export class Projections {
 /** Ile milimetrów papieru ma jednostka modelu. */
 export const viewFactor = (e: Pick<ViewEnt, 'scale'>, mm: number): number => mm / e.scale;
 
-function placeLines(e: ViewEnt, from: Projection, mm: number): ViewLines {
+const scaleText = (s: number): string => { const n = (x: number) => String(Number(x.toPrecision(5))).replace('.', ','); return s >= 1 ? `1:${n(s)}` : `${n(1 / s)}:1`; };
+
+/** Z płaszczyzny rzutu na papier. */
+export function viewMatrix(e: ViewEnt, mm: number): Mat {
   const k = viewFactor(e, mm);
-  const o = project(e.look, e.o);
-  const m = compose(translation(sub(e.p, mul(o, k))), scaling(k));
+  return compose(translation(sub(e.p, mul(project(frameOf(e), e.o), k))), scaling(k));
+}
+
+function assemble(e: ViewEnt, from: Projection | null, mm: number, tag: string, cutters: readonly ViewEnt[]): { lines: ViewLines; drafts: Draft[] } {
+  const text = (p: Vec, s: string, h: number, va: 'base' | 'middle' = 'middle'): Draft => ({ type: 'text', p, text: s, h, rot: 0, ha: 'center', va });
+  if (!from || (!from.visible.length && !from.hidden.length)) {
+    const box = viewPlaceholder(e.p).reduce((b, c) => union(b, curveBox(c)), emptyBox());
+    return { lines: { visible: [], hidden: [], axes: [], marks: [], body: box, box }, drafts: [text(e.p, from ? 'Brak brył w rzucie' : 'Rzut w przygotowaniu', 3.5)] };
+  }
+  const m = viewMatrix(e, mm);
   const move = (list: readonly Curve[]) => list.flatMap((c) => transformCurve(c, m, 0.01));
   const longer = (c: Curve): Curve => {
     if (c.t !== 'seg' || !(lengthOf(c) > 0)) return c;
     const u = mul(norm(sub(c.b, c.a)), AXIS_OVER);
     return seg(sub(c.a, u), add(c.b, u));
   };
-  return { visible: move(from.visible), hidden: e.hidden ? move(from.hidden) : [], axes: e.axes ? move(from.axes).map(longer) : [] };
-}
+  const visible = move(from.visible);
+  const hidden = e.hidden ? move(from.hidden) : [];
+  const axes = e.axes ? move(from.axes).map(longer) : [];
+  const boxed = (b: BBox, list: readonly Curve[]) => list.reduce((x, c) => union(x, curveBox(c)), b);
+  const body = boxed(emptyBox(), visible);
 
-/** Grubości według rysunku technicznego: zarys z warstwy, a krawędzie niewidoczne i osie cienkie. */
-function draftsOf(e: ViewEnt, l: ViewLines, empty: string): Draft[] {
-  if (!l.visible.length && !l.hidden.length) return [{ type: 'text', p: e.p, text: empty, h: 3.5, rot: 0, ha: 'center', va: 'middle' }];
   const joined = (list: readonly Curve[]): Draft[] => [
     ...list.filter((c) => c.t === 'arc').map(curveToDraft),
     // Setna milimetra na papierze: mniej, niż widać, a więcej niż błąd zaokrąglenia.
     ...chains(list.filter((c): c is Seg => c.t === 'seg'), 0.01).map((p): Draft => (p.pts.length === 2 ? { type: 'line', a: p.pts[0]!, b: p.pts[1]! } : { type: 'polyline', ...p })),
   ];
-  return [
-    ...l.axes.map((c): Draft => ({ ...curveToDraft(c), linetype: 'CENTER', weight: 0.18 })),
-    ...joined(l.hidden).map((d): Draft => ({ ...d, linetype: 'HIDDEN', weight: 0.25 })),
-    ...joined(l.visible),
+  // Grubości według rysunku technicznego: zarys z warstwy, a kreskowanie, krawędzie niewidoczne i osie cienkie.
+  const drafts: Draft[] = [
+    ...(from.cuts ?? []).map((c): Draft => ({
+      type: 'hatch', pattern: 'ANSI31', scale: 1, angle: c.part % 2 ? Math.PI / 2 : 0, weight: 0.18,
+      loops: c.loops.map((l) => ({ closed: true, pts: l.pts.map((p) => ({ ...apply(m, p), ...(p.bulge && { bulge: p.bulge }) })) })),
+    })),
+    ...axes.map((c): Draft => ({ ...curveToDraft(c), linetype: 'CENTER', weight: 0.18 })),
+    ...joined(hidden).map((d): Draft => ({ ...d, linetype: 'HIDDEN', weight: 0.25 })),
+    ...joined(visible),
   ];
+
+  let box = boxed(boxed(body, hidden), axes);
+  const marks: Curve[] = [];
+  for (const c of cutters) {
+    const mark = sectionMark(e, c, mm, body);
+    if (!mark) continue;
+    marks.push(...mark.curves);
+    drafts.push(...mark.drafts);
+    box = union(box, inflate(boxed(emptyBox(), mark.curves), MARK.letter * 1.6));
+  }
+  if (tag) {
+    const at = v((body.minX + body.maxX) / 2, box.maxY + 4);
+    drafts.push({ ...text(at, tag, MARK.letter, 'base'), weight: 0.5 });
+    const w = (textWidth(tag) * MARK.letter) / 2;
+    box = union(box, { minX: at.x - w, maxX: at.x + w, minY: at.y, maxY: at.y + MARK.letter * 1.2 });
+  }
+  return { lines: { visible, hidden, axes, marks, body, box }, drafts };
+}
+
+/** Linia przekroju na rzucie: cienka punktowa z grubymi końcami, strzałki w kierunku patrzenia i litery. */
+export function sectionMark(on: ViewEnt, cut: Pick<ViewEnt, 'section'>, mm: number, body: BBox): { curves: Curve[]; drafts: Draft[] } | null {
+  const s = cut.section!;
+  const f = frameOf(on);
+  const toward = project(f, s.back);
+  // Po zmianie kierunku rzutu płaszczyzna może nie być już widoczna jako linia.
+  if (len(toward) < 0.999) return null;
+  const n = mul(toward, -1);
+  const d = n.y > 0 || (n.y === 0 && n.x < 0) ? v(n.y, -n.x) : v(-n.y, n.x);
+  const q = apply(viewMatrix(on, mm), project(f, s.through));
+  const reach = [v(body.minX, body.minY), v(body.maxX, body.minY), v(body.maxX, body.maxY), v(body.minX, body.maxY)].map((p) => dot(sub(p, q), d));
+  const ends = [add(q, mul(d, Math.min(...reach) - MARK.over)), add(q, mul(d, Math.max(...reach) + MARK.over))] as const;
+  const curves: Curve[] = [seg(ends[0], ends[1])];
+  const drafts: Draft[] = [{ type: 'line', a: ends[0], b: ends[1], linetype: 'CENTER', weight: 0.18 }];
+  for (const [end, inward] of [[ends[0], 1], [ends[1], -1]] as const) {
+    const tail = add(end, mul(n, -MARK.shaft));
+    const back = add(end, mul(n, -MARK.head));
+    const side = mul(perp(n), MARK.head / 5);
+    curves.push(seg(tail, end));
+    drafts.push(
+      { type: 'line', a: end, b: add(end, mul(d, inward * MARK.thick)), weight: 0.7 },
+      { type: 'line', a: tail, b: back, weight: 0.25 },
+      { type: 'hatch', pattern: 'SOLID', scale: 1, angle: 0, weight: 0.18, loops: [{ closed: true, pts: [end, add(back, side), sub(back, side)] }] },
+      { type: 'text', p: add(tail, mul(n, -MARK.letter * 0.9)), text: s.name, h: MARK.letter, rot: 0, ha: 'center', va: 'middle', weight: 0.5 },
+    );
+  }
+  return { curves, drafts };
 }
 
 /** Widoczny prostokąt rzutu, gdy linii jeszcze nie ma. */

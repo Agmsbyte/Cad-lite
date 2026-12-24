@@ -3,12 +3,13 @@ import { formatNumber } from '../document/dimension';
 import { insertable } from '../document/blockEdit';
 import { attached } from '../document/hatch';
 import { LOOKS } from '../document/looks';
+import { flipSection } from '../document/viewSet';
 import { box3, solidSize } from '../document/solid';
 import { mul3, shift3 } from '../geometry/mat3d';
 import { PAPERS, SCALES, fitModel, paperName, resizeLayout, scaleLabel } from '../document/layout';
 import { measure } from '../document/entity';
 import type { View } from '../interaction/view';
-import { DEFAULT_LAYER, type BlockDef, type Entity, type InsertEnt, type Layer, type Layout, MODEL, type Settings, type Units } from '../document/types';
+import { DEFAULT_LAYER, type BlockDef, type Entity, type InsertEnt, type Layer, type Layout, MODEL, type Settings, type Units, type ViewEnt } from '../document/types';
 import { DEG, dist } from '../geometry/vec';
 import type { CommandManager, Selection } from '../interaction/command';
 import { HATCHES, LINETYPES, WEIGHTS } from '../render/patterns';
@@ -216,7 +217,7 @@ export class Panel {
         ];
       }
       case 'view': return [
-        ...this.choice('w-look', 'Widok', e.look, Object.entries(LOOKS).map(([k, l]) => [k, l.label] as const), (look) => put({ ...e, look: look as typeof e.look })),
+        ...(e.section ? this.sectionFields(e, put) : this.choice('w-look', 'Widok', e.look, Object.entries(LOOKS).map(([k, l]) => [k, l.label] as const), (look) => put({ ...e, look: look as typeof e.look }))),
         ...this.choice('w-scale', 'Skala', String(e.scale), scaleOptions(e.scale), (s) => put({ ...e, scale: Number(s) })),
         ...this.check('w-hidden', 'Niewidoczne', e.hidden, (hidden) => put({ ...e, hidden })),
         ...this.check('w-axes', 'Osie', e.axes, (axes) => put({ ...e, axes })),
@@ -225,6 +226,15 @@ export class Panel {
       ];
       case 'point': return xy('p-p', 'Punkt', e.p, (p) => put({ ...e, p }));
     }
+  }
+
+  private sectionFields(e: ViewEnt, put: (next: Entity) => void): Node[] {
+    const s = e.section!;
+    const name = h('input', { id: 'w-name', value: s.name, maxlength: 3, autocomplete: 'off', onchange: () => { const n = name.value.trim(); if (n) put({ ...e, section: { ...s, name: n } }); else name.value = s.name; } });
+    return [
+      h('label', { htmlFor: 'w-name' }, 'Oznaczenie'), name,
+      h('div', { class: 'buttons wide' }, h('button', { type: 'button', class: 'btn', onclick: () => { const next = flipSection(this.doc, e); if (next) put(next); else this.say('Rzut, przez który szedł przekrój, już nie istnieje'); } }, 'Odwróć kierunek')),
+    ];
   }
 
   private check(id: string, label: string, value: boolean, set: (v: boolean) => void): Node[] {

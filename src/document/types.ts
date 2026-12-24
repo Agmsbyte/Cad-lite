@@ -1,7 +1,7 @@
 import type { Curve, Path } from '../geometry/curves';
 import type { Mat3D, Vec3 } from '../geometry/mat3d';
 import type { Vec } from '../geometry/vec';
-import type { LookName } from './looks';
+import type { Frame, LookName } from './looks';
 
 /** Trwały identyfikator obiektu, niezależny od miejsca w pamięci. */
 export type EntityId = number;
@@ -108,7 +108,18 @@ export interface Shape {
 export interface SolidEnt extends Common { readonly type: 'solid'; readonly shape: Shape; readonly m: Mat3D }
 
 /** Bryły widziane z jednej strony, w jednostkach modelu na płaszczyźnie rzutu. Osie bez wysunięcia poza kształt. */
-export interface Projection { readonly visible: readonly Curve[]; readonly hidden: readonly Curve[]; readonly axes: readonly Curve[] }
+export interface Projection {
+  readonly visible: readonly Curve[]; readonly hidden: readonly Curve[]; readonly axes: readonly Curve[];
+  /** Przecięte ściany do zakreskowania: obrys, otwory i numer części, od którego zależy kierunek kreskowania. */
+  readonly cuts?: readonly { readonly part: number; readonly loops: readonly Path[] }[];
+}
+
+/** Przekrój: to, co leży bliżej patrzącego niż płaszczyzna przez punkt through, jest odcięte. */
+export interface Section extends Frame {
+  readonly name: string; readonly through: Vec3;
+  /** Rzut, na którym rysuje się linia przekroju. */
+  readonly parent: EntityId;
+}
 
 /**
  * Rzut brył na arkuszu. Obiekt mówi tylko, co i skąd widać; linie liczy silnik i trzyma je Projections,
@@ -124,6 +135,8 @@ export interface ViewEnt extends Common {
   readonly sources: readonly EntityId[] | null;
   /** Czy rysować krawędzie niewidoczne i osie. */
   readonly hidden: boolean; readonly axes: boolean;
+  /** Z tym polem rzut jest przekrojem, a look nie ma znaczenia. */
+  readonly section?: Section;
 }
 
 export type Entity =

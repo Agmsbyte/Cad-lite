@@ -1,9 +1,10 @@
 import { type LookName, LOOKS } from '../document/looks';
 import { paperArea, scaleLabel } from '../document/layout';
-import { type Draft, UNIT_MM } from '../document/types';
-import { boxMiddle, viewDraft, viewSet, viewSize, viewsOf } from '../document/viewSet';
-import { type Vec, v } from '../geometry/vec';
-import { type CommandContext, type CommandDef, type Script, askNumber, askPoint } from '../interaction/command';
+import { sectionMark } from '../document/projection';
+import { type Draft, type Entity, UNIT_MM, type ViewEnt } from '../document/types';
+import { boxMiddle, sectionDraft, sectionName, sideOf, viewDraft, viewSet, viewSize, viewsOf } from '../document/viewSet';
+import { type Vec, add, dist, mul, norm, sub, v } from '../geometry/vec';
+import { type CommandContext, type CommandDef, type Script, askEntity, askNumber, askPoint, needPoint } from '../interaction/command';
 
 const KEYS: [string, LookName, string][] = [['P', 'front', 'Przód'], ['G', 'top', 'Góra'], ['L', 'left', 'Lewa'], ['R', 'right', 'Prawa'], ['T', 'back', 'Tył'], ['D', 'bottom', 'Dół'], ['I', 'iso', 'Izometria']];
 /** Tyle milimetrów od osi istniejącego rzutu wystarczy, żeby nowy ustawił się z nim w jednej linii. */
@@ -30,7 +31,7 @@ function* viewBase(ctx: CommandContext): Script {
   const frame = (q: Vec): Draft[] => {
     const p = near(q);
     const k = UNIT_MM[doc.modelSettings.units] / scale;
-    const s = viewSize(look, box);
+    const s = viewSize(LOOKS[look], box);
     const [w, h] = [(s.w * k) / 2, (s.h * k) / 2];
     return [{ type: 'polyline', closed: true, pts: [v(p.x - w, p.y - h), v(p.x + w, p.y - h), v(p.x + w, p.y + h), v(p.x - w, p.y + h)] }];
   };
@@ -47,6 +48,57 @@ function* viewBase(ctx: CommandContext): Script {
   }
 }
 
+/** Przekrój: rzut macierzysty, linia cięcia i miejsce na arkuszu. Kierunek patrzenia wskazuje strona, po której przekrój staje. */
+function* sectionView(ctx: CommandContext): Script {
+  const { doc } = ctx;
+  const plain = (e: Entity): e is ViewEnt => e.type === 'view' && e.look !== 'iso' && !e.section;
+  if (!doc.layout || !viewsOf(doc, doc.active).some(plain)) { ctx.print('Przekrój prowadzi się przez rzut brył na arkuszu. Wstaw go komendą RZUTY'); return; }
+  const chosen = ctx.selection.entities.filter(plain);
+  let parent = chosen.length === 1 ? chosen[0]! : null;
+  if (!parent) {
+    const hit = yield* askEntity('Rzut, przez który przejdzie przekrój', { accept: plain });
+    if (!hit || typeof hit === 'string' || !plain(hit.e)) return;
+    parent = hit.e;
+  }
+  ctx.selection.clear();
+  const on = parent;
+  const body = doc.views.lines(on).body;
+  const a = yield* needPoint('Punkt, przez który przechodzi przekrój');
+  const whole = (b: Vec): Draft[] => {
+    const d = norm(sub(b, a));
+    const far = body.maxX - body.minX + body.maxY - body.minY;
+    return dist(a, b) > 0 ? [{ type: 'line', a: sub(a, mul(d, far)), b: add(a, mul(d, far)) }] : [];
+  };
+  const second: Vec | string | null = yield* askPoint('Drugi punkt linii przekroju', { base: a, preview: whole, keywords: [{ key: 'H', label: 'Pozioma' }, { key: 'V', label: 'Pionowa' }] });
+  if (second === null) return;
+  const b = second === 'H' ? add(a, v(1, 0)) : typeof second === 'string' ? add(a, v(0, 1)) : second;
+  if (dist(a, b) === 0) return;
+
+  const name = sectionName(doc);
+  let turned = false;
+  const make = (p: Vec) => { const n = sideOf(a, b, p); return sectionDraft(doc, on, a, turned ? mul(n, -1) : n, p, name); };
+  if (!make(add(a, v(b.y - a.y, a.x - b.x)))) { ctx.print('Linia przekroju nie przechodzi przez bryłę'); return; }
+  const mm = UNIT_MM[doc.modelSettings.units];
+  const box = doc.views.box(on.sources)!;
+  const preview = (q: Vec): Draft[] => {
+    const d = make(q);
+    if (!d) return [];
+    const s = viewSize(d.section!, box);
+    const [w, h] = [(s.w * mm) / d.scale / 2, (s.h * mm) / d.scale / 2];
+    return [{ type: 'polyline', closed: true, pts: [v(d.p.x - w, d.p.y - h), v(d.p.x + w, d.p.y - h), v(d.p.x + w, d.p.y + h), v(d.p.x - w, d.p.y + h)] }, ...(sectionMark(on, d, mm, body)?.drafts ?? [])];
+  };
+  for (;;) {
+    const p: Vec | string | null = yield* askPoint(`Położenie przekroju ${name}–${name}`, { noSnap: true, preview, keywords: [{ key: 'O', label: 'Odwróć kierunek' }] });
+    if (p === null) return;
+    if (p === 'O') { turned = !turned; continue; }
+    if (typeof p === 'string') continue;
+    const d = make(p);
+    if (d) ctx.tx.add(d);
+    return;
+  }
+}
+
 export const VIEWS: readonly CommandDef[] = [
   { name: 'VIEWBASE', label: 'Rzuty brył', aliases: ['RZUTY', 'VB'], run: viewBase, keepOnCancel: true },
+  { name: 'SECTIONVIEW', label: 'Przekrój', aliases: ['PRZEKROJ', 'PRZEKRÓJ', 'SEC'], run: sectionView },
 ];

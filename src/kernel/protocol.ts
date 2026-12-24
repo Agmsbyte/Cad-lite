@@ -1,6 +1,6 @@
 import type { Path } from '../geometry/curves';
-import type { LookName } from '../document/looks';
-import type { Mat3D } from '../geometry/mat3d';
+import type { Frame } from '../document/looks';
+import type { Mat3D, Vec3 } from '../geometry/mat3d';
 import type { Projection, Shape } from '../document/types';
 import type { Vec } from '../geometry/vec';
 
@@ -23,7 +23,8 @@ export type Job =
   | { op: 'union' | 'subtract' | 'intersect'; a: readonly Placed[]; b: readonly Placed[] }
   /** Zaokrąglenie albo faza. edges to krawędzie z kształtu bryły, size w jednostkach rysunku; wynik zostaje w układzie bryły. */
   | { op: 'fillet' | 'chamfer'; a: Placed; edges: readonly (readonly number[])[]; size: number }
-  | { op: 'project'; a: readonly Placed[]; look: LookName }
+  /** cut: punkt płaszczyzny przekroju, prostopadłej do kierunku patrzenia. */
+  | { op: 'project'; a: readonly Placed[]; frame: Frame; cut?: Vec3 }
   /** toMm i fromMm: ile milimetrów ma jednostka rysunku. */
   | { op: 'stepOut'; a: readonly Placed[]; toMm: number }
   | { op: 'stepIn'; text: string; fromMm: number };

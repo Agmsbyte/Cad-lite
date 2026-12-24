@@ -1,16 +1,18 @@
 import type { Vec3 } from '../geometry/mat3d';
-import { type Vec, v } from '../geometry/vec';
+import { type Vec, dot, mul, sub, v } from '../geometry/vec';
 import type { Drawing, Transaction } from './document';
 import { type Rect, addLayout, paperArea, standardScale } from './layout';
-import { type LookName, project } from './looks';
+import { type Frame, LOOKS, type LookName, dot3, frameOf, project, sectionFrame, unproject } from './looks';
+import { viewMatrix } from './projection';
+import { apply, inverse } from '../geometry/mat';
 import type { Box3 } from './solid';
 import { type Draft, type EntityId, type Layout, UNIT_MM, type ViewEnt } from './types';
 
 export const boxMiddle = (b: Box3): Vec3 => ({ x: (b.minX + b.maxX) / 2, y: (b.minY + b.maxY) / 2, z: (b.minZ + b.maxZ) / 2 });
 
 /** Szerokość i wysokość bryły widzianej z danej strony, w jednostkach modelu. */
-export function viewSize(look: LookName, b: Box3): { w: number; h: number } {
-  const pts = [b.minX, b.maxX].flatMap((x) => [b.minY, b.maxY].flatMap((y) => [b.minZ, b.maxZ].map((z) => project(look, { x, y, z }))));
+export function viewSize(f: Frame, b: Box3): { w: number; h: number } {
+  const pts = [b.minX, b.maxX].flatMap((x) => [b.minY, b.maxY].flatMap((y) => [b.minZ, b.maxZ].map((z) => project(f, { x, y, z }))));
   const span = (k: 'x' | 'y') => Math.max(...pts.map((p) => p[k])) - Math.min(...pts.map((p) => p[k]));
   return { w: span('x'), h: span('y') };
 }
@@ -36,7 +38,7 @@ export function viewSet(doc: Drawing, area: Rect, sources: ViewEnt['sources']): 
   const [x, y] = [area.x + gx + pw / 2, area.y + area.h - gy - ph / 2];
   const side = area.x + 2 * gx + pw;
   const below = area.y + gy;
-  const iso = viewSize('iso', box);
+  const iso = viewSize(LOOKS.iso, box);
   const room = { w: area.x + area.w - side - 8, h: ph + pd + gy > 0 ? area.y + area.h - gy - ph - gap * 0.6 - area.y - 8 : 1 };
   const isoScale = Math.max(scale, standardScale(iso.w * mm, iso.h * mm, { w: Math.max(room.w, 5), h: Math.max(room.h, 5) }));
   return [
@@ -60,10 +62,51 @@ export const viewsOf = (doc: Drawing, layout: number): ViewEnt[] =>
 
 /** Rzut, na którym leżą wszystkie podane punkty; przy nakładaniu się wygrywa mniejszy. */
 export function viewUnder(doc: Drawing, pts: readonly Vec[]): ViewEnt | null {
-  const size = (e: ViewEnt) => { const b = doc.boxOf(e.id)!; return (b.maxX - b.minX) * (b.maxY - b.minY); };
+  const size = (e: ViewEnt) => { const b = doc.views.lines(e).body; return (b.maxX - b.minX) * (b.maxY - b.minY); };
   return viewsOf(doc, doc.active).filter((e) => {
-    const b = doc.boxOf(e.id);
-    return !!b && doc.isVisible(e) && pts.every((p) => p.x > b.minX - 0.5 && p.x < b.maxX + 0.5 && p.y > b.minY - 0.5 && p.y < b.maxY + 0.5);
+    const b = doc.views.lines(e).body;
+    return doc.isVisible(e) && pts.every((p) => p.x > b.minX - 0.5 && p.x < b.maxX + 0.5 && p.y > b.minY - 0.5 && p.y < b.maxY + 0.5);
   }).sort((a, b) => size(a) - size(b))[0] ?? null;
 }
 
+// ── Przekroje ───────────────────────────────────────────────────────────────
+
+/** Pierwsza wolna litera na arkuszu. */
+export function sectionName(doc: Drawing): string {
+  const used = new Set(viewsOf(doc, doc.active).map((e) => e.section?.name));
+  for (let i = 0; ; i++) { const name = String.fromCharCode(65 + (i % 26)) + (i >= 26 ? String(Math.floor(i / 26)) : ''); if (!used.has(name)) return name; }
+}
+
+/**
+ * Przekrój wzdłuż linii przechodzącej na papierze przez punkt q, prostopadle do kierunku patrzenia n.
+ * Ustawia się w jednej linii z rzutem macierzystym, gdy ich osie są równoległe. null = linia omija bryłę.
+ */
+export function sectionDraft(doc: Drawing, parent: ViewEnt, q: Vec, n: Vec, at: Vec, name: string): (Draft & { type: 'view' }) | null {
+  const f = frameOf(parent);
+  const own = sectionFrame(f, n);
+  const through = unproject(f, apply(inverse(viewMatrix(parent, UNIT_MM[doc.modelSettings.units])), q));
+  const box = doc.views.box(parent.sources);
+  if (!box) return null;
+  const level = dot3(through, own.back);
+  const depths = [box.minX, box.maxX].flatMap((x) => [box.minY, box.maxY].flatMap((y) => [box.minZ, box.maxZ].map((z) => dot3({ x, y, z }, own.back) - level)));
+  const slack = Math.hypot(box.maxX - box.minX, box.maxY - box.minY, box.maxZ - box.minZ) * 1e-6;
+  if (!(Math.min(...depths) < -slack && Math.max(...depths) > slack)) return null;
+  const along = (a: Vec3, b: Vec3) => Math.abs(dot3(a, b)) > 1 - 1e-6;
+  const p = along(own.right, f.right) ? v(parent.p.x, at.y) : along(own.up, f.up) ? v(at.x, parent.p.y) : at;
+  return { ...viewDraft('front', p, parent.o, parent.scale, parent.sources), hidden: false, section: { ...own, name, through, parent: parent.id } };
+}
+
+/** Ten sam przekrój oglądany z drugiej strony. */
+export function flipSection(doc: Drawing, e: ViewEnt): ViewEnt | null {
+  const parent = doc.views.parent(e);
+  if (!parent || !e.section) return null;
+  return { ...e, section: { ...e.section, ...sectionFrame(frameOf(parent), project(frameOf(parent), e.section.back)) } };
+}
+
+/** Po której stronie linii przez a i b leży punkt: wektor jednostkowy prostopadły do linii, skierowany do niego. */
+export function sideOf(a: Vec, b: Vec, p: Vec): Vec {
+  const d = sub(b, a);
+  const l = Math.hypot(d.x, d.y) || 1;
+  const n = v(-d.y / l, d.x / l);
+  return dot(sub(p, a), n) < 0 ? mul(n, -1) : n;
+}

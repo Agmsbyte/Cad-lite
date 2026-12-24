@@ -2,7 +2,8 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import type { OpenCascadeInstance } from 'replicad-opencascadejs';
 import { loadForNode, patchLoader } from '../scripts/occt';
 import type { Shape } from '../src/document/types';
-import { type Curve, type Path, bulgeOf, lengthOf } from '../src/geometry/curves';
+import { LOOKS } from '../src/document/looks';
+import { type Curve, type Path, bulgeOf, lengthOf, pathCurves, signedArea } from '../src/geometry/curves';
 import { I3, type Mat3D, mul3, scale3, shift3 } from '../src/geometry/mat3d';
 import { type Vec, v } from '../src/geometry/vec';
 import { runJob } from '../src/kernel/ops';
@@ -152,7 +153,7 @@ describe('zaokrąglenia i fazy', () => {
 
 describe('rzut z ukrywaniem linii', () => {
   const plate = () => at(make({ op: 'extrude', profiles: [profile(rect(0, 0, 100, 50), disc(30, 25, 10))], height: 20 }));
-  const view = (a: Placed[], look: 'front' | 'top' | 'left' | 'iso' | 'bottom') => runJob(oc, { op: 'project', a, look }).projection!;
+  const view = (a: Placed[], look: 'front' | 'top' | 'left' | 'iso' | 'bottom') => runJob(oc, { op: 'project', a, frame: LOOKS[look] }).projection!;
   const size = (l: readonly Curve[]) => l.reduce((n, c) => n + lengthOf(c), 0);
   it('płyta z otworem: przód ma otwór kreskowany i jego oś', () => {
     const f = view([plate()], 'front');
@@ -187,6 +188,50 @@ describe('rzut z ukrywaniem linii', () => {
     expect(iso.visible.length).toBeGreaterThan(20);
     expect(iso.axes).toHaveLength(0);
     expect(view([], 'front')).toEqual({ visible: [], hidden: [], axes: [] });
+  });
+});
+
+describe('przekrój', () => {
+  const plate = () => at(make({ op: 'extrude', profiles: [profile(rect(0, 0, 100, 50), disc(30, 25, 10))], height: 20 }));
+  const cut = (a: Placed[], y: number) => runJob(oc, { op: 'project', a, frame: LOOKS.front, cut: { x: 0, y, z: 0 } }).projection!;
+  const area = (loops: readonly Path[]) => loops.reduce((n, p, i) => n + (i ? -1 : 1) * Math.abs(signedArea(pathCurves({ ...p, closed: true }))), 0);
+  const size = (l: readonly Curve[]) => l.reduce((n, c) => n + lengthOf(c), 0);
+  it('przez środek otworu: dwie zakreskowane ściany, widoczny otwór i jego oś', () => {
+    const s = cut([plate()], 25);
+    expect(s.cuts!.map((c) => Math.round(area(c.loops))).sort((a, b) => a - b)).toEqual([400, 1200]);
+    expect(size(s.visible)).toBeCloseTo(240 + 40);
+    expect(s.hidden).toHaveLength(0);
+    expect(s.axes).toHaveLength(1);
+  });
+  it('obok otworu: węższe wycięcie, a oś zostaje tylko, gdy leży za płaszczyzną', () => {
+    const near = cut([plate()], 17);
+    // Cięciwa okręgu r = 10 w odległości 8 od środka ma 12.
+    expect(near.cuts!.reduce((n, c) => n + area(c.loops), 0)).toBeCloseTo((100 - 12) * 20);
+    expect(near.axes).toHaveLength(1);
+    expect(cut([plate()], 33).axes).toHaveLength(0);
+    expect(cut([plate()], 45).cuts!).toHaveLength(1);
+  });
+  it('płaszczyzna przed bryłą niczego nie tnie, a za bryłą zabiera wszystko', () => {
+    const before = cut([plate()], -5);
+    expect(before.cuts).toEqual([]);
+    expect(before.visible).toHaveLength(4);
+    expect(cut([plate()], 60)).toEqual({ visible: [], hidden: [], axes: [], cuts: [] });
+  });
+  it('kula, rura z otworem w środku i dwie części z osobnymi numerami', () => {
+    const ball = cut([at(make({ op: 'sphere', r: 5 }))], 3);
+    expect(area(ball.cuts![0]!.loops)).toBeCloseTo(16 * Math.PI, 4);
+    const [outer, inner] = [make({ op: 'cylinder', r: 10, h: 30 }), make({ op: 'cylinder', r: 6, h: 30 })];
+    const tube = make({ op: 'subtract', a: [at(outer)], b: [at(inner)] });
+    // Przekrój w poprzek rury: patrzymy z góry na płaszczyznę z = 12.
+    const ring = runJob(oc, { op: 'project', a: [at(tube), at(inner)], frame: LOOKS.top, cut: { x: 0, y: 0, z: 12 } }).projection!;
+    expect(ring.cuts!.map((c) => [c.part, c.loops.length, Math.round(area(c.loops) * 100)])).toEqual([[0, 2, Math.round(6400 * Math.PI)], [1, 1, Math.round(3600 * Math.PI)]]);
+  });
+  it('płaszczyzna pod kątem i daleko od zera', () => {
+    const c = make({ op: 'box', w: 10, d: 10, h: 10 });
+    const far = shift3(5e4, -7e4, 300);
+    const k = Math.SQRT1_2;
+    const s = runJob(oc, { op: 'project', a: [at(c, far)], frame: { right: { x: k, y: k, z: 0 }, up: { x: 0, y: 0, z: 1 }, back: { x: k, y: -k, z: 0 } }, cut: { x: 5e4, y: -7e4, z: 0 } }).projection!;
+    expect(area(s.cuts![0]!.loops)).toBeCloseTo(100 * Math.SQRT2, 3);
   });
 });
 

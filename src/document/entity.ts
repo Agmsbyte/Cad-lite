@@ -63,7 +63,7 @@ export function curvesOf(e: Entity, ctx: Context, tol = 0.01, depth = 0): Curve[
     case 'solid': return topCurves(e);
     case 'view': {
       const l = ctx.views?.lines(e);
-      return l && l.visible.length + l.hidden.length ? [...l.visible, ...l.hidden, ...l.axes] : viewPlaceholder(e.p);
+      return l && l.visible.length + l.hidden.length ? [...l.visible, ...l.hidden, ...l.axes, ...l.marks] : viewPlaceholder(e.p);
     }
     case 'insert': {
       const def = ctx.blocks.get(e.block);
@@ -91,6 +91,7 @@ export function boundsOf(e: Entity, ctx: Context, depth = 0): BBox {
     case 'line': return boxOf([e.a, e.b]);
     case 'circle': return { minX: e.c.x - e.r, minY: e.c.y - e.r, maxX: e.c.x + e.r, maxY: e.c.y + e.r };
     case 'point': return boxOf([e.p]);
+    case 'view': return ctx.views?.lines(e).box ?? boxOf([e.p]);
     case 'solid': { const { minX, minY, maxX, maxY } = box3(e); return { minX, minY, maxX, maxY }; }
     case 'text': return boxOf(textBox(e));
     case 'ellipse': return boxOf(ellipsePoints(e, len(e.major) * 1e-3));

@@ -1,4 +1,5 @@
 import type { Drawing } from '../document/document';
+import { frameOf } from '../document/looks';
 import type { ViewEnt } from '../document/types';
 import type { Job } from '../kernel/protocol';
 import type { Task } from './command';
@@ -40,7 +41,7 @@ export class ViewUpdater {
     const a = views.sources(e);
     try {
       const empty = { visible: [], hidden: [], axes: [] };
-      views.set(key, a.length ? (await this.solve({ op: 'project', a, look: e.look }).done).projection ?? empty : empty);
+      views.set(key, a.length ? (await this.solve({ op: 'project', a, frame: frameOf(e), ...(e.section && { cut: e.section.through }) }).done).projection ?? empty : empty);
     } catch (error) {
       // Bez zapamiętania błędu to samo zadanie wracałoby w kółko.
       this.failed.add(key);

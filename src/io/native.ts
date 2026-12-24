@@ -83,12 +83,14 @@ const num = (x: unknown): boolean => typeof x === 'number' && Number.isFinite(x)
 const isVec = (x: unknown): boolean => !!x && num((x as Raw)['x']) && num((x as Raw)['y']);
 const isPath = (x: unknown): boolean => !!x && Array.isArray((x as Raw)['pts']) && ((x as Raw)['pts'] as unknown[]).length > 0 && ((x as Raw)['pts'] as Raw[]).every((p) => isVec(p) && (p['wide'] === undefined || (Array.isArray(p['wide']) && p['wide'].length === 2 && p['wide'].every(num))));
 
+const isSection = (x: unknown): boolean => { const s = x as Raw; return !!s && typeof s['name'] === 'string' && num(s['parent']) && ['through', 'right', 'up', 'back'].every((k) => isVec(s[k]) && num((s[k] as Raw)['z'])); };
 const isCurve = (x: unknown): boolean => {
   const c = x as Raw;
   return !!c && (c['t'] === 'seg' ? isVec(c['a']) && isVec(c['b']) : c['t'] === 'arc' && isVec(c['c']) && num(c['r']) && (c['r'] as number) > 0 && num(c['a0']) && num(c['sweep']));
 };
 const isProjection = (x: unknown): x is [EntityId, Projection] => Array.isArray(x) && num(x[0]) && !!x[1]
-  && ['visible', 'hidden', 'axes'].every((k) => Array.isArray((x[1] as Raw)[k]) && ((x[1] as Raw)[k] as unknown[]).every(isCurve));
+  && ['visible', 'hidden', 'axes'].every((k) => Array.isArray((x[1] as Raw)[k]) && ((x[1] as Raw)[k] as unknown[]).every(isCurve))
+  && ((x[1] as Raw)['cuts'] === undefined || (Array.isArray((x[1] as Raw)['cuts']) && ((x[1] as Raw)['cuts'] as Raw[]).every((c) => num(c?.['part']) && Array.isArray(c['loops']) && c['loops'].every(isPath))));
 
 /** Siatka z numerem wierzchołka spoza zakresu zawiesiłaby kartę graficzną, więc sprawdzamy ją całą. */
 function isShape(x: unknown): x is Shape {
@@ -103,7 +105,7 @@ function isShape(x: unknown): x is Shape {
 /** Wymagane pola każdego typu. Plik z zewnątrz nie może wprowadzić do modelu NaN ani braków. */
 const SHAPE: Record<Entity['type'], (e: Raw) => boolean> = {
   view: (e) => isVec(e['p']) && isVec(e['o']) && num((e['o'] as Raw)['z']) && num(e['scale']) && (e['scale'] as number) > 0 && Object.hasOwn(LOOKS, e['look'] as string)
-    && (e['sources'] === null || (Array.isArray(e['sources']) && e['sources'].every(num))) && typeof e['hidden'] === 'boolean' && typeof e['axes'] === 'boolean',
+    && (e['sources'] === null || (Array.isArray(e['sources']) && e['sources'].every(num))) && typeof e['hidden'] === 'boolean' && typeof e['axes'] === 'boolean' && (e['section'] === undefined || isSection(e['section'])),
   solid: (e) => !!e['shape'] && typeof e['shape'] === 'object' && Array.isArray(e['m']) && e['m'].length === 12 && e['m'].every(num),
   line: (e) => isVec(e['a']) && isVec(e['b']),
   polyline: isPath,

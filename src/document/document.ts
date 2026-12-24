@@ -229,6 +229,8 @@ export class Drawing {
   put(writes: readonly Write[]): void {
     let ids: Set<EntityId> | null = new Set();
     let touched: number | null = null;
+    // Rzut i przekrój, który przez niego prowadzi, rysują się nawzajem.
+    const views = writes.some((w) => w.t === 'entity' && (w.value?.type === 'view' || this.at(w.space).entities.get(w.key)?.type === 'view'));
     for (const w of writes) {
       if (w.t === 'entity') {
         this.at(w.space).put(w.key, w.value, this.contextOf(w.space));
@@ -248,6 +250,7 @@ export class Drawing {
     // Definicja bloku lub skala opisu zmienia obrys obiektów, które z nich korzystają.
     if (!ids) for (const s of [MODEL, ...this.layouts.keys()]) for (const e of this.at(s).entities.values()) if (e.type === 'insert' || e.type === 'dim') this.at(s).reindex(e, this.contextOf(s));
     if (writes.some((w) => w.t !== 'entity' || w.space === MODEL)) { this.views.touch(); this.reindexViews(); }
+    else if (views) { this.views.touchSheets(); for (const id of this.reindexViews()) ids?.add(id); }
     if (this.space !== MODEL && !this.layouts.has(this.space)) this.switchTo(MODEL);
     this.emit({ ids, space: touched ?? this.space });
   }
