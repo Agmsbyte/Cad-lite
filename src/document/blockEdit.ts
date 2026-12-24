@@ -74,7 +74,7 @@ function rebuilt(doc: Drawing, s: BlockSession): BlockDef {
       const inBlock = (id: EntityId) => s.source.get(id)?.original.id ?? id;
       const next = transform(e, back);
       return { ...next, id: inBlock(e.id), ...(next.type === 'hatch' && next.assoc && { assoc: next.assoc.map(inBlock) }),
-        ...(next.type === 'dim' && next.links && { links: Object.fromEntries(Object.entries(next.links).map(([k, id]) => [k, inBlock(id)])) }) };
+        ...((next.type === 'dim' || next.type === 'leader') && next.links && { links: Object.fromEntries(Object.entries(next.links).map(([k, id]) => [k, inBlock(id)])) }) };
     }),
   };
 }

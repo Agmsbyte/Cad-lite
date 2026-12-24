@@ -112,6 +112,10 @@ export function gripsOf(e: Entity, factor = 1): Grip[] {
       })),
     ];
     case 'point': case 'text': case 'insert': case 'view': return [shift(e.p)];
+    case 'leader': return [
+      { p: e.at, shape: 'point', move: (at) => ({ ...e, at }) },
+      ...e.tips.map((p, i): Grip => ({ p, shape: 'point', move: (to) => ({ ...e, tips: e.tips.map((q, k) => (k === i ? to : q)) }) })),
+    ];
     case 'dim': return [
       { p: e.a, shape: 'point', move: (a) => ({ ...e, a }) },
       { p: e.b, shape: 'point', move: (b) => ({ ...e, b }) },

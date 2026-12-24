@@ -2,18 +2,19 @@ import { type Curve, type Path, type PVertex, arc, curvesToPath, flatten, seg } 
 import { type Mat, apply, compose, det, scaling, translation } from '../geometry/mat';
 import { I3, type Vec3 } from '../geometry/mat3d';
 import { clipSegment } from '../geometry/clip';
-import { emptyBox, inflate, isEmpty, union } from '../geometry/bbox';
+import { boxOf, emptyBox, inflate, isEmpty, union } from '../geometry/bbox';
 import { dimLabel, formatNumber } from '../document/dimension';
 import { type Vec, DEG, TAU, add, angleOf, dist, len, mid, mul, norm, normAngle, polar, projectT, lerp, sub } from '../geometry/vec';
 import { type Context, boundsOf, curvesOf, ellipsePoints, strip, transform } from '../document/entity';
-import { LINE_SPACING } from '../document/strokeFont';
+import { leaderShape, leaderSide } from '../document/leader';
+import { LINE_SPACING, textBox } from '../document/strokeFont';
 import {
-  type BlockDef, DEFAULT_LAYER, DEFAULT_SETTINGS, type Draft, type DimEnt, type EllipseEnt, type Entity, type EntityId, type HAlign, type Layer, type Linetype, type Picture, type Settings, type Sheet, type TextEnt, UNIT_MM, type Units, paperMm,
+  type BlockDef, DEFAULT_LAYER, DEFAULT_SETTINGS, type Draft, type DimEnt, type EllipseEnt, type Entity, type EntityId, type HAlign, type Layer, type LeaderEnt, type Linetype, type Picture, type Settings, type Sheet, type TextEnt, UNIT_MM, type Units, paperMm, paperUnit,
 } from '../document/types';
 import { HATCHES, LINETYPES, WEIGHTS } from '../render/patterns';
 import { aciToColor } from './aci';
-import { type Tag, arrowhead, faceEdges, flatDraft, gridFaces, hatchPattern, meshGrid, meshShapes, multileader, multiline, objectAxes, toNum, wrapText } from './dxfParts';
-import { APP, FRAME_MARK, NO_PLOT, OLD_APP } from './dxfWrite';
+import { type LeaderParts, type Tag, arrowhead, faceEdges, flatDraft, gridFaces, hatchPattern, meshGrid, meshShapes, multileader, multiline, objectAxes, toNum, wrapText } from './dxfParts';
+import { APP, FRAME_MARK, LEADER_MARK, LEADER_PART, NO_PLOT, OLD_APP } from './dxfWrite';
 import { Drawing } from '../document/document';
 import { layoutFrame } from '../document/layout';
 import { canBound, confirmed } from '../document/hatch';
@@ -45,6 +46,31 @@ export function decodeDxf(data: ArrayBuffer): string {
 export function readDxf(source: string | ArrayBuffer): DxfResult {
   const text = typeof source === 'string' ? source : decodeDxf(source);
   return new Reader(text).read();
+}
+
+interface LeaderInfo extends LeaderParts {
+  /** Uchwyt opisu; null = opis jest ostatnim z obiektów made. */
+  note: string | null;
+  own: { look: string; end: string } | null;
+  /** Obiekty, z których odnośnik składa się w pliku. */
+  made: EntityId[];
+}
+
+/**
+ * Dopasowuje odnośnik do pliku tak, żeby tekst stał dokładnie tam, gdzie stał; różnicę przejmuje załamanie linii.
+ * off mówi, jak bardzo linia się przy tym zmienia; od 1 w górę rzuca się to w oczy.
+ */
+function fitted(e: LeaderEnt, text: TextEnt, info: LeaderInfo, s: Settings): { e: LeaderEnt; off: number } {
+  const shape = leaderShape(e, s);
+  const arrow = s.dimArrow * paperUnit(s) * (e.size ?? 1);
+  const bad = { e, off: Infinity };
+  if (!shape.quad || Math.abs(Math.sin(text.rot)) > 1e-3 || Math.cos(text.rot) < 0) return bad;
+  if (info.arrow && (info.arrow > arrow * 2.2 || info.arrow < arrow / 2.2)) return bad;
+  const [a, b] = [boxOf(shape.quad), boxOf(textBox(text))];
+  const d = { x: leaderSide(e) > 0 ? b.minX - a.minX : b.maxX - a.maxX, y: (b.minY + b.maxY - a.minY - a.maxY) / 2 };
+  const next = { ...e, at: add(e.at, d) };
+  const leg = Math.min(...e.tips.map((p) => dist(p, e.at)));
+  return leaderSide(next) === leaderSide(e) ? { e: next, off: Math.max(Math.abs(d.x) / (4 * text.h), Math.abs(d.y) / text.h, len(d) / (leg * 0.6 || 1)) } : bad;
 }
 
 /** Rekord DXF: typ i pary kod–wartość w kolejności z pliku. */
@@ -169,11 +195,11 @@ class Reader {
     for (const [name, list] of this.paper) this.paper.set(name, this.pictured(list));
     const settings = this.settings();
     const ctx = { blocks: this.blocks, settings };
-    const finish = (list: Entity[]): Entity[] => this.linked(this.bound(this.known(list).map((e) => this.dimText(e, settings)), ctx), ctx);
+    const finish = (list: Entity[]): Entity[] => this.linked(this.bound(this.leaders(this.known(list), settings).map((e) => this.dimText(e, settings)), ctx), ctx);
     entities = finish(entities);
-    for (const [name, b] of this.blocks) this.blocks.set(name, { ...b, entities: this.linked(this.known(b.entities as Entity[]).filter((e) => !this.endless.has(e)).map((e) => this.dimText(e, settings)), ctx) });
+    for (const [name, b] of this.blocks) this.blocks.set(name, { ...b, entities: this.linked(this.leaders(this.known(b.entities as Entity[]), settings).filter((e) => !this.endless.has(e)).map((e) => this.dimText(e, settings)), ctx) });
     const paper = { ...settings, units: 'mm' as const, annoScale: 1 };
-    for (const [name, list] of this.paper) this.paper.set(name, this.linked(this.bound(this.known(list).map((e) => this.dimText(e, paper)), ctx), ctx));
+    for (const [name, list] of this.paper) this.paper.set(name, this.linked(this.bound(this.leaders(this.known(list), paper).map((e) => this.dimText(e, paper)), ctx), ctx));
     const layouts = this.sheets(settings);
     if (this.kept) this.notes.add(`Przy wymiarach (${this.kept}) został tekst z pliku, bo ma inny zapis niż w programie. Po zmianie rozmiaru popraw go ręcznie`);
     const drawn = [...entities, ...layouts.flatMap((l) => l.entities)];
@@ -364,6 +390,9 @@ class Reader {
       const common = this.common(r);
       if (Math.abs(r.num(39)) > 1e-9 && ['LINE', 'CIRCLE', 'ARC', 'LWPOLYLINE', 'POLYLINE'].includes(r.type)) this.raised++;
       const axes = this.axesOf(r);
+      const leader = this.pendingLeader;
+      this.pendingLeader = null;
+      const made: EntityId[] = [];
       for (let d of drafts) {
         if (axes && d.type !== 'viewport' && d.type !== 'solid') {
           const placed = this.project(d, r, axes);
@@ -373,7 +402,9 @@ class Reader {
         const e = { ...d, ...common, ...(d.layer !== undefined && (d.layer !== '0' || d.type === 'viewport') && { layer: d.layer }), id: this.id++ } as Entity;
         if (isEntity(e)) {
           target.push(e);
+          made.push(e.id);
           if (r.str(1001)?.trim() === APP && r.str(1000)?.trim() === FRAME_MARK) this.frames.add(e);
+          if (r.str(1001)?.trim() === APP && r.str(1000)?.trim() === LEADER_PART) this.leaderBits.set(e.id, (r.str(1005) ?? '').trim().toUpperCase());
           const handle = r.str(5)?.trim().toUpperCase();
           if (handle && !this.byHandle.has(handle)) this.byHandle.set(handle, e.id);
           if (e.type === 'hatch' && r.type === 'HATCH' && r.num(71) === 1) this.hatchFrom.set(e.id, sourceHandles(r.tags));
@@ -384,6 +415,7 @@ class Reader {
         }
         else this.skipped.set(`${r.type} z błędnymi danymi`, (this.skipped.get(`${r.type} z błędnymi danymi`) ?? 0) + 1);
       }
+      if (leader && made.length === drafts.length) this.leaderInfo.push({ ...leader, made });
     }
     for (const { look, target: to, recs } of walls.values()) for (const d of faceDrafts(recs)) {
       const e = { ...d, ...look, id: this.id++ } as Entity;
@@ -600,11 +632,13 @@ class Reader {
         const pts = vertices(r.tags).map(({ x, y }) => ({ x, y }));
         if (pts.length < 2) return [];
         const st = this.dimNumbers(r);
+        this.leaderParts(r, pts, st.scale * st.arrow);
         return [{ type: 'polyline', pts, closed: false }, ...(r.num(71, 1) ? arrowhead(pts[0]!, pts[1]!, st.scale * st.arrow) : [])];
       }
       case 'MULTILEADER': case 'MLEADER': {
-        const parts = multileader(r.tags, plainMText);
-        return parts.length ? parts : null;
+        const { drafts, parts } = multileader(r.tags, plainMText);
+        if (parts && drafts.length) this.pendingLeader = { ...parts, note: null, own: null };
+        return drafts.length ? drafts : null;
       }
       case 'MLINE': return multiline(r.tags, !!(r.num(71) & 2));
       case 'XLINE': case 'RAY': return len(r.pt(11)) > 1e-9 ? [{ type: 'line', a: r.pt(10), b: add(r.pt(10), r.pt(11)) }] : [];
@@ -613,6 +647,65 @@ class Reader {
       case 'ARC_DIMENSION': case 'LARGE_RADIAL_DIMENSION': return this.dimGraphics(r);
       default: return null;
     }
+  }
+
+  /** Zapamiętuje prosty LEADER, żeby po wczytaniu całości złożyć go z opisem w jeden odnośnik. */
+  private leaderParts(r: Rec, pts: readonly Vec[], arrow: number): void {
+    const note = (r.str(340) ?? '').trim().toUpperCase();
+    const from = r.tags.findIndex((t) => t.code === 1000 && t.value.trim() === LEADER_MARK);
+    const own = from >= 0 ? { look: r.tags[from + 1]?.value.trim() ?? '', end: r.tags[from + 2]?.value.trim() ?? '' } : null;
+    if (r.num(72) !== 0 || !note || note === '0') return;
+    const shelf = pts.length === 3 && Math.abs(pts[2]!.y - pts[1]!.y) < 1e-6 * (1 + Math.abs(pts[1]!.y)) ? Math.sign(pts[2]!.x - pts[1]!.x) : 0;
+    if (!own && pts.length !== 2 && !shelf) return;
+    const at = own && r.has(1010) ? r.pt(1010) : pts[1]!;
+    this.pendingLeader = { tips: [pts[0]!], at, side: shelf, arrow: r.num(71, 1) ? arrow : 0, note, own };
+  }
+  private pendingLeader: Omit<LeaderInfo, 'made'> | null = null;
+  private readonly leaderInfo: LeaderInfo[] = [];
+  /** Kółka i kropki naszych odnośników → uchwyt opisu, do którego należą. */
+  private readonly leaderBits = new Map<EntityId, string>();
+
+  /**
+   * Składa LEADER i jego opis w jeden odnośnik. Obce pliki rysują opis po swojemu, więc zamieniamy tylko takie,
+   * które po zamianie wyglądają prawie tak samo; pozostałe zostają liniami i tekstem.
+   */
+  private leaders(list: Entity[], settings: Settings): Entity[] {
+    if (!this.leaderInfo.length) return list;
+    const byId = new Map(list.map((e) => [e.id, e]));
+    const groups = new Map<string, LeaderInfo[]>();
+    for (const i of this.leaderInfo) {
+      if (!byId.has(i.made[0]!)) continue;
+      const key = `${i.note ?? `#${i.made[0]}`}|${i.at.x.toFixed(4)}|${i.at.y.toFixed(4)}`;
+      groups.set(key, [...(groups.get(key) ?? []), i]);
+    }
+    const gone = new Set<EntityId>();
+    const made = new Map<EntityId, Entity>();
+    for (const group of groups.values()) {
+      const [first] = group as [LeaderInfo];
+      const text = first.note ? byId.get(this.byHandle.get(first.note) ?? -1) : byId.get(first.made[first.made.length - 1]!);
+      if (text?.type !== 'text' || gone.has(text.id) || !text.text.trim()) continue;
+      const u = paperUnit(settings) * settings.dimText;
+      const size = round(text.h / u);
+      const look = { layer: text.layer, color: text.color, linetype: null, weight: byId.get(first.made[0]!)!.weight };
+      const plain: LeaderEnt = { ...look, id: first.made[0]!, type: 'leader', tips: group.flatMap((g) => g.tips), at: first.at, text: text.text, ...(Math.abs(size - 1) > 0.01 && { size }) };
+      const side = group.find((g) => g.side)?.side ?? 0;
+      const base: LeaderEnt = side && side !== leaderSide(plain) ? { ...plain, side: side > 0 ? 'right' : 'left' } : plain;
+      let e: LeaderEnt | null = null;
+      if (first.own) {
+        const line = byId.get(first.made[0]!)!;
+        e = { ...base, layer: line.layer, color: line.color, linetype: line.linetype, ...((first.own.look === 'side' || first.own.look === 'circle') && { look: first.own.look }), ...((first.own.end === 'dot' || first.own.end === 'none') && { end: first.own.end }) };
+      } else {
+        const options = (['side', undefined] as const).map((l): LeaderEnt => ({ ...base, ...(l && { look: l }), ...(!first.arrow && { end: 'none' as const }) }));
+        const best = options.map((x) => fitted(x, text, first, settings)).reduce((p, q) => (q.off < p.off ? q : p));
+        if (best.off < 1) e = best.e;
+      }
+      if (!e || !isEntity(e)) continue;
+      for (const g of group) for (const id of g.made) gone.add(id);
+      gone.add(text.id);
+      if (first.note) for (const [id, note] of this.leaderBits) if (note === first.note) gone.add(id);
+      made.set(e.id, e);
+    }
+    return list.flatMap((e) => { const l = made.get(e.id); return l ? [l] : gone.has(e.id) ? [] : [e]; });
   }
 
   private oldPolyline(r: Rec): Draft[] {

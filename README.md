@@ -29,6 +29,7 @@ Folder `pdf` to czytnik pdf.js (3 MB, na początek pobiera się ok. 0,6 MB po ko
 | Rzuty brył | komplet w układzie europejskim na nowym arkuszu, krawędzie niewidoczne, osie, izometria, przekroje z kreskowaniem i oznaczeniem A–A, wymiary w prawdziwym rozmiarze; rzuty zmieniają się razem z bryłą |
 | Arkusze | kartki A4–A0 z ramką i tabelką, rzuty w różnych skalach, warstwy osobno w każdym rzucie, rysowanie na papierze |
 | Precyzja | przyciąganie do 9 rodzajów punktów, ortho, śledzenie biegunowe, siatka, współrzędne z klawiatury |
+| Odnośniki | strzałka lub kropka, linia i półka z opisem; kilka strzałek do jednego opisu, numery pozycji w kółkach liczone po kolei; skojarzone z obiektami i rzutami |
 | Podkłady PDF | strona jako linie, łuki i teksty, do których działa przyciąganie, albo jako obraz (skany); skala z opisu na rysunku, z listy albo według znanego wymiaru; jeden obiekt na zablokowanej warstwie |
 | Obrazy | podkład do obrysowania i logotyp na arkuszu: z pliku, przeciągnięte albo ze schowka (PNG, JPEG, WebP, GIF, SVG); skalowanie według znanego wymiaru, wyblaknięcie, przezroczystość; w PDF w pełnej jakości |
 | Pliki | własny format `.cadlite` z numerem wersji, DXF z arkuszami, a z obrazami jako ZIP (zapis R2004, odczyt od R12 do R2018), PDF w skali, także wielostronicowy, STEP w obie strony, STL |
@@ -57,6 +58,7 @@ Zasady, których warto pilnować:
 - Ekran, podgląd, PDF i DXF korzystają z tych samych funkcji `display` i `dimShape`, więc pokazują to samo.
 - Kreskowanie pamięta obiekty obrysu (`assoc`). `Transaction.commit` przelicza je w tej samej transakcji (`src/document/hatch.ts`), więc cofają się razem z obrysem. Kopie tworzy `copyEntities`, bo przepina powiązania.
 - Wymiar pamięta obiekty, na których stoją jego punkty (`links`). W modelu przenosi go ta sama transakcja (`src/document/dimLinks.ts`). Na rzucie robi to `Drawing.followViews` poza historią cofania, bo linie rzutów też są poza nią.
+- Odnośnik (`leader`) może wskazywać dowolne miejsce na krawędzi albo wnętrze pola, a nie tylko punkt charakterystyczny. Szuka go w zmienionym obiekcie `src/document/leaderLinks.ts`: najpierw przekształceniem całości, potem położeniem na tej samej krawędzi.
 - `src/io/pdfRead.ts` wykonuje operatory strony, które podaje pdf.js, i zapisuje je jako obiekty: krzywe zamienia na łuki, cienkie pola na linie, przycięcia i desenie na gotową geometrię. Nie zna przeglądarki, więc testy uruchamiają go w Node. Czytnik działa w osobnym wątku, który można przerwać (`src/ui/pdfClient.ts`).
 - Podkład jest zwykłym blokiem. Przyciąganie i wskazywanie w dużych blokach korzysta z indeksu (`src/document/blockIndex.ts`), więc 100 tysięcy linii nie spowalnia myszy.
 - Obiektów z zablokowanej warstwy nie da się zaznaczyć na rysunku, ale nadal działa do nich przyciąganie.
@@ -100,9 +102,10 @@ python scripts/check_dxf.py out/kontrola.dxf out/arkusz.png Kontrola
 - Podkład PDF w postaci linii nie pokazuje cieniowań, masek przezroczystości ani tekstów w alfabetach, których nie ma czcionka programu. Okno wstawiania wypisuje, czego brakuje; wszystko pokazuje „Obraz strony”. Teksty mają krój programu z szerokością z PDF. Pola półprzezroczyste zostają obrysem, żeby nie zasłaniały planu. Plików z hasłem program nie otwiera.
 - Zamianę PDF na linie sprawdzono na 1134 plikach testowych pdf.js i 131 rysunkach z publicznych DXF, porównując obraz z `pdftoppm`.
 - Import pomija bryły ACIS (3DSOLID), regiony, maski (WIPEOUT), tolerancje geometryczne i obiekty nakładek. Program wypisuje, co pominął. Binarnego DXF nie czyta.
-- Linie konstrukcyjne (XLINE, RAY) po wczytaniu mają długość rysunku, a multilinie, tabele i odnośniki są zwykłymi obiektami.
+- Linie konstrukcyjne (XLINE, RAY) po wczytaniu mają długość rysunku, a multilinie i tabele są zwykłymi obiektami.
 - Gdy wymiar w pliku ma inny zapis niż w programie (stopy i cale, tolerancje), zostaje tekst z pliku i nie zmienia się razem z geometrią.
-- Wymiary wczytane z DXF nie są powiązane z obiektami; wiąże je komenda POWIAZ. Do DXF powiązania nie trafiają.
+- Odnośnik w DXF to LEADER z opisem MTEXT. Odnośniki z innych programów wczytują się jako odnośniki, gdy mają prostą linię i jeden opis; krzywoliniowe, łamane i z blokiem zamiast tekstu zostają liniami i tekstem. Położenie tekstu się nie zmienia.
+- Wymiary i odnośniki wczytane z DXF nie są powiązane z obiektami; wiąże je komenda POWIAZ. Do DXF powiązania nie trafiają.
 - Wymiar wiąże się z końcami, środkami, kwadrantami i okręgami, a nie z dowolnym punktem na linii ani z przecięciem dwóch obiektów. Gdy bryła zmieni się nie do poznania, wymiar na rzucie może trafić w inny punkt tego samego rodzaju.
 - Splajny z DXF zamieniają się na polilinie.
 - Kreskowanie podąża za obrysem po zakończeniu komendy, a nie w trakcie przeciągania. Kreskowania z DXF, które mają kilka rozłącznych pól albo omijają ramkę tekstu, wczytują się bez powiązania. Obrys z krzywych (elipsy, bloki rozciągnięte) jest przybliżony odcinkami.

@@ -87,10 +87,15 @@ export function multiline(tags: readonly Tag[], closed: boolean): Draft[] {
 }
 
 /** Odnośnik wielokrotny: linie z grotem, półka i tekst z zapisanego kontekstu. */
-export function multileader(tags: readonly Tag[], plain: (raw: string) => string): Draft[] {
+/** Dane, z których da się złożyć odnośnik: groty, początek półki i jej kierunek. */
+export interface LeaderParts { tips: Vec[]; at: Vec; side: number; arrow: number }
+
+export function multileader(tags: readonly Tag[], plain: (raw: string) => string): { drafts: Draft[]; parts: LeaderParts | null } {
   const out: Draft[] = [];
+  const groups: LeaderParts[] = [];
+  let odd = false;
   const from = tags.findIndex((t) => t.code === 300 && t.value.startsWith('CONTEXT_DATA'));
-  if (from < 0) return out;
+  if (from < 0) return { drafts: out, parts: null };
   let arrow = 0;
   const label = { text: '', x: 0, y: 0, dx: 1, dy: 0, h: 0, width: 0, align: 1 };
   let leader: { end: Vec; dir: Vec; reach: number; lines: Vec[][] } | null = null;
@@ -109,6 +114,9 @@ export function multileader(tags: readonly Tag[], plain: (raw: string) => string
       else if (code === 40 && !inLine) leader.reach = n;
       else if (code === 303) {
         const shelf = add(leader.end, mul(leader.dir, leader.reach));
+        // Załamana linia, pochyła półka i grupa z obu stron tekstu nie mają odpowiednika w naszym odnośniku.
+        if (leader.lines.some((l) => l.length !== 1) || !leader.lines.length || Math.abs(leader.dir.y) > 1e-6) odd = true;
+        else groups.push({ tips: leader.lines.map((l) => l[0]!), at: leader.end, side: Math.sign(leader.dir.x), arrow: 0 });
         for (const pts of leader.lines) {
           if (!pts.length) continue;
           const path = [...pts, leader.end, ...(leader.reach > 0 ? [shelf] : [])].filter((p, k, all) => k === 0 || dist(p, all[k - 1]!) > 1e-9);
@@ -132,7 +140,7 @@ export function multileader(tags: readonly Tag[], plain: (raw: string) => string
       ha: label.align === 2 ? 'center' : label.align === 3 ? 'right' : 'left', text: wrapText(label.text, label.width, label.h, 1),
     });
   }
-  return out;
+  return { drafts: out, parts: !odd && groups.length === 1 ? { ...groups[0]!, arrow } : null };
 }
 
 /** Siatka M × N punktów jako linie wzdłuż obu kierunków. */

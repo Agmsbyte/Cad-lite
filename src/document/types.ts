@@ -110,6 +110,26 @@ export interface Shape {
 }
 export interface SolidEnt extends Common { readonly type: 'solid'; readonly shape: Shape; readonly m: Mat3D }
 
+/** Odnośnik z opisem: strzałki prowadzą do załamania, a od niego w bok idzie pozioma półka z tekstem. */
+export interface LeaderEnt extends Common {
+  readonly type: 'leader';
+  /** Miejsca, których dotyczy opis; co najmniej jedno. */
+  readonly tips: readonly Vec[];
+  /** Załamanie linii, czyli początek półki, albo środek kółka. */
+  readonly at: Vec;
+  readonly text: string;
+  /** Koniec linii: strzałka na krawędzi (brak pola), kropka wewnątrz pola albo sama linia. */
+  readonly end?: 'dot' | 'none';
+  /** side = tekst obok krótkiej półki, circle = numer pozycji w kółku; brak = tekst nad półką. */
+  readonly look?: 'side' | 'circle';
+  /** Strona opisu; brak = na zewnątrz od strzałek. */
+  readonly side?: 'left' | 'right';
+  /** Wielkość względem ustawień rysunku; brak = 1. */
+  readonly size?: number;
+  /** Obiekt, za którym idzie strzałka o danym numerze. */
+  readonly links?: Readonly<Record<number, EntityId>>;
+}
+
 /** Dane obrazu, wspólne dla kopii; plik zapisuje je raz. */
 export interface Picture {
   readonly name: string; readonly mime: 'image/png' | 'image/jpeg';
@@ -159,7 +179,7 @@ export interface ViewEnt extends Common {
 
 export type Entity =
   | LineEnt | PolylineEnt | CircleEnt | ArcEnt | EllipseEnt | PointEnt
-  | TextEnt | HatchEnt | DimEnt | InsertEnt | ViewportEnt | SolidEnt | ViewEnt | ImageEnt;
+  | TextEnt | HatchEnt | DimEnt | InsertEnt | ViewportEnt | SolidEnt | ViewEnt | ImageEnt | LeaderEnt;
 export type EntityType = Entity['type'];
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;

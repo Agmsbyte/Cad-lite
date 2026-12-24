@@ -10,7 +10,7 @@ export interface Keyword { key: string; label: string }
 interface AskBase { prompt: string; keywords?: readonly Keyword[]; def?: string }
 /** Pytanie komendy do użytkownika. Komenda jest maszyną stanów: każde yield to jeden stan. */
 export type Ask =
-  | (AskBase & { kind: 'point'; base?: Vec | null; preview?: (p: Vec) => readonly Draft[]; noSnap?: boolean; box?: Vec })
+  | (AskBase & { kind: 'point'; base?: Vec | null; preview?: (p: Vec) => readonly Draft[]; noSnap?: boolean; box?: Vec; /** Gdy w pobliżu nie ma punktu, przyciąga do najbliższej linii. */ edge?: boolean })
   /** rise: liczba to wysokość; widok 3D pokazuje obrysy podniesione na nią i pozwala wskazać ją myszą nad punktem at. */
   | (AskBase & { kind: 'number'; base?: Vec | null; angle?: boolean; preview?: (n: number) => readonly Draft[]; positive?: boolean; rise?: { at: Vec; outline: readonly Draft[] } })
   | (AskBase & { kind: 'select' })

@@ -70,3 +70,35 @@ inch.page_setup(size=(11, 8.5), margins=(0, 0, 0, 0), units="inch")
 inch.add_viewport(center=(5, 4), size=(4, 2), view_center_point=(0, 0), view_height=2540, status=2)
 doc.saveas(OUT / "ezdxf_layouts.dxf")
 print("ezdxf_layouts")
+
+# Odnośniki: LEADER z opisem MTEXT, ten sam opis z dwiema strzałkami, wersja krzywoliniowa i MULTILEADER.
+doc = ezdxf.new("R2010", setup=True)
+doc.units = ezdxf.units.MM
+msp = doc.modelspace()
+style = doc.dimstyles.duplicate_entry("Standard", "ODN")
+style.dxf.dimtxt, style.dxf.dimasz, style.dxf.dimscale = 3.5, 3, 1
+doc.header["$DIMTXT"], doc.header["$DIMASZ"], doc.header["$DIMSCALE"] = 3.5, 3, 1
+doc.header["$DIMSTYLE"] = "ODN"
+
+
+def note(text, x, y, point=4):
+    return msp.add_mtext(text, dxfattribs={"insert": (x, y), "char_height": 3.5, "attachment_point": point, "layer": "Opis"})
+
+
+note1 = note("Stal S355", 52, 30)
+msp.add_leader([(10, 10), (40, 30), (50, 30)], "ODN", dxfattribs={"annotation_handle": note1.dxf.handle, "annotation_type": 0, "layer": "Opis"})
+note2 = note("Otwory\\PM12", 152, 30)
+for x in (110, 120):
+    msp.add_leader([(x, 10), (140, 30), (150, 30)], "ODN", dxfattribs={"annotation_handle": note2.dxf.handle, "annotation_type": 0})
+note3 = note("Krzywy", 252, 30)
+msp.add_leader([(210, 10), (225, 25), (240, 30)], "ODN", dxfattribs={"annotation_handle": note3.dxf.handle, "annotation_type": 0, "path_type": 1})
+from ezdxf.math import Vec2
+from ezdxf.render import mleader
+
+ml = msp.add_multileader_mtext("Standard")
+ml.set_content("Beton C25/30", char_height=3.5)
+ml.set_arrow_properties(size=3)
+ml.add_leader_line(mleader.ConnectionSide.left, [Vec2(310, 10)])
+ml.build(insert=Vec2(350, 30))
+doc.saveas(OUT / "ezdxf_leaders.dxf")
+print("ezdxf_leaders")

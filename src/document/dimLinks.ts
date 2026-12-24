@@ -15,7 +15,7 @@ type Slot = keyof DimLinks;
 type Points = Partial<Record<Slot, Vec>>;
 
 /** Zgodność punktów: zapas na zaokrąglenia, ale o wiele mniej, niż da się narysować. */
-const near = (p: Vec): number => Math.max(1e-6, (Math.abs(p.x) + Math.abs(p.y)) * 1e-9);
+export const near = (p: Vec): number => Math.max(1e-6, (Math.abs(p.x) + Math.abs(p.y)) * 1e-9);
 const isRound = (d: Pick<DimEnt, 'kind'>): boolean => d.kind === 'radius' || d.kind === 'diameter';
 const slotsOf = (d: Pick<DimEnt, 'kind' | 'c'>): Slot[] => (isRound(d) ? ['a'] : d.kind === 'angular' ? ['a', 'b', 'c'] : ['a', 'b']);
 
@@ -46,7 +46,7 @@ class Points2 {
  * Najpierw miejsca wynikające z przekształcenia całości, a potem najbliższy punkt, którego wcześniej nie było.
  * dir to kierunek pomiaru: ważniejsze, żeby zgadzało się położenie wzdłuż niego.
  */
-function trace(before: readonly SnapHit[], after: readonly SnapHit[], p: Vec, dir: Vec | null): Vec | null {
+export function trace(before: readonly SnapHit[], after: readonly SnapHit[], p: Vec, dir: Vec | null): Vec | null {
   if (!before.length || !after.length) return null;
   const [was, now] = [boxOf(before.map((h) => h.p)), boxOf(after.map((h) => h.p))];
   const size = Math.max(now.maxX - now.minX, now.maxY - now.minY, was.maxX - was.minX, was.maxY - was.minY, 1e-9);
@@ -77,7 +77,7 @@ function trace(before: readonly SnapHit[], after: readonly SnapHit[], p: Vec, di
 const arcsOf = (list: readonly Curve[]): Arc[] => list.filter((c): c is Arc => c.t === 'arc');
 
 /** Okrąg, do którego należał wymiar promienia: ten sam z kolei przy swoim środku albo o najbliższym promieniu. */
-function traceArc(before: readonly Curve[], after: readonly Curve[], points: [readonly SnapHit[], readonly SnapHit[]], c: Vec, r: number): Arc | null {
+export function traceArc(before: readonly Curve[], after: readonly Curve[], points: [readonly SnapHit[], readonly SnapHit[]], c: Vec, r: number): Arc | null {
   const center = trace(points[0], points[1], c, null);
   if (!center) return null;
   const about = (list: readonly Curve[], o: Vec) => arcsOf(list).filter((a) => dist(a.c, o) <= Math.max(near(o), a.r * 1e-6)).sort((a, b) => a.r - b.r);
@@ -136,7 +136,7 @@ const withLinks = (d: DimEnt, links: DimLinks): DimEnt => (Object.keys(links).le
 
 // ── Wiązanie ────────────────────────────────────────────────────────────────
 
-const RANK: Partial<Record<Entity['type'], number>> = { line: 0, polyline: 0, circle: 0, arc: 0, view: 0, ellipse: 1, point: 1, solid: 2, insert: 3 };
+export const RANK: Partial<Record<Entity['type'], number>> = { line: 0, polyline: 0, circle: 0, arc: 0, view: 0, ellipse: 1, point: 1, solid: 2, insert: 3 };
 
 /** Obiekty, które mają w punkcie p swój punkt charakterystyczny. */
 function holders(doc: Drawing, space: number, p: Vec, reach: number): Entity[] {
@@ -147,7 +147,7 @@ function holders(doc: Drawing, space: number, p: Vec, reach: number): Entity[] {
     .filter((e) => RANK[e.type] !== undefined && (e.type === 'view') === paper && doc.isVisible(e) && fixedPoints(e, ctx).some((h) => dist(h.p, p) <= tol));
 }
 
-const pickBest = (list: readonly Entity[]): Entity | undefined => list.reduce<Entity | undefined>((a, e) => (a && (RANK[a.type]! < RANK[e.type]! || (RANK[a.type] === RANK[e.type] && a.id > e.id)) ? a : e), undefined);
+export const pickBest = (list: readonly Entity[]): Entity | undefined => list.reduce<Entity | undefined>((a, e) => (a && (RANK[a.type]! < RANK[e.type]! || (RANK[a.type] === RANK[e.type] && a.id > e.id)) ? a : e), undefined);
 
 /** Szuka obiektów, na których stoją punkty wymiaru. Pusty wynik = wymiar zostaje sam. */
 export function linksFor(doc: Drawing, d: Pick<DimEnt, 'kind' | 'a' | 'b' | 'c'>, space = doc.active): DimLinks {
@@ -179,7 +179,7 @@ export const linked = <T extends Pick<DimEnt, 'kind' | 'a' | 'b' | 'c'>>(doc: Dr
 // ── Zmiany w transakcji ─────────────────────────────────────────────────────
 
 /** Rzut przesunięty lub przeskalowany bez zmiany tego, co pokazuje, przenosi punkty dokładnie. */
-function viewShift(old: ViewState, now: ViewState): Mat | null {
+export function viewShift(old: ViewState, now: ViewState): Mat | null {
   const same = old.from === now.from && JSON.stringify([frameOf(old.e), old.e.o]) === JSON.stringify([frameOf(now.e), now.e.o]);
   return same ? compose(viewMatrix(now.e, now.mm), inverse(viewMatrix(old.e, old.mm))) : null;
 }

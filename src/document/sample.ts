@@ -1,4 +1,5 @@
 import { linked } from './dimLinks';
+import { linkedLeader } from './leaderLinks';
 import { bulgeOf } from '../geometry/curves';
 import { type Vec, DEG, polar, v } from '../geometry/vec';
 import type { Drawing } from './document';
@@ -80,6 +81,8 @@ export function sampleDrawing(doc: Drawing): void {
     for (const d of dims) if (d.type === 'dim') { const next = linked(doc, d, MODEL); if (next !== d) tx.replace(next); }
 
     // Opisy
+    on('Wymiary', { type: 'leader', tips: [polar(o, -48 * DEG, 45)], at: v(66, -98), text: 'Piasta toczona' });
+    for (const e of doc.entitiesOf(MODEL).values()) if (e.type === 'leader') { const next = linkedLeader(doc, e, MODEL); if (next !== e) tx.replace(next); }
     const text = (s: string, x: number, y: number, h: number, ha: 'left' | 'center' = 'center'): Draft => ({ type: 'text', p: v(x, y), text: s, h, rot: 0, ha, va: 'base' });
     on('Opis', text('A', -6, 92, 7), text('A', -6, -99, 7), text('A–A', S + 25, 108, 7), text('Ostre krawędzie stępić 0,5×45°\nMateriał: stal S235JR', -88, -118, 3.5, 'left'));
     on('Kontur', line(0, 90, 0, 101), line(0, -90, 0, -101));

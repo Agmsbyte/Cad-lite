@@ -2,11 +2,12 @@ import { type Curve, type PVertex, isFull, arcFrom3, bulgeCurve, bulgeOf, circle
 import { type Vec, TAU, add, angleOf, cross, dist, mid, mul, normAngle, perp, polar, sub, dot, norm } from '../geometry/vec';
 import { linearAngle } from '../document/dimension';
 import { linked, roundTip } from '../document/dimLinks';
+import { linkedLeader } from '../document/leaderLinks';
 import { curvesOf } from '../document/entity';
 import { viewUnder, viewsOf } from '../document/viewSet';
 import { canBound, outlineAt } from '../document/hatch';
 import { fitModel, scaleLabel, viewportDraft } from '../document/layout';
-import { type DimEnt, type Draft, type Entity, type HatchEnt, UNIT_MM, paperUnit } from '../document/types';
+import { type DimEnt, type Draft, type LeaderEnt, type Entity, type HatchEnt, UNIT_MM, paperUnit } from '../document/types';
 import { type CommandContext, type CommandDef, type Script, askEntity, askNumber, askObjects, askPoint, askText, needPoint } from '../interaction/command';
 import { HATCHES } from '../render/patterns';
 
@@ -351,11 +352,11 @@ const linkedDim = (ctx: CommandContext, d: Draft): Draft => (d.type === 'dim' ? 
 
 /** Powiązanie wymiarów, które go nie mają, np. wczytanych z DXF. */
 function* attachDims(ctx: CommandContext): Script {
-  const list = (yield* askObjects(ctx, 'Wybierz wymiary do powiązania')).filter((e): e is DimEnt => e.type === 'dim' && ctx.doc.isEditable(e));
-  if (!list.length) { ctx.print('Nie wybrano wymiarów'); return; }
+  const list = (yield* askObjects(ctx, 'Wybierz wymiary i odnośniki do powiązania')).filter((e): e is DimEnt | LeaderEnt => (e.type === 'dim' || e.type === 'leader') && ctx.doc.isEditable(e));
+  if (!list.length) { ctx.print('Nie wybrano wymiarów ani odnośników'); return; }
   let done = 0;
-  for (const d of list) { const next = linked(ctx.doc, d); if (next !== d) { ctx.tx.replace(next); done++; } }
-  ctx.print(`Powiązane wymiary: ${done} z ${list.length}${done < list.length ? '. Pozostałe nie stoją na końcach, środkach ani okręgach obiektów' : ''}`);
+  for (const d of list) { const next = d.type === 'leader' ? linkedLeader(ctx.doc, d) : linked(ctx.doc, d); if (next !== d) { ctx.tx.replace(next); done++; } }
+  ctx.print(`Powiązano: ${done} z ${list.length}${done < list.length ? '. Pozostałe nie stoją na żadnym obiekcie' : ''}`);
 }
 
 /** Na arkuszu wymiaruje się rzuty brył; cała reszta mierzyłaby papier, a nie obiekt. */
@@ -397,6 +398,6 @@ export const DRAW: readonly CommandDef[] = [
   { name: 'DIMRADIUS', label: 'Wymiar promienia', aliases: ['DRA', 'PROMIEN'], run: measurable(dimRound('radius')) },
   { name: 'DIMDIAMETER', label: 'Wymiar średnicy', aliases: ['DDI', 'SREDNICA'], run: measurable(dimRound('diameter')) },
   { name: 'DIMANGULAR', label: 'Wymiar kąta', aliases: ['DAN', 'KAT'], run: measurable(dimAngular) },
-  { name: 'DIMREASSOCIATE', label: 'Powiąż wymiary z obiektami', aliases: ['DRE', 'POWIAZ', 'POWIĄŻ'], run: attachDims },
+  { name: 'DIMREASSOCIATE', label: 'Powiąż wymiary i odnośniki', aliases: ['DRE', 'POWIAZ', 'POWIĄŻ'], run: attachDims },
   { name: 'MVIEW', label: 'Dodaj rzut', aliases: ['MV', 'RZUT'], run: addViewport },
 ];

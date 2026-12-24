@@ -7,9 +7,9 @@ import type { Drawing } from '../document/document';
 export const MAGIC = 'cad-lite';
 /** Program nazywał się wcześniej Kreska; jego pliki mają tę samą budowę i nadal się otwierają. */
 const OLD_MAGIC = 'kreska';
-export const VERSION = 5;
+export const VERSION = 6;
 /** Rysunek bez nowszych obiektów zapisuje się w starszej wersji, żeby otwierał się też w starszym programie. */
-const [FLAT_VERSION, SOLID_VERSION, VIEW_VERSION] = [2, 3, 4];
+const [FLAT_VERSION, SOLID_VERSION, VIEW_VERSION, PICTURE_VERSION] = [2, 3, 4, 5];
 export const EXTENSION = '.cadlite';
 
 export interface DrawingData { settings: Settings; layers: Layer[]; blocks: BlockDef[]; entities: Entity[]; layouts: Sheet[]; linetypes: Linetype[]; projections?: [EntityId, Projection, true?][] }
@@ -25,6 +25,8 @@ const migrations: Record<number, (raw: Raw) => Raw> = {
   3: (raw) => raw,
   // Wersja 5 dodała obrazy.
   4: (raw) => raw,
+  // Wersja 6 dodała odnośniki.
+  5: (raw) => raw,
 };
 
 export function snapshot(doc: Drawing): DrawingData {
@@ -57,7 +59,8 @@ export function save(doc: Drawing): string {
     ...data, blocks: data.blocks.map((b) => ({ ...b, entities: pack(b.entities) })),
     entities: pack(data.entities), layouts: data.layouts.map((l) => ({ ...l, entities: pack(l.entities) })),
   };
-  const version = pictures.size ? VERSION : data.projections ? VIEW_VERSION : shapes.size ? SOLID_VERSION : FLAT_VERSION;
+  const notes = [data.entities, ...data.blocks.map((b) => b.entities), ...(data.layouts ?? []).map((l) => l.entities)].some((l) => l.some((e) => e.type === 'leader'));
+  const version = notes ? VERSION : pictures.size ? PICTURE_VERSION : data.projections ? VIEW_VERSION : shapes.size ? SOLID_VERSION : FLAT_VERSION;
   return JSON.stringify({
     format: MAGIC, version, ...(shapes.size || pictures.size ? packed : data),
     ...(shapes.size && { shapes: [...shapes.keys()] }), ...(pictures.size && { pictures: [...pictures.keys()] }),
@@ -128,6 +131,9 @@ const isPicture = (x: unknown): x is Picture => {
 /** Wymagane pola każdego typu. Plik z zewnątrz nie może wprowadzić do modelu NaN ani braków. */
 const SHAPE: Record<Entity['type'], (e: Raw) => boolean> = {
   image: (e) => !!e['picture'] && typeof e['picture'] === 'object' && isVec(e['p']) && isVec(e['u']) && isVec(e['v']) && (e['fade'] === undefined || (num(e['fade']) && (e['fade'] as number) >= 0 && (e['fade'] as number) < 1)),
+  leader: (e) => Array.isArray(e['tips']) && e['tips'].length > 0 && e['tips'].every(isVec) && isVec(e['at']) && typeof e['text'] === 'string'
+    && ['dot', 'none', undefined].includes(e['end'] as string) && ['side', 'circle', undefined].includes(e['look'] as string) && ['left', 'right', undefined].includes(e['side'] as string) && (e['size'] === undefined || (num(e['size']) && (e['size'] as number) > 0))
+    && (e['links'] === undefined || (!!e['links'] && typeof e['links'] === 'object' && Object.entries(e['links']).every(([k, id]) => /^\d+$/.test(k) && num(id)))),
   view: (e) => isVec(e['p']) && isVec(e['o']) && num((e['o'] as Raw)['z']) && num(e['scale']) && (e['scale'] as number) > 0 && Object.hasOwn(LOOKS, e['look'] as string)
     && (e['sources'] === null || (Array.isArray(e['sources']) && e['sources'].every(num))) && typeof e['hidden'] === 'boolean' && typeof e['axes'] === 'boolean' && (e['section'] === undefined || isSection(e['section'])),
   solid: (e) => !!e['shape'] && typeof e['shape'] === 'object' && Array.isArray(e['m']) && e['m'].length === 12 && e['m'].every(num),

@@ -231,7 +231,7 @@ export class CanvasView {
     if (this.wantsPoint) {
       const free = ask?.kind === 'point' && ask.noSnap && !this.grip;
       const { base } = this;
-      if (!free && this.modes.osnap) this.snap = findSnap(this.doc, raw, this.view.scale, { modes: this.modes.snaps, base, ...(this.grip && { exclude: new Set([this.grip.entity.id]) }) });
+      if (!free && this.modes.osnap) this.snap = findSnap(this.doc, raw, this.view.scale, { modes: this.modes.snaps, base, edge: ask?.kind === 'point' && !!ask.edge, ...(this.grip && { exclude: new Set([this.grip.entity.id]) }) });
       if (this.snap) p = this.snap.p;
       else {
         if (!free && this.modes.snapGrid) p = toGrid(p, this.view.gridStep());

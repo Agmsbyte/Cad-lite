@@ -18,6 +18,9 @@ export function fullDrawing(): Drawing {
     { type: 'text', p: v(10, 250), text: 'dwa\nwiersze', h: 5, rot: 0, ha: 'right', va: 'top' },
     { type: 'insert', block: 'Otwor_14', p: v(200, 200), sx: 2, sy: -3, rot: 1 },
     { type: 'dim', kind: 'aligned', a: v(0, 150), b: v(30, 190), at: v(0, 190), text: 'około <>' },
+    { type: 'leader', tips: [v(-100, 200), v(-90, 195)], at: v(-120, 230), text: 'Otwory „Ø14”\nżółte' },
+    { type: 'leader', tips: [v(-100, 250)], at: v(-70, 270), text: 'Beton C25/30', look: 'side', end: 'dot' },
+    { type: 'leader', tips: [v(-100, 300)], at: v(-70, 320), text: '12', look: 'circle', size: 2 },
   ];
   d.transact('dodatki', (tx) => {
     tx.addMany(extra);

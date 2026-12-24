@@ -4,10 +4,11 @@ import type { BlockSession } from './blockEdit';
 import { type Context, boundsOf } from './entity';
 import { refreshHatches } from './hatch';
 import { followView, refreshDims } from './dimLinks';
+import { followLeader, refreshLeaders } from './leaderLinks';
 import { Projections, type ViewState } from './projection';
 import {
   type BlockDef, DEFAULT_LAYER, DEFAULT_SETTINGS, type Draft, type Entity, type EntityId, type Layer, type Layout, type Linetype, MODEL, type Settings, type Sheet, paperMm,
-type Projection, type DimEnt, type ViewEnt } from './types';
+type Projection, type DimEnt, type LeaderEnt, type ViewEnt } from './types';
 
 /** Jedna zmiana rekordu: brak before = dodanie, brak after = usunięcie. */
 export interface EntityChange { t: 'entity'; key: EntityId; space: number; before?: Entity; after?: Entity }
@@ -50,7 +51,7 @@ class Space {
   }
 
   private link(e: Entity | undefined, on: boolean): void {
-    const ids = e?.type === 'hatch' ? e.assoc : e?.type === 'dim' && e.links ? new Set(Object.values(e.links)) : undefined;
+    const ids = e?.type === 'hatch' ? e.assoc : (e?.type === 'dim' || e?.type === 'leader') && e.links ? new Set<EntityId>(Object.values(e.links)) : undefined;
     if (!e || !ids) return;
     for (const id of ids) {
       const set = this.links.get(id);
@@ -253,7 +254,7 @@ export class Drawing {
       else if (w.value) this.setBase(w.value);
     }
     // Definicja bloku lub skala opisu zmienia obrys obiektów, które z nich korzystają.
-    if (!ids) for (const s of [MODEL, ...this.layouts.keys()]) for (const e of this.at(s).entities.values()) if (e.type === 'insert' || e.type === 'dim') this.at(s).reindex(e, this.contextOf(s));
+    if (!ids) for (const s of [MODEL, ...this.layouts.keys()]) for (const e of this.at(s).entities.values()) if (e.type === 'insert' || e.type === 'dim' || e.type === 'leader') this.at(s).reindex(e, this.contextOf(s));
     // Rzuty zapisane w tej zmianie mają już swoje wymiary na miejscu: przeniosła je transakcja albo cofnięcie.
     const settled = new Set(writes.flatMap((w) => (w.t === 'entity' ? [w.key] : [])));
     let paper: Set<EntityId> | null = null;
@@ -280,13 +281,13 @@ export class Drawing {
   }
 
   /**
-   * Przenosi wymiary za rzutami, które wyglądają inaczej niż ostatnio. Linie rzutów są poza historią, więc i ta zmiana jest poza nią:
+   * Przenosi wymiary i odnośniki za rzutami, które wyglądają inaczej niż ostatnio. Linie rzutów są poza historią, więc i ta zmiana jest poza nią:
    * po cofnięciu zmiany bryły rzut wraca do starych linii, a wymiary razem z nim. Zwraca przestawione obiekty otwartej zakładki.
    */
   private followViews(settled: ReadonlySet<EntityId>): Set<EntityId> {
     const moved = new Set<EntityId>();
     const alive = new Set<EntityId>();
-    let stuck = 0;
+    const stuck: Entity['type'][] = [];
     for (const s of this.layouts.keys()) for (const e of [...this.at(s).entities.values()]) {
       if (e.type !== 'view') continue;
       alive.add(e.id);
@@ -296,11 +297,11 @@ export class Drawing {
       if (!old?.from || !now.from || settled.has(e.id) || (old.from === now.from && old.mm === now.mm && old.e === now.e)) continue;
       for (const id of [...(this.at(s).links.get(e.id) ?? [])]) {
         const d = this.at(s).entities.get(id);
-        if (d?.type !== 'dim') continue;
+        if (d?.type !== 'dim' && d?.type !== 'leader') continue;
         // Powrót do linii, z których wymiar wyszedł, oddaje go co do bajta.
         const past = this.trail.get(d);
-        const { dim, lost } = past && past.from === now.from && past.mm === now.mm && past.view === e ? { dim: past.dim, lost: false } : followView(d, e.id, old, now);
-        if (lost) stuck++;
+        const { dim, lost } = past && past.from === now.from && past.mm === now.mm && past.view === e ? { dim: past.dim, lost: false } : d.type === 'leader' ? followLeader(d, e.id, old, now) : followView(d, e.id, old, now);
+        if (lost) stuck.push(d.type);
         if (dim === d) continue;
         if (!past || past.dim !== dim) this.trail.set(dim, { from: old.from, mm: old.mm, view: old.e, dim: d });
         this.at(s).put(id, dim, this.contextOf(s));
@@ -308,12 +309,12 @@ export class Drawing {
       }
     }
     for (const id of this.seen.keys()) if (!alive.has(id)) this.seen.delete(id);
-    if (stuck) this.notice(`${stuck === 1 ? 'Wymiar został' : `Wymiary (${stuck}) zostały`} na miejscu, bo punktu, na którym ${stuck === 1 ? 'stał' : 'stały'}, nie ma już na rzucie`);
+    if (stuck.length) { const one = stuck.length === 1; this.notice(`${named(stuck)} ${one ? 'został' : 'zostały'} na miejscu, bo punktu, na którym ${one ? 'stał' : 'stały'}, nie ma już na rzucie`); }
     return moved;
   }
   /** Stan rzutów, do którego dopasowane są wymiary, oraz skąd wymiar przyszedł. */
   private readonly seen = new Map<EntityId, ViewState>();
-  private readonly trail = new WeakMap<DimEnt, { from: Projection; mm: number; view: ViewEnt; dim: DimEnt }>();
+  private readonly trail = new WeakMap<Entity, { from: Projection; mm: number; view: ViewEnt; dim: DimEnt | LeaderEnt }>();
 
   private emit(event: ChangeEvent): void { for (const fn of this.listeners) fn(event); }
 
@@ -393,6 +394,13 @@ export class Drawing {
   }
 
   layerOf(e: { layer: string }): Layer { return this.layers.get(e.layer) ?? DEFAULT_LAYER; }
+}
+
+/** Podmiot komunikatu: „Wymiar”, „Odnośniki (3)”, „Wymiary i odnośniki (5)”. */
+function named(list: readonly Entity['type'][]): string {
+  const [dims, leaders] = [list.includes('dim'), list.includes('leader')];
+  if (list.length === 1) return dims ? 'Wymiar' : 'Odnośnik';
+  return `${dims && leaders ? 'Wymiary i odnośniki' : dims ? 'Wymiary' : 'Odnośniki'} (${list.length})`;
 }
 
 const paperSettings = (s: Settings): Settings => ({ ...s, units: 'mm', annoScale: 1, ...(s.ltScale && { ltScale: s.ltScale * paperMm(s.units) }) });
@@ -486,14 +494,17 @@ export class Transaction {
     const all = [...this.changes.values()];
     const entities = all.filter((c): c is EntityChange => c.t === 'entity');
     const blocks = all.flatMap((c) => (c.t === 'block' && c.before && c.after ? [{ name: c.key, before: c.before }] : []));
-    let [lost, loose] = [0, 0];
+    let [lost, loose, free] = [0, 0, 0];
     // Kreskowanie i wymiary są dodatkiem do zmiany użytkownika; ich kłopoty nie mogą jej zablokować.
     try { lost = refreshHatches(this.doc, this, entities, blocks.map((b) => b.name)); } catch (e) { console.warn('Nie udało się odświeżyć kreskowania', e); }
     try { loose = refreshDims(this.doc, this, entities, blocks); } catch (e) { console.warn('Nie udało się odświeżyć wymiarów', e); }
+    // Kreskowania mogły się właśnie zmienić, a odnośnik do materiału wskazuje często samo kreskowanie.
+    try { free = refreshLeaders(this.doc, this, [...this.changes.values()].filter((c): c is EntityChange => c.t === 'entity'), blocks); } catch (e) { console.warn('Nie udało się odświeżyć odnośników', e); }
     this.done = true;
     this.finish([...this.changes.values()]);
     if (lost) this.doc.notice(lost === 1 ? 'Kreskowanie straciło powiązanie z obrysem' : `Kreskowania (${lost}) straciły powiązanie z obrysem`);
-    if (loose) this.doc.notice(loose === 1 ? 'Wymiar stracił powiązanie z obiektem' : `Wymiary (${loose}) straciły powiązanie z obiektami`);
+    const apart = [...Array<Entity['type']>(loose).fill('dim'), ...Array<Entity['type']>(free).fill('leader')];
+    if (apart.length) this.doc.notice(`${named(apart)} ${apart.length === 1 ? 'stracił powiązanie z obiektem' : 'straciły powiązanie z obiektami'}`);
   }
 
   rollback(): void {

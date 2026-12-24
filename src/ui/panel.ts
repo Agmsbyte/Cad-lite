@@ -2,6 +2,7 @@ import type { Drawing, Transaction } from '../document/document';
 import { formatNumber } from '../document/dimension';
 import { insertable } from '../document/blockEdit';
 import { linked } from '../document/dimLinks';
+import { linkedLeader } from '../document/leaderLinks';
 import { attached } from '../document/hatch';
 import { LOOKS } from '../document/looks';
 import { flipSection } from '../document/viewSet';
@@ -21,7 +22,7 @@ import { ICONS } from './icons';
 
 const TYPE_NAMES: Record<Entity['type'], string> = {
   solid: 'Bryła', line: 'Linia', polyline: 'Polilinia', circle: 'Okrąg', arc: 'Łuk', ellipse: 'Elipsa', point: 'Punkt',
-  text: 'Tekst', hatch: 'Kreskowanie', dim: 'Wymiar', insert: 'Wstawienie bloku', viewport: 'Rzut modelu', view: 'Rzut brył', image: 'Obraz',
+  text: 'Tekst', hatch: 'Kreskowanie', dim: 'Wymiar', insert: 'Wstawienie bloku', viewport: 'Rzut modelu', view: 'Rzut brył', image: 'Obraz', leader: 'Odnośnik',
 };
 const VARIES = '*różne*';
 
@@ -183,6 +184,24 @@ export class Panel {
             h('button', { type: 'button', class: 'btn', title: 'Wymiar przestanie podążać za obiektem', onclick: () => { const { links: _, ...rest } = e; put(rest as Entity); } }, 'Odłącz'),
           ]
           : [h('button', { type: 'button', class: 'btn', onclick: () => { const next = linked(this.doc, e); if (next === e) this.say('Punkty wymiaru nie stoją na końcach, środkach ani okręgach obiektów'); else put(next); } }, 'Powiąż z obiektem')])),
+      ];
+      case 'leader': return [
+        ...text('p-text', e.look === 'circle' ? 'Numer' : 'Opis', e.text, (s) => s.trim() && put({ ...e, text: s.trim() })),
+        ...this.choice('p-look', 'Wygląd', e.look ?? '', [['', 'Tekst nad półką'], ['side', 'Tekst obok linii'], ['circle', 'Numer w kółku']], (s) => { const { look: _, ...rest } = e; put(s ? { ...rest, look: s as 'side' | 'circle' } : rest); }),
+        ...this.choice('p-end', 'Koniec linii', e.end ?? '', [['', 'Strzałka'], ['dot', 'Kropka'], ['none', 'Bez znaku']], (s) => { const { end: _, ...rest } = e; put(s ? { ...rest, end: s as 'dot' | 'none' } : rest); }),
+        ...(e.look === 'circle' ? [] : this.choice('p-side', 'Strona', e.side ?? '', [['', 'Od obiektu'], ['left', 'Lewa'], ['right', 'Prawa']], (s) => { const { side: _, ...rest } = e; put(s ? { ...rest, side: s as 'left' | 'right' } : rest); })),
+        ...this.number('p-size', 'Wielkość', e.size ?? 1, (n) => { const { size: _, ...rest } = e; if (n > 0) put(n === 1 ? rest : { ...rest, size: n }); }, { min: 0 }),
+        ...row('Strzałki', String(e.tips.length)),
+        ...row('Powiązanie', !e.links ? 'brak' : Object.keys(e.links).length < e.tips.length ? `${Object.keys(e.links).length} z ${e.tips.length}` : 'podąża za obiektem'),
+        h('div', { class: 'buttons wide' },
+          h('button', { type: 'button', class: 'btn', onclick: () => this.cad.run('LEADERADD') }, 'Dodaj strzałkę'),
+          h('button', { type: 'button', class: 'btn', disabled: e.tips.length < 2, onclick: () => { const { links = {}, ...rest } = e; const last = e.tips.length - 1; const kept = Object.fromEntries(Object.entries(links).filter(([k]) => Number(k) < last)); put({ ...rest, tips: e.tips.slice(0, -1), ...(Object.keys(kept).length && { links: kept }) }); } }, 'Usuń ostatnią'),
+          ...(e.links
+            ? [
+              h('button', { type: 'button', class: 'btn', onclick: () => this.sel.replace(new Set(Object.values(e.links!))) }, 'Zaznacz obiekt'),
+              h('button', { type: 'button', class: 'btn', title: 'Strzałka przestanie podążać za obiektem', onclick: () => { const { links: _, ...rest } = e; put(rest); } }, 'Odłącz'),
+            ]
+            : [h('button', { type: 'button', class: 'btn', onclick: () => { const next = linkedLeader(this.doc, e); if (next === e) this.say('Strzałka nie wskazuje żadnego obiektu'); else put(next); } }, 'Powiąż z obiektem')])),
       ];
       case 'hatch': return [
         ...this.choice('p-pat', 'Wzór', e.pattern, Object.entries(HATCHES).map(([k, t]) => [k, t.label] as const), (pattern) => { const { lines: _, ...rest } = e; put({ ...rest, pattern }); }),

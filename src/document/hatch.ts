@@ -7,10 +7,10 @@ import { type Vec, v } from '../geometry/vec';
 import { dependsOn } from './blockEdit';
 import type { Drawing, EntityChange, Transaction } from './document';
 import { type Context, boundsOf, curvesOf, strip, transform } from './entity';
-import type { DimEnt, Entity, EntityId, HatchEnt } from './types';
+import type { Entity, EntityId, HatchEnt } from './types';
 
 /** Czy obiekt może ograniczać kreskowanie? */
-export const canBound = (e: Entity): boolean => !['text', 'dim', 'hatch', 'point', 'viewport', 'image'].includes(e.type);
+export const canBound = (e: Entity): boolean => !['text', 'dim', 'leader', 'hatch', 'point', 'viewport', 'image'].includes(e.type);
 
 interface Outline { loops: Path[]; ids: EntityId[] }
 
@@ -170,10 +170,10 @@ export function relink(tx: Transaction, made: readonly Entity[], ids: ReadonlyMa
       tx.replace(next);
       return next;
     }
-    if (e.type === 'dim' && e.links) {
+    if ((e.type === 'dim' || e.type === 'leader') && e.links) {
       const links = Object.fromEntries(Object.entries(e.links).flatMap(([k, id]) => (ids.has(id) ? [[k, ids.get(id)!]] : [])));
       const { links: _, ...rest } = e;
-      const next: DimEnt = Object.keys(links).length ? { ...rest, links } : rest;
+      const next = (Object.keys(links).length ? { ...rest, links } : rest) as Entity;
       tx.replace(next);
       return next;
     }

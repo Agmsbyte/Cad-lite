@@ -5,6 +5,7 @@ import { lift, mul3 } from '../geometry/mat3d';
 import { type Vec, TAU, add, angleOf, dist, len, mul, normAngle, perp, v } from '../geometry/vec';
 import { textBox } from './strokeFont';
 import { dimShape } from './dimension';
+import { leaderShape } from './leader';
 import { type Projections, viewPlaceholder } from './projection';
 import { box3, topCurves } from './solid';
 import type { ArcEnt, BlockDef, CircleEnt, Draft, EllipseEnt, Entity, ImageEnt, InsertEnt, Settings, ViewportEnt } from './types';
@@ -54,6 +55,10 @@ export function curvesOf(e: Entity, ctx: Context, tol = 0.01, depth = 0): Curve[
     case 'dim': {
       const s = dimShape(e, ctx.settings);
       return [...s.curves, ...chain([...s.textQuad, s.textQuad[0]!])];
+    }
+    case 'leader': {
+      const s = leaderShape(e, ctx.settings);
+      return [...s.curves, ...(s.quad ? chain([...s.quad, s.quad[0]!]) : [])];
     }
     case 'point': return [];
     case 'viewport': {
@@ -174,6 +179,8 @@ export function transform(e: Entity, m: Mat): Entity {
       ...(e.c && { c: apply(m, e.c) }),
       ...(e.kind === 'linear' && { angle: angleOf(applyDir(m, v(Math.cos(e.angle ?? 0), Math.sin(e.angle ?? 0)))) }),
     };
+    // Opis zostaje poziomy i nie zmienia wielkości, tak jak tekst wymiaru.
+    case 'leader': return { ...e, tips: e.tips.map((p) => apply(m, p)), at: apply(m, e.at), ...(e.side && applyDir(m, v(1, 0)).x < 0 && { side: e.side === 'left' ? 'right' as const : 'left' as const }) };
     // Okno rzutu pozostaje proste; skala widoku w nim się nie zmienia.
     case 'viewport': return { ...e, p: apply(m, e.p), w: e.w * k, h: e.h * k };
     case 'solid': return { ...e, m: mul3(lift(m), e.m) };
@@ -231,6 +238,14 @@ export function explode(e: Entity, ctx: Context): Draft[] | null {
     });
   }
   if (e.type === 'view') return ctx.views?.lines(e).visible.length ? ctx.views.drafts(e).map((d) => ({ ...common, ...d })) : null;
+  if (e.type === 'leader') {
+    const s = leaderShape(e, ctx.settings);
+    return [
+      ...s.curves.map(fromCurve),
+      ...s.fills.map((pts): Draft => ({ type: 'hatch', loops: [{ pts, closed: true }], pattern: 'SOLID', scale: 1, angle: 0, ...common })),
+      ...(s.text ? [{ ...s.text, ...common }] : []),
+    ];
+  }
   if (e.type === 'dim') {
     const s = dimShape(e, ctx.settings);
     return [
@@ -256,7 +271,7 @@ export function curveToDraft(c: Curve): Draft {
 
 /** Długość i pole do zapytań; null, gdy obiekt ich nie ma. */
 export function measure(e: Entity, ctx: Context): { length: number; area: number | null } | null {
-  if (e.type === 'text' || e.type === 'dim' || e.type === 'point' || e.type === 'insert' || e.type === 'viewport' || e.type === 'solid' || e.type === 'view' || e.type === 'image') return null;
+  if (e.type === 'text' || e.type === 'dim' || e.type === 'point' || e.type === 'insert' || e.type === 'viewport' || e.type === 'solid' || e.type === 'view' || e.type === 'image' || e.type === 'leader') return null;
   const curves = curvesOf(e, ctx, 1e-3);
   const length = curves.reduce((s, c) => s + (c.t === 'seg' ? dist(c.a, c.b) : Math.abs(c.sweep) * c.r), 0);
   return { length, area: areaOf(e) };

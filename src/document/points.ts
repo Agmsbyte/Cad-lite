@@ -43,6 +43,7 @@ export function fixedPoints(e: Entity, ctx: Context, depth = 0): SnapHit[] {
     case 'image': { const q = imageCorners(e); return [...q.map((p) => hit('end', p)), hit('cen', lerp(q[0], q[2], 0.5))]; }
     case 'point': return [hit('nod', e.p)];
     case 'text': return [hit('nod', e.p)];
+    case 'leader': return [...e.tips, e.at].map((p) => hit('nod', p));
     case 'dim': return [hit('nod', e.a), hit('nod', e.b)];
     case 'insert': {
       const def = ctx.blocks.get(e.block);

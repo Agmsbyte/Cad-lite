@@ -4,6 +4,7 @@ import { type Path, arcSteps, bulgeCurve, circle, flatten, flattenPath, pathCurv
 import { intersect } from '../geometry/intersect';
 import { type Vec, dist, lerp, v } from '../geometry/vec';
 import { dimShape } from '../document/dimension';
+import { leaderShape } from '../document/leader';
 import { type Context, arcCurve, ellipsePoints, insertMatrix, transform, viewportCorners, imageCorners } from '../document/entity';
 import { topCurves } from '../document/solid';
 import { textBox, textStrokes, textWidth } from '../document/strokeFont';
@@ -95,6 +96,14 @@ export function display(e: Entity, ctx: DisplayContext, opt: DisplayOptions, sin
       for (const c of s.curves) plain(flatten(c, tol));
       for (const a of s.arrows) sink.fill(a.flatMap((p) => [p.x, p.y]), [0, 1, 2], style, false);
       drawText(s.text, opt, plain);
+      return true;
+    }
+    case 'leader': {
+      const s = leaderShape(e, ctx.settings);
+      for (const c of s.curves) plain(flatten(c, tol));
+      // Groty i kropki są wypukłe, więc wystarczy wachlarz trójkątów.
+      for (const f of s.fills) sink.fill(f.flatMap((p) => [p.x, p.y]), f.slice(2).flatMap((_, i) => [0, i + 1, i + 2]), style, false);
+      if (s.text) drawText(s.text, opt, plain);
       return true;
     }
     case 'viewport': {

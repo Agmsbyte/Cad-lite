@@ -1,3 +1,6 @@
+import { leaderShape } from '../src/document/leader';
+import { textBox } from '../src/document/strokeFont';
+import type { LeaderEnt } from '../src/document/types';
 import { describe, expect, it } from 'vitest';
 import { Drawing } from '../src/document/document';
 import { layoutFrame, viewportContext, viewportsOf } from '../src/document/layout';
@@ -243,10 +246,19 @@ describe('pozostałe obiekty', () => {
     const { all } = load({ entities: rec('MLINE', [8, '0'], [71, 1], [72, 2], [73, 2], ...vertex(0, 0, 0, 1, -20), ...vertex(100, 0, 0, 1, -20)) });
     expect(of(all, 'polyline').map((p) => p.pts)).toEqual([[v(0, 0), v(100, 0)], [v(0, -20), v(100, -20)]]);
   });
-  it('odnośnik wielokrotny: linia z grotem i tekst po właściwej stronie', () => {
-    const { all } = load({ entities: rec('MULTILEADER', [8, '0'], [300, 'CONTEXT_DATA{'], [40, 1], ...pt(10, 0, 0), [41, 2], [140, 3], [290, 1], [304, 'Uwaga \\P2'], ...pt(12, 40, 10), ...pt(13, 1, 0), [170, 1], [171, 3], [302, 'LEADER{'], ...pt(10, 50, 9), ...pt(11, -1, 0), [40, 5], [304, 'LEADER_LINE{'], ...pt(10, 90, 0), [91, 0], [305, '}'], [303, '}'], [301, '}'], [340, 'D8']) });
+  const mleader = (...line: Tag[]) => load({ entities: rec('MULTILEADER', [8, '0'], [300, 'CONTEXT_DATA{'], [40, 1], ...pt(10, 0, 0), [41, 2], [140, 3], [290, 1], [304, 'Uwaga \\P2'], ...pt(12, 40, 10), ...pt(13, 1, 0), [170, 1], [171, 3], [302, 'LEADER{'], ...pt(10, 50, 9), ...pt(11, -1, 0), [40, 5], [304, 'LEADER_LINE{'], ...line, [91, 0], [305, '}'], [303, '}'], [301, '}'], [340, 'D8']) });
+  it('odnośnik wielokrotny staje się odnośnikiem, a tekst zostaje na swoim miejscu', () => {
+    const { all, data } = mleader(...pt(10, 90, 0));
+    expect(all.map((e) => e.type)).toEqual(['leader']);
+    expect(all[0]).toMatchObject({ tips: [v(90, 0)], text: 'Uwaga \n2' });
+    const { text } = leaderShape(all[0] as LeaderEnt, data.settings);
+    expect(text!.h).toBeCloseTo(2, 3);
+    expect(Math.max(...textBox(text!).map((p) => p.x))).toBeCloseTo(40, 3);
+  });
+  it('odnośnik wielokrotny z łamaną linią: linia z grotem i tekst po właściwej stronie', () => {
+    const { all } = mleader(...pt(10, 90, 0), ...pt(10, 70, 0));
     expect(all.map((e) => e.type)).toEqual(['polyline', 'hatch', 'text']);
-    expect(all[0]).toMatchObject({ pts: [v(90, 0), v(50, 9), v(45, 9)] });
+    expect(all[0]).toMatchObject({ pts: [v(90, 0), v(70, 0), v(50, 9), v(45, 9)] });
     expect(all[2]).toMatchObject({ text: 'Uwaga \n2', ha: 'right', p: { x: 40, y: 10 }, h: 2 });
   });
   it('siatka i bryła ze ścian rysują krawędzie, wspólne tylko raz', () => {

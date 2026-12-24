@@ -20,11 +20,12 @@ export const PICK_PX = 8;
 const CENTER_PX = 3;
 
 export { type SnapHit, type SnapKind };
-export interface SnapOptions { modes: ReadonlySet<SnapKind>; base?: Vec | null; exclude?: ReadonlySet<number> }
+export interface SnapOptions { modes: ReadonlySet<SnapKind>; base?: Vec | null; exclude?: ReadonlySet<number>; /** Liczy się krawędź: przyciąga do najbliższego miejsca na niej, a nie do środka okręgu. */ edge?: boolean }
 
 /** Najlepszy punkt w promieniu przyciągania. Promień liczony w pikselach, więc działa tak samo przy każdym powiększeniu. */
 export function findSnap(doc: Drawing, cursor: Vec, scale: number, opt: SnapOptions): SnapHit | null {
-  const { modes, base } = opt;
+  const { base, edge } = opt;
+  const modes = edge ? new Set<SnapKind>([...opt.modes, 'nea']) : opt.modes;
   if (!modes.size) return null;
   const r = SNAP_PX / scale;
   const area = inflate({ minX: cursor.x, minY: cursor.y, maxX: cursor.x, maxY: cursor.y }, r);
@@ -53,7 +54,7 @@ export function findSnap(doc: Drawing, cursor: Vec, scale: number, opt: SnapOpti
       if (d > r) continue;
       curves.push(c);
       // Najechanie dokładnie na okrąg też proponuje jego środek; z daleka taki skok by przeszkadzał.
-      if (c.t === 'arc' && d * scale <= CENTER_PX) offer('cen', c.c, Math.min(dist(c.c, cursor), r * 0.75));
+      if (c.t === 'arc' && !edge && d * scale <= CENTER_PX) offer('cen', c.c, Math.min(dist(c.c, cursor), r * 0.75));
     }
   }
 

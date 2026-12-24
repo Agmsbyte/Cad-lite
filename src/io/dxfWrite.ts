@@ -1,15 +1,16 @@
 import type { Path } from '../geometry/curves';
 import { type Vec3, apply3 } from '../geometry/mat3d';
 import { type Vec, DEG, TAU, add, dist, len, mul, normAngle, perp, polar, sub } from '../geometry/vec';
-import { isEmpty } from '../geometry/bbox';
+import { boxOf, isEmpty } from '../geometry/bbox';
 import { dimShape, dimValue } from '../document/dimension';
+import { leaderShape, leaderSide } from '../document/leader';
 import type { Drawing } from '../document/document';
 import { type Context, explode } from '../document/entity';
 import { interiorPoint, loopSources } from '../document/hatch';
 import { layoutFrame, viewportFactor } from '../document/layout';
 import { baseName, picturesOf } from '../document/pictures';
 import { LINE_SPACING } from '../document/strokeFont';
-import { type BlockDef, DEFAULT_LAYER, type DimEnt, type Entity, type HatchEnt, type Layout, MODEL, type Units, paperMm, paperUnit, type Shape, type SolidEnt, type ImageEnt, type Picture } from '../document/types';
+import { type BlockDef, DEFAULT_LAYER, type DimEnt, type Entity, type HatchEnt, type Layout, MODEL, type Units, paperMm, paperUnit, type Shape, type SolidEnt, type ImageEnt, type Picture, type Draft, type LeaderEnt } from '../document/types';
 import { HATCHES, LINETYPES } from '../render/patterns';
 import { colorToAci } from './aci';
 import { fromBase64 } from './base64';
@@ -21,6 +22,9 @@ export const APP = 'CADLITE';
 export const OLD_APP = 'KRESKA';
 /** Znak ramki arkusza w danych rozszerzonych. */
 export const FRAME_MARK = 'RAMKA';
+/** Znaki naszych odnośników: na obiekcie LEADER i na dołożonych do niego kółkach i kropkach. */
+export const LEADER_MARK = 'ODNOSNIK';
+export const LEADER_PART = 'ODNOSNIK-CZESC';
 export const NO_PLOT = 'Defpoints';
 const INSUNITS: Record<Units, number> = { mm: 4, cm: 5, m: 6, in: 1, ft: 2 };
 /** Dopuszczalne grubości linii w DXF, w setnych milimetra. */
@@ -430,9 +434,10 @@ class Writer {
         this.g(90, e.pts.length); this.g(70, e.closed ? 1 : 0); if (!e.pts.some((p) => p.wide)) this.real(43, 0);
         for (const p of e.pts) { this.real(10, p.x); this.real(20, p.y); if (p.wide) { this.real(40, p.wide[0]); this.real(41, p.wide[1]); } if (p.bulge) this.real(42, p.bulge); }
         return;
+      case 'leader': this.leader(e, owner, space); return;
       case 'text': {
         const lines = e.text.split('\n');
-        if (lines.length > 1) {
+        if (lines.length > 1 || this.known.has(e.id)) {
           this.common('MTEXT', e, owner, 'AcDbMText');
           // MTEXT zakotwiczony u dołu mierzy od ostatniego wiersza, a nasz tekst od pierwszego.
           const drop = e.va === 'base' ? (lines.length - 1) * LINE_SPACING * e.h : 0;
@@ -496,6 +501,44 @@ class Writer {
     const seed = e.assoc && interiorPoint(e.loops);
     this.g(98, seed ? 1 : 0);
     if (seed) { this.real(10, seed.x); this.real(20, seed.y); }
+  }
+
+  /**
+   * Odnośnik to po jednym obiekcie LEADER na strzałkę i wspólny opis MTEXT, więc inne programy mogą go edytować.
+   * Kółko i kropkę dokładamy jako zwykłe obiekty ze znakiem, po którym nasz import je rozpozna.
+   */
+  private leader(e: LeaderEnt, owner: string, space: number): void {
+    const { settings } = this.doc.contextOf(space);
+    const shape = leaderShape(e, settings);
+    const { layer, color, linetype, weight } = e;
+    const part = (d: Draft): Entity => ({ layer, color, linetype, weight, ...d, id: --this.loose }) as Entity;
+    let note = '';
+    if (shape.text) {
+      const t = part(shape.text);
+      this.known.set(t.id, (note = this.handle()));
+      this.entity(t, owner, space);
+    }
+    const mark = (d: Draft) => { this.entity(part(d), owner, space); this.g(1001, APP); this.g(1000, LEADER_PART); this.g(1005, note || '0'); };
+    const ring = shape.curves.find((c) => c.t === 'arc');
+    if (ring?.t === 'arc') mark({ type: 'circle', c: ring.c, r: ring.r });
+    const shelf = e.look !== 'circle' && shape.text ? shape.curves[shape.curves.length - 1] : undefined;
+    e.tips.forEach((tip, k) => {
+      if (e.end === 'dot') mark({ type: 'hatch', pattern: 'SOLID', scale: 1, angle: 0, loops: [{ closed: true, pts: shape.fills[k] ?? [tip, tip, tip] }] });
+      const r = ring?.t === 'arc' ? ring.r : 0;
+      const at = r ? add(e.at, mul(sub(tip, e.at), Math.min(1, r / (dist(tip, e.at) || 1)))) : e.at;
+      const pts = [tip, at, ...(k === 0 && shelf?.t === 'seg' ? [shelf.b] : [])];
+      this.common('LEADER', part({ type: 'point', p: tip }), owner, 'AcDbLeader');
+      this.g(3, 'Standard'); this.g(71, e.end ? 0 : 1); this.g(72, 0); this.g(73, note ? 0 : 3); this.g(74, leaderSide(e) > 0 ? 1 : 0); this.g(75, 0);
+      const box = shape.quad ? boxOf(shape.quad) : null;
+      this.real(40, box ? box.maxY - box.minY : 0); this.real(41, box ? box.maxX - box.minX : 0);
+      this.g(76, pts.length); for (const p of pts) this.pt(10, p);
+      if (note) this.g(340, note);
+      this.pt(211, { x: 1, y: 0 });
+      this.g(1001, APP); this.g(1000, LEADER_MARK); this.g(1000, e.look ?? ''); this.g(1000, e.end ?? ''); this.pt(1010, e.at);
+      if (e.size) {
+        this.g(1001, 'ACAD'); this.g(1000, 'DSTYLE'); this.g(1002, '{'); this.g(1070, 40); this.real(1040, paperUnit(settings) * paperMm(settings.units) * e.size); this.g(1002, '}');
+      }
+    });
   }
 
   private dimension(e: DimEnt, owner: string, space: number): void {

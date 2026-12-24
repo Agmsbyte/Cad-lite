@@ -22,6 +22,7 @@ import { ViewUpdater } from './interaction/viewUpdater';
 import { dxfPackage } from './io/dxfWrite';
 import { unzip, zip } from './io/zip';
 import { IMAGES, holdPictures } from './commands/images';
+import { LEADERS } from './commands/leaders';
 import { UNDERLAYS, holdUnderlay } from './commands/underlay';
 import { baseName, fillPictures, missingPictures, swapPicture, withPictures } from './document/pictures';
 import { DEG, type Vec } from './geometry/vec';
@@ -369,7 +370,7 @@ function openHelp(): void {
       table('Jak podawać punkty', [['10,20', 'współrzędne X,Y'], ['@30,0', 'przesunięcie od ostatniego punktu'], ['@50<45', 'długość i kąt'], ['50', 'długość w kierunku kursora'], ['Enter, spacja', 'zatwierdza albo powtarza ostatnią komendę'], ['Esc', 'przerywa'], ["'ZOOM", 'uruchamia widok w trakcie innej komendy']]),
       table('Mysz i dotyk', [['Kółko', 'powiększa w miejscu kursora'], ['Środkowy przycisk', 'przesuwa kartkę'], ['Prawy przycisk', 'działa jak Enter'], ['Okno w prawo', 'zaznacza obiekty w całości w środku'], ['Okno w lewo', 'zaznacza także przecięte'], ['Dwuklik', 'otwiera blok, tekst albo widok w rzucie'], ['Dwa palce', 'przesuwają i powiększają']]),
       table('Klawisze', [['F3', 'przyciąganie do obiektów'], ['F7', 'siatka'], ['F8', 'ortho'], ['F9', 'skok do siatki'], ['F10', 'śledzenie biegunowe'], ['Ctrl+Z, Ctrl+Y', 'cofnij, ponów'], ['Ctrl+C, Ctrl+V', 'kopiuj, wklej'], ['Ctrl+A', 'zaznacz wszystko'], ['Delete', 'usuń zaznaczone']]),
-      table('Rysowanie', list(DRAW)), table('Obrazy i podkłady', list([...IMAGES, ...UNDERLAYS])), table('Zmiany', list(MODIFY)), table('Bryły 3D', list([...SOLIDS, ...VIEWS])), table('Widok i pliki', list([...VIEW, ...SPACE]))),
+      table('Rysowanie', list(DRAW)), table('Odnośniki', list(LEADERS)), table('Obrazy i podkłady', list([...IMAGES, ...UNDERLAYS])), table('Zmiany', list(MODIFY)), table('Bryły 3D', list([...SOLIDS, ...VIEWS])), table('Widok i pliki', list([...VIEW, ...SPACE]))),
     h('div', { class: 'foot' },
       h('button', { type: 'button', class: 'btn', onclick: () => { box.close(); void actions['sample']!(); } }, 'Otwórz rysunek przykładowy'),
       h('button', { type: 'button', class: 'btn main', onclick: () => box.close() }, 'Zamknij')));
@@ -494,6 +495,7 @@ function run(name: string): void {
 const GROUPS: [string, string[]][] = [
   ['Rysuj', ['LINE', 'PLINE', 'CIRCLE', 'ARC', 'RECTANG', 'POLYGON', 'ELLIPSE', 'POINT', 'HATCH', 'TEXT']],
   ['Wymiaruj', ['DIMLINEAR', 'DIMALIGNED', 'DIMRADIUS', 'DIMDIAMETER', 'DIMANGULAR']],
+  ['Opisz', ['LEADER', 'BALLOON', 'LEADERADD']],
   ['Zmień', ['MOVE', 'COPY', 'ROTATE', 'SCALE', 'MIRROR', 'TRIM', 'EXTEND', 'OFFSET', 'FILLET', 'CHAMFER', 'ARRAY', 'JOIN', 'EXPLODE', 'ERASE']],
   ['Bryły', ['EXTRUDE', 'REVOLVE', 'BOX', 'CYLINDER', 'SPHERE', 'UNION', 'SUBTRACT', 'INTERSECT', 'FILLETEDGE', 'CHAMFEREDGE', 'MOVEZ', 'ROTATE3D']],
   ['Bloki', ['BLOCK', 'INSERT', 'BEDIT']],
@@ -539,7 +541,7 @@ canvas.onCursor = (p: Vec) => { coords.textContent = `${formatNumber(p.x, 3)}, $
 space.onCursor = canvas.onCursor;
 canvas.onEdit = (e) => {
   if (e.type === 'insert') { cad.run('BEDIT'); return; }
-  document.body.classList.remove('no-panel'); if (e.type === 'text' || e.type === 'dim') panel.focusText();
+  document.body.classList.remove('no-panel'); if (e.type === 'text' || e.type === 'dim' || e.type === 'leader') panel.focusText();
 };
 
 function snapMenu(): void {
