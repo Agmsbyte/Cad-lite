@@ -1,3 +1,4 @@
+import { SPREAD, arrange, noRoom } from '../document/arrange';
 import type { Drawing } from '../document/document';
 import { frameOf } from '../document/looks';
 import type { ViewEnt } from '../document/types';
@@ -10,12 +11,13 @@ export class ViewUpdater {
   private work: Promise<void> | null = null;
   private queued = false;
 
-  constructor(private readonly doc: Drawing, private readonly solve: (job: Job) => Task, private readonly say: (message: string) => void) {
+  /** idle mówi, czy wolno teraz zmienić rysunek: komenda w toku ma pierwszeństwo. */
+  constructor(private readonly doc: Drawing, private readonly solve: (job: Job) => Task, private readonly say: (message: string) => void, private readonly idle: () => boolean = () => true) {
     doc.onChange(() => this.queue());
   }
 
-  /** Otwarty arkusz; zmiana w modelu czeka, aż ktoś na arkusz zajrzy. */
-  private queue(): void {
+  /** Otwarty arkusz; zmiana w modelu czeka, aż ktoś na arkusz zajrzy. Warto zawołać też po zakończeniu komendy. */
+  queue(): void {
     if (this.queued) return;
     this.queued = true;
     queueMicrotask(() => { this.queued = false; if (this.doc.layout) void this.ready([this.doc.active]); });
@@ -30,6 +32,23 @@ export class ViewUpdater {
     while (this.next(layouts ?? [...this.doc.layouts.keys()])) {
       this.work ??= this.one(layouts ?? [...this.doc.layouts.keys()]).finally(() => { this.work = null; });
       await this.work;
+    }
+    this.spread();
+  }
+
+  /** Rzuty, które po zmianie brył zaszły na siebie, dostają nowe miejsca. Cofania i ponawiania to nie przerywa. */
+  spread(): void {
+    const { doc } = this;
+    if (doc.busy || doc.session || !this.idle()) return;
+    for (const l of doc.layoutList) {
+      const was = doc.grownViews(l.id);
+      if (!was || doc.views.missing([l.id]).some((e) => !this.failed.has(doc.views.key(e)))) continue;
+      doc.settleGrown(l.id);
+      // W trakcie cofania układ wraca z historii; nowa transakcja skasowałaby kroki do ponowienia.
+      if (doc.canRedo) continue;
+      const result = doc.transact('Rozsunięcie rzutów', (tx) => arrange(doc, tx, l, was));
+      if (result === 'moved') this.say(`${SPREAD}. Ctrl+Z przywraca poprzedni układ`);
+      if (result === 'tight') this.say(noRoom(doc, l));
     }
   }
 

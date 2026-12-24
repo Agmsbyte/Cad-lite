@@ -26,7 +26,7 @@ Folder `pdf` to czytnik pdf.js (3 MB, na początek pobiera się ok. 0,6 MB po ko
 | Opis | wymiar liniowy, dopasowany, promienia, średnicy, kąta, skojarzone z obiektami i rzutami; kreskowanie z wyspami, skojarzone z obrysem; skala opisu |
 | Struktura | warstwy (kolor, typ, grubość, widoczność, blokada, druk), bloki z edycją w miejscu, właściwości |
 | Bryły 3D | widok 3D, wyciągnięcie i obrót obrysu, prostopadłościan, walec, kula, suma, różnica, część wspólna, zaokrąglenia i fazy krawędzi, przesuwanie w pionie i obrót w przestrzeni |
-| Rzuty brył | komplet w układzie europejskim na nowym arkuszu, krawędzie niewidoczne, osie, izometria, przekroje z kreskowaniem i oznaczeniem A–A, wymiary w prawdziwym rozmiarze; rzuty zmieniają się razem z bryłą |
+| Rzuty brył | komplet w układzie europejskim na nowym arkuszu, krawędzie niewidoczne, osie, izometria, przekroje z kreskowaniem i oznaczeniem A–A, wymiary w prawdziwym rozmiarze; rzuty zmieniają się razem z bryłą i same robią sobie miejsce, gdy urośnie bryła albo wykaz lub zmieni się format |
 | Arkusze | kartki A4–A0 z ramką i tabelką, rzuty w różnych skalach, warstwy osobno w każdym rzucie, rysowanie na papierze |
 | Precyzja | przyciąganie do 9 rodzajów punktów, ortho, śledzenie biegunowe, siatka, współrzędne z klawiatury |
 | Odnośniki | strzałka lub kropka, linia i półka z opisem; kilka strzałek do jednego opisu, numery pozycji w kółkach liczone po kolei; skojarzone z obiektami i rzutami |
@@ -61,6 +61,7 @@ Zasady, których warto pilnować:
 - Wymiar pamięta obiekty, na których stoją jego punkty (`links`). W modelu przenosi go ta sama transakcja (`src/document/dimLinks.ts`). Na rzucie robi to `Drawing.followViews` poza historią cofania, bo linie rzutów też są poza nią.
 - Odnośnik (`leader`) może wskazywać dowolne miejsce na krawędzi albo wnętrze pola, a nie tylko punkt charakterystyczny. Szuka go w zmienionym obiekcie `src/document/leaderLinks.ts`: najpierw przekształceniem całości, potem położeniem na tej samej krawędzi.
 - Wykaz części (`parts`) aktualizuje transakcja (`refreshParts` w `src/document/parts.ts`), więc kółko i wiersz cofają się razem. Program nigdy sam nie kasuje wpisanych danych.
+- Rozsuwanie rzutów (`src/document/arrange.ts`) traktuje rzut z wymiarami i dopiskami jako całość, a rzuty w jednej osi jako jedną zmienną. Szuka układu o najmniejszym ruchu. Kolizje sprzed zmiany zostawia, bo ktoś mógł je ustawić celowo.
 - `src/io/pdfRead.ts` wykonuje operatory strony, które podaje pdf.js, i zapisuje je jako obiekty: krzywe zamienia na łuki, cienkie pola na linie, przycięcia i desenie na gotową geometrię. Nie zna przeglądarki, więc testy uruchamiają go w Node. Czytnik działa w osobnym wątku, który można przerwać (`src/ui/pdfClient.ts`).
 - Podkład jest zwykłym blokiem. Przyciąganie i wskazywanie w dużych blokach korzysta z indeksu (`src/document/blockIndex.ts`), więc 100 tysięcy linii nie spowalnia myszy.
 - Obiektów z zablokowanej warstwy nie da się zaznaczyć na rysunku, ale nadal działa do nich przyciąganie.
@@ -89,6 +90,7 @@ python scripts/check_dxf.py out/kontrola.dxf out/arkusz.png Kontrola
 - Brak DWG, więzów, xref i skryptów.
 - W 3D nie ma jeszcze rysowania na dowolnej ścianie ani historii operacji: promienia gotowego zaokrąglenia nie da się zmienić, trzeba cofnąć i zrobić nowe.
 - Zaokrąglenie ma stały promień, a faza jest równa z obu stron krawędzi. Krawędzie brył w bloku zmienia się w edycji bloku. W rzucie modelu bryła jest obrysem widzianym z góry; rzuty z ukrytymi liniami daje komenda RZUTY.
+- Rozsuwanie nie zmienia samo skali: gdy brakuje miejsca, mówi o tym, a mniejszą skalę dobiera komenda `ROZSUN`. Nie przestawia też rzutów na inną stronę ani na drugi arkusz.
 - Rzuty brył nie pokazują linii przenikania brył, których nie połączono.
 - Przekrój tnie całą bryłę jedną płaszczyzną: nie ma przekrojów stopniowych, półprzekrojów ani wyrwań. Kreskuje wszystkie przecięte części, także śruby i żebra. Przekroju nie poprowadzi się przez inny przekrój ani przez izometrię. Siatki z DXF są w nich pomijane.
 - Gdy bryła mocno urośnie, rzuty mogą na siebie zajść: program nie rozsuwa ich ani nie zmienia skali sam.
@@ -108,7 +110,7 @@ python scripts/check_dxf.py out/kontrola.dxf out/arkusz.png Kontrola
 - Gdy wymiar w pliku ma inny zapis niż w programie (stopy i cale, tolerancje), zostaje tekst z pliku i nie zmienia się razem z geometrią.
 - Odnośnik w DXF to LEADER z opisem MTEXT. Odnośniki z innych programów wczytują się jako odnośniki, gdy mają prostą linię i jeden opis; krzywoliniowe, łamane i z blokiem zamiast tekstu zostają liniami i tekstem. Położenie tekstu się nie zmienia.
 - Wykaz części w DXF jest blokiem z linii i tekstów. U nas wraca jako wykaz, o ile nikt nie zmienił jego treści w innym programie i nie ma więcej niż ok. 14 tysięcy znaków.
-- Wykaz nie dzieli się na kilka arkuszy ani kolumn i może zajść na rzuty; trzeba je wtedy przesunąć. Liczbę sztuk wpisuje się ręcznie.
+- Wykaz nie dzieli się na kilka arkuszy ani kolumn. Liczbę sztuk wpisuje się ręcznie.
 - Wymiary i odnośniki wczytane z DXF nie są powiązane z obiektami; wiąże je komenda POWIAZ. Do DXF powiązania nie trafiają.
 - Wymiar wiąże się z końcami, środkami, kwadrantami i okręgami, a nie z dowolnym punktem na linii ani z przecięciem dwóch obiektów. Gdy bryła zmieni się nie do poznania, wymiar na rzucie może trafić w inny punkt tego samego rodzaju.
 - Splajny z DXF zamieniają się na polilinie.

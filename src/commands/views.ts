@@ -1,3 +1,4 @@
+import { SPREAD, arrange, shrink } from '../document/arrange';
 import { type LookName, LOOKS } from '../document/looks';
 import { paperArea, scaleLabel } from '../document/layout';
 import { sectionMark } from '../document/projection';
@@ -98,7 +99,19 @@ function* sectionView(ctx: CommandContext): Script {
   }
 }
 
+/** Robi miejsce między rzutami, a gdy go brakuje, dobiera mniejszą skalę. */
+function* spreadViews(ctx: CommandContext): Script {
+  const { doc, tx } = ctx;
+  if (!doc.layout || !viewsOf(doc, doc.active).length) { doc.notice('Otwórz arkusz z rzutami brył'); return; }
+  const result = arrange(doc, tx, doc.layout);
+  if (result === 'fine') { doc.notice('Rzuty na nic nie zachodzą i mieszczą się na arkuszu'); return; }
+  if (result === 'moved') { doc.notice(SPREAD); return; }
+  const scale = shrink(doc, tx, doc.layout);
+  doc.notice(scale ? `Rzuty zmieściły się w skali ${scaleLabel(scale)}` : 'Rzuty nie mieszczą się na tym arkuszu w żadnej skali. Usuń któryś albo przenieś go na inny arkusz');
+}
+
 export const VIEWS: readonly CommandDef[] = [
   { name: 'VIEWBASE', label: 'Rzuty brył', aliases: ['RZUTY', 'VB'], run: viewBase, keepOnCancel: true },
   { name: 'SECTIONVIEW', label: 'Przekrój', aliases: ['PRZEKROJ', 'PRZEKRÓJ', 'SEC'], run: sectionView },
+  { name: 'ARRANGEVIEWS', label: 'Rozsuń rzuty', aliases: ['ROZSUN', 'ROZSUŃ'], run: spreadViews },
 ];

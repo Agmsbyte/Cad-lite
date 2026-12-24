@@ -77,7 +77,7 @@ const views = new ViewUpdater(doc, (job) => {
   const task = solve(job);
   if (!kernelReady()) { toast(LOADING); void task.done.finally(() => { if ($('toast').textContent === LOADING) $('toast').hidden = true; }).catch(() => {}); }
   return task;
-}, (m) => { line.print(m); toast(m); });
+}, (m) => { line.print(m); toast(m); }, () => !cad.active && !canvas.busy);
 const space = new SpaceView(doc, selection, cad, modes, () => canvas.modelTheme, (m) => toast(m));
 canvas.onTheme = () => space.refresh();
 const panel = new Panel(doc, view, selection, cad, (m) => toast(m), {
@@ -102,6 +102,8 @@ function changed(): void {
   // Zakończona komenda edycyjna zwalnia zaznaczenie, żeby następna nie zaczęła działać na starych obiektach.
   if (previous && !name && [...MODIFY, ...SOLIDS].some((c) => c.name === previous) && previous !== 'PASTECLIP') selection.clear();
   previous = name;
+  // Rozsunięcie rzutów mogło czekać na koniec komendy.
+  if (!name) views.queue();
   for (const b of document.querySelectorAll<HTMLElement>('#tools button')) b.setAttribute('aria-pressed', String(b.dataset['cmd'] === name));
   updateUndo();
 }
@@ -504,7 +506,7 @@ const GROUPS: [string, string[]][] = [
   ['Bryły', ['EXTRUDE', 'REVOLVE', 'BOX', 'CYLINDER', 'SPHERE', 'UNION', 'SUBTRACT', 'INTERSECT', 'FILLETEDGE', 'CHAMFEREDGE', 'MOVEZ', 'ROTATE3D']],
   ['Bloki', ['BLOCK', 'INSERT', 'BEDIT']],
   ['Podkład', ['IMAGE', 'PDFATTACH', 'IMAGESCALE']],
-  ['Arkusz', ['MVIEW', 'VIEWBASE', 'SECTIONVIEW']],
+  ['Arkusz', ['MVIEW', 'VIEWBASE', 'SECTIONVIEW', 'ARRANGEVIEWS']],
   ['Zmierz', ['DIST', 'AREA']],
 ];
 $('tools').append(...GROUPS.flatMap(([name, list]) => [h('h2', {}, name), h('div', {}, ...list.map((n) => {

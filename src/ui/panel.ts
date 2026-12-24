@@ -6,7 +6,7 @@ import { linkedLeader } from '../document/leaderLinks';
 import { dockPoint } from '../document/parts';
 import { attached } from '../document/hatch';
 import { LOOKS } from '../document/looks';
-import { flipSection } from '../document/viewSet';
+import { flipSection, viewsOf } from '../document/viewSet';
 import { box3, solidSize } from '../document/solid';
 import { mul3, shift3 } from '../geometry/mat3d';
 import { PAPERS, SCALES, fitModel, paperName, resizeLayout, scaleLabel } from '../document/layout';
@@ -333,7 +333,8 @@ export class Panel {
       ),
       h('div', { class: 'buttons' },
         h('button', { type: 'button', class: 'btn main', onclick: () => this.cad.run('MVIEW') }, 'Rzut modelu'),
-          h('button', { type: 'button', class: 'btn', title: 'Widoki brył z przodu, z góry i z boku', onclick: () => this.cad.run('VIEWBASE') }, 'Rzuty brył'),
+        h('button', { type: 'button', class: 'btn', title: 'Widoki brył z przodu, z góry i z boku', onclick: () => this.cad.run('VIEWBASE') }, 'Rzuty brył'),
+        ...(viewsOf(this.doc, l.id).length ? [h('button', { type: 'button', class: 'btn', title: 'Zrób miejsce, gdy rzuty zachodzą na siebie, na wykaz albo na tabelkę', onclick: () => this.cad.run('ARRANGEVIEWS') }, 'Rozsuń rzuty')] : []),
         h('button', { type: 'button', class: 'btn', onclick: () => this.host.copySheet(l.id) }, 'Powiel arkusz'),
         h('button', { type: 'button', class: 'btn', onclick: () => this.host.removeSheet(l.id) }, 'Usuń arkusz')),
       h('p', {}, 'Dwukliknij rzut modelu, żeby ustawić w nim widok i skalę. Kliknij jego obrys, żeby wybrać warstwy albo zmienić rozmiar.'));

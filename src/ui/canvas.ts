@@ -145,6 +145,9 @@ export class CanvasView {
 
   get adjusting(): ViewportEnt | null { return this.adjust?.live ?? null; }
 
+  /** Trwa przeciąganie uchwytu, okna zaznaczania albo widoku w rzucie. */
+  get busy(): boolean { return !!this.grip || !!this.windowStart || !!this.adjust; }
+
   beginAdjust(id: number): void {
     const vp = this.doc.entities.get(id);
     if (vp?.type !== 'viewport') return;

@@ -6,7 +6,8 @@ import { refreshHatches } from './hatch';
 import { followView, refreshDims } from './dimLinks';
 import { followLeader, refreshLeaders } from './leaderLinks';
 import { refreshParts } from './parts';
-import { Projections, type ViewState } from './projection';
+import { refreshArrangement } from './arrange';
+import { Projections, type ViewState, type ViewLines } from './projection';
 import {
   type BlockDef, DEFAULT_LAYER, DEFAULT_SETTINGS, type Draft, type Entity, type EntityId, type Layer, type Layout, type Linetype, MODEL, type Settings, type Sheet, paperMm,
 type Projection, type DimEnt, type LeaderEnt, type ViewEnt } from './types';
@@ -181,6 +182,8 @@ export class Drawing {
   // ── Historia ──────────────────────────────────────────────────────────────
 
   get canUndo(): boolean { return this.undoStack.length > 0; }
+  /** Czy trwa transakcja, np. komenda w toku? */
+  get busy(): boolean { return !!this.open; }
   get canRedo(): boolean { return this.redoStack.length > 0; }
 
   begin(name: string): Transaction {
@@ -296,6 +299,11 @@ export class Drawing {
       const old = this.seen.get(e.id);
       this.seen.set(e.id, now);
       if (!old?.from || !now.from || settled.has(e.id) || (old.from === now.from && old.mm === now.mm && old.e === now.e)) continue;
+      if (old.from !== now.from && resized(old.lines.box, now.lines.box)) {
+        const was = this.grown.get(s) ?? { lines: new Map(), entities: new Map() };
+        if (!was.lines.has(e.id)) was.lines.set(e.id, old.lines);
+        this.grown.set(s, was);
+      }
       for (const id of [...(this.at(s).links.get(e.id) ?? [])]) {
         const d = this.at(s).entities.get(id);
         if (d?.type !== 'dim' && d?.type !== 'leader') continue;
@@ -306,6 +314,9 @@ export class Drawing {
         if (dim === d) continue;
         if (!past || past.dim !== dim) this.trail.set(dim, { from: old.from, mm: old.mm, view: old.e, dim: d });
         this.at(s).put(id, dim, this.contextOf(s));
+        // Opis też mógł urosnąć, więc do porównania potrzebny jest ten sprzed zmiany.
+        const was = this.grown.get(s);
+        if (was && !was.entities.has(id)) was.entities.set(id, d);
         if (s === this.space) moved.add(id);
       }
     }
@@ -313,6 +324,11 @@ export class Drawing {
     if (stuck.length) { const one = stuck.length === 1; this.notice(`${named(stuck)} ${one ? 'został' : 'zostały'} na miejscu, bo punktu, na którym ${one ? 'stał' : 'stały'}, nie ma już na rzucie`); }
     return moved;
   }
+  /** Stan sprzed zmiany wielkości rzutów, której jeszcze nie sprawdzono: linie rzutów i opisy, które za nimi poszły; według arkusza. */
+  private readonly grown = new Map<number, { lines: Map<EntityId, ViewLines>; entities: Map<EntityId, Entity | undefined> }>();
+  grownViews(layout: number): { readonly lines: ReadonlyMap<EntityId, ViewLines>; readonly entities: ReadonlyMap<EntityId, Entity | undefined> } | undefined { return this.grown.get(layout); }
+  settleGrown(layout: number): void { this.grown.delete(layout); }
+
   /** Stan rzutów, do którego dopasowane są wymiary, oraz skąd wymiar przyszedł. */
   private readonly seen = new Map<EntityId, ViewState>();
   private readonly trail = new WeakMap<Entity, { from: Projection; mm: number; view: ViewEnt; dim: DimEnt | LeaderEnt }>();
@@ -331,6 +347,7 @@ export class Drawing {
     this.undoStack = []; this.redoStack = []; this.session = null;
     this.views.clear();
     this.seen.clear();
+    this.grown.clear();
     const projections = new Map([...(data.projections ?? [])].map(([id, p, old]) => [id, { p, old }]));
     for (const l of data.layers) this.layers.set(l.name, l);
     if (!this.layers.has('0')) this.layers.set('0', DEFAULT_LAYER);
@@ -396,6 +413,8 @@ export class Drawing {
 
   layerOf(e: { layer: string }): Layer { return this.layers.get(e.layer) ?? DEFAULT_LAYER; }
 }
+
+const resized = (a: BBox, b: BBox): boolean => (['minX', 'minY', 'maxX', 'maxY'] as const).some((k) => Math.abs(a[k] - b[k]) > 1e-6);
 
 /** Podmiot komunikatu: „Wymiar”, „Odnośniki (3)”, „Wymiary i odnośniki (5)”. */
 function named(list: readonly Entity['type'][]): string {
@@ -490,19 +509,23 @@ export class Transaction {
     this.write({ t: 'settings', key: '', before: this.doc.modelSettings, after: { ...this.doc.modelSettings, ...patch } });
   }
 
+  /** Układ rzutów ustalono już w tej transakcji; nie trzeba go sprawdzać drugi raz. */
+  arranged = false;
+
   commit(): void {
     if (this.done) return;
-    const all = [...this.changes.values()];
-    const entities = all.filter((c): c is EntityChange => c.t === 'entity');
-    const blocks = all.flatMap((c) => (c.t === 'block' && c.before && c.after ? [{ name: c.key, before: c.before }] : []));
-    let [lost, loose, free] = [0, 0, 0];
-    // Kreskowanie i wymiary są dodatkiem do zmiany użytkownika; ich kłopoty nie mogą jej zablokować.
-    try { lost = refreshHatches(this.doc, this, entities, blocks.map((b) => b.name)); } catch (e) { console.warn('Nie udało się odświeżyć kreskowania', e); }
-    try { loose = refreshDims(this.doc, this, entities, blocks); } catch (e) { console.warn('Nie udało się odświeżyć wymiarów', e); }
+    const now = () => [...this.changes.values()].filter((c): c is EntityChange => c.t === 'entity');
+    // Wszystko poniżej jest dodatkiem do zmiany użytkownika; jego kłopoty nie mogą jej zablokować.
+    const attempt = <T>(what: string, none: T, work: () => T): T => { try { return work(); } catch (e) { console.warn(`Nie udało się odświeżyć: ${what}`, e); return none; } };
+    // Najpierw to, co zmienia miejsce rzutów, bo wymiary i odnośniki idą za nimi.
+    const notes = attempt('wykaz części', [], () => refreshParts(this.doc, this, now()));
+    if (!this.arranged) notes.push(...attempt<string[]>('układ rzutów', [], () => refreshArrangement(this.doc, this, now(), [...this.changes.values()].flatMap((c) => (c.t === 'layout' ? [{ before: c.before, after: c.after }] : [])))));
+    const blocks = [...this.changes.values()].flatMap((c) => (c.t === 'block' && c.before && c.after ? [{ name: c.key, before: c.before }] : []));
+    const entities = now();
+    const lost = attempt('kreskowania', 0, () => refreshHatches(this.doc, this, entities, blocks.map((b) => b.name)));
+    const loose = attempt('wymiary', 0, () => refreshDims(this.doc, this, entities, blocks));
     // Kreskowania mogły się właśnie zmienić, a odnośnik do materiału wskazuje często samo kreskowanie.
-    try { free = refreshLeaders(this.doc, this, [...this.changes.values()].filter((c): c is EntityChange => c.t === 'entity'), blocks); } catch (e) { console.warn('Nie udało się odświeżyć odnośników', e); }
-    let notes: string[] = [];
-    try { notes = refreshParts(this.doc, this, [...this.changes.values()].filter((c): c is EntityChange => c.t === 'entity')); } catch (e) { console.warn('Nie udało się odświeżyć wykazu części', e); }
+    const free = attempt('odnośniki', 0, () => refreshLeaders(this.doc, this, now(), blocks));
     this.done = true;
     this.finish([...this.changes.values()]);
     if (lost) this.doc.notice(lost === 1 ? 'Kreskowanie straciło powiązanie z obrysem' : `Kreskowania (${lost}) straciły powiązanie z obrysem`);
