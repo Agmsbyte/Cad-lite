@@ -1,9 +1,11 @@
 import { type BBox, boxOf, emptyBox, grow, inflate, isEmpty, union } from '../geometry/bbox';
 import { type Curve, type Path, arc, arcSteps, circle, curveBox, flatten, flattenPath, pathCurves, seg } from '../geometry/curves';
 import { type Mat, apply, applyDir, compose, det, isSimilarity, rotation, scaleOf, scaling, translation } from '../geometry/mat';
+import { lift, mul3 } from '../geometry/mat3d';
 import { type Vec, TAU, add, angleOf, dist, len, mul, normAngle, perp, v } from '../geometry/vec';
 import { textBox } from './strokeFont';
 import { dimShape } from './dimension';
+import { box3, topCurves } from './solid';
 import type { ArcEnt, BlockDef, CircleEnt, Draft, EllipseEnt, Entity, InsertEnt, Settings, ViewportEnt } from './types';
 
 /** Tyle z rysunku potrzebują funkcje geometryczne obiektów. */
@@ -53,6 +55,7 @@ export function curvesOf(e: Entity, ctx: Context, tol = 0.01, depth = 0): Curve[
       const q = viewportCorners(e);
       return chain([...q, q[0]!]);
     }
+    case 'solid': return topCurves(e);
     case 'insert': {
       const def = ctx.blocks.get(e.block);
       if (!def || depth > MAX_NEST) return [];
@@ -79,6 +82,7 @@ export function boundsOf(e: Entity, ctx: Context, depth = 0): BBox {
     case 'line': return boxOf([e.a, e.b]);
     case 'circle': return { minX: e.c.x - e.r, minY: e.c.y - e.r, maxX: e.c.x + e.r, maxY: e.c.y + e.r };
     case 'point': return boxOf([e.p]);
+    case 'solid': { const { minX, minY, maxX, maxY } = box3(e); return { minX, minY, maxX, maxY }; }
     case 'text': return boxOf(textBox(e));
     case 'ellipse': return boxOf(ellipsePoints(e, len(e.major) * 1e-3));
     case 'insert': {
@@ -158,6 +162,7 @@ export function transform(e: Entity, m: Mat): Entity {
     };
     // Okno rzutu pozostaje proste; skala widoku w nim się nie zmienia.
     case 'viewport': return { ...e, p: apply(m, e.p), w: e.w * k, h: e.h * k };
+    case 'solid': return { ...e, m: mul3(lift(m), e.m) };
     case 'insert': return {
       ...e, p: apply(m, e.p),
       rot: normAngle(angleOf(applyDir(m, v(Math.cos(e.rot), Math.sin(e.rot))))),
@@ -234,7 +239,7 @@ export function curveToDraft(c: Curve): Draft {
 
 /** Długość i pole do zapytań; null, gdy obiekt ich nie ma. */
 export function measure(e: Entity, ctx: Context): { length: number; area: number | null } | null {
-  if (e.type === 'text' || e.type === 'dim' || e.type === 'point' || e.type === 'insert' || e.type === 'viewport') return null;
+  if (e.type === 'text' || e.type === 'dim' || e.type === 'point' || e.type === 'insert' || e.type === 'viewport' || e.type === 'solid') return null;
   const curves = curvesOf(e, ctx, 1e-3);
   const length = curves.reduce((s, c) => s + (c.t === 'seg' ? dist(c.a, c.b) : Math.abs(c.sweep) * c.r), 0);
   return { length, area: areaOf(e) };

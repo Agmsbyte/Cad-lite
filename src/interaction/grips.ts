@@ -1,5 +1,6 @@
 import { type Vec, add, dist, len, lerp, mul, normAngle, perp, polar, sub } from '../geometry/vec';
 import { arcCurve, transform, viewportCorners } from '../document/entity';
+import { box3 } from '../document/solid';
 import { translation } from '../geometry/mat';
 import { arcFrom3, bulgeOf, pathCurves, pointAt } from '../geometry/curves';
 import type { Entity, ViewportEnt } from '../document/types';
@@ -101,6 +102,7 @@ export function gripsOf(e: Entity, factor = 1): Grip[] {
       { p: e.at, shape: 'point', move: (at) => ({ ...e, at }) },
       ...(e.c ? [{ p: e.c, shape: 'point' as const, move: (c: Vec) => ({ ...e, c }) }] : []),
     ];
+    case 'solid': { const b = box3(e); return [shift({ x: (b.minX + b.maxX) / 2, y: (b.minY + b.maxY) / 2 })]; }
     case 'hatch': {
       const first = e.loops[0]?.pts[0];
       return first ? [shift({ x: first.x, y: first.y })] : [];

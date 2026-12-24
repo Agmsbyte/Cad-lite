@@ -5,6 +5,7 @@ import { intersect } from '../geometry/intersect';
 import { type Vec, dist, v } from '../geometry/vec';
 import { dimShape } from '../document/dimension';
 import { type Context, arcCurve, ellipsePoints, insertMatrix, transform, viewportCorners } from '../document/entity';
+import { topCurves } from '../document/solid';
 import { textBox, textStrokes } from '../document/strokeFont';
 import { type Color, DEFAULT_LAYER, type Entity, type HatchEnt, type Layer, type Linetype, paperUnit } from '../document/types';
 import { HATCHES, LINETYPES } from './patterns';
@@ -100,6 +101,7 @@ export function display(e: Entity, ctx: DisplayContext, opt: DisplayOptions, sin
       q.forEach((p, i) => { const n = q[(i + 1) % 4]!; sink.line(p.x, p.y, n.x, n.y, look); });
       return false;
     }
+    case 'solid': for (const c of topCurves(e)) stroke(flatten(c, tol)); return true;
     case 'hatch': drawHatch(e, opt, sink, style, plain); return true;
     case 'insert': {
       const def = ctx.blocks.get(e.block);

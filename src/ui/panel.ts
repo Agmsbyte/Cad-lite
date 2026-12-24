@@ -2,6 +2,8 @@ import type { Drawing, Transaction } from '../document/document';
 import { formatNumber } from '../document/dimension';
 import { insertable } from '../document/blockEdit';
 import { attached } from '../document/hatch';
+import { box3, solidSize } from '../document/solid';
+import { mul3, shift3 } from '../geometry/mat3d';
 import { PAPERS, SCALES, fitModel, paperName, resizeLayout, scaleLabel } from '../document/layout';
 import { measure } from '../document/entity';
 import type { View } from '../interaction/view';
@@ -13,7 +15,7 @@ import { $, h, icon } from './dom';
 import { ICONS } from './icons';
 
 const TYPE_NAMES: Record<Entity['type'], string> = {
-  line: 'Linia', polyline: 'Polilinia', circle: 'Okrąg', arc: 'Łuk', ellipse: 'Elipsa', point: 'Punkt',
+  solid: 'Bryła', line: 'Linia', polyline: 'Polilinia', circle: 'Okrąg', arc: 'Łuk', ellipse: 'Elipsa', point: 'Punkt',
   text: 'Tekst', hatch: 'Kreskowanie', dim: 'Wymiar', insert: 'Wstawienie bloku', viewport: 'Rzut',
 };
 const VARIES = '*różne*';
@@ -202,6 +204,16 @@ export class Panel {
           return h('label', { title: l.visible ? '' : 'Warstwa jest ukryta w całym rysunku' }, box, l.name);
         })),
       ];
+      case 'solid': {
+        const b = box3(e);
+        const { volume, area } = solidSize(e);
+        return [
+          ...this.number('p-z', 'Podstawa na wys.', b.minZ, (z) => put({ ...e, m: mul3(shift3(0, 0, z - b.minZ), e.m) })),
+          ...row('Wymiary', [b.maxX - b.minX, b.maxY - b.minY, b.maxZ - b.minZ].map(f).join(' × ')),
+          ...row('Objętość', `${f(volume)} ${units}³`), ...row('Powierzchnia', `${f(area)} ${units}²`),
+          ...(e.shape.brep ? [] : row('Rodzaj', 'siatka: bez składania i STEP')),
+        ];
+      }
       case 'point': return xy('p-p', 'Punkt', e.p, (p) => put({ ...e, p }));
     }
   }

@@ -1,0 +1,26 @@
+import type { Path } from '../geometry/curves';
+import type { Mat3D } from '../geometry/mat3d';
+import type { Shape } from '../document/types';
+import type { Vec } from '../geometry/vec';
+
+/** Zamknięty obrys z otworami, na płaszczyźnie rysunku. */
+export interface Profile { readonly outer: Path; readonly holes: readonly Path[] }
+/** Dokładny kształt razem z położeniem w rysunku. */
+export interface Placed { readonly brep: string; readonly m: Mat3D }
+
+export type Job =
+  | { op: 'extrude'; profiles: readonly Profile[]; height: number }
+  | { op: 'revolve'; profiles: readonly Profile[]; axis: readonly [Vec, Vec]; angle: number }
+  | { op: 'box'; w: number; d: number; h: number }
+  | { op: 'cylinder'; r: number; h: number }
+  | { op: 'sphere'; r: number }
+  /** subtract: od brył a odejmuje b; w pozostałych a i b liczą się razem. */
+  | { op: 'union' | 'subtract' | 'intersect'; a: readonly Placed[]; b: readonly Placed[] }
+  /** toMm i fromMm: ile milimetrów ma jednostka rysunku. */
+  | { op: 'stepOut'; a: readonly Placed[]; toMm: number }
+  | { op: 'stepIn'; text: string; fromMm: number };
+
+export interface JobResult { shapes?: Shape[]; text?: string }
+
+/** Błąd zrozumiały dla użytkownika. */
+export class KernelError extends Error {}

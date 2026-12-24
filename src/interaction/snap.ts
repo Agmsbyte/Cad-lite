@@ -4,6 +4,7 @@ import { intersect } from '../geometry/intersect';
 import { type Vec, TAU, add, angleOf, dist, mul, normAngle, polar, projectT, lerp, sub } from '../geometry/vec';
 import type { Drawing } from '../document/document';
 import { arcCurve, curvesOf, ellipsePoint, insertMatrix, transform, viewportCorners } from '../document/entity';
+import { topCurves } from '../document/solid';
 import type { Entity } from '../document/types';
 
 export type SnapKind = 'end' | 'mid' | 'cen' | 'int' | 'per' | 'tan' | 'qua' | 'nod' | 'nea';
@@ -43,6 +44,11 @@ export function fixedPoints(e: Entity, doc: Drawing, depth = 0): SnapHit[] {
       if (full) for (let q = 0; q < 4; q++) out.push(hit('qua', ellipsePoint(e, (q * TAU) / 4)));
       else out.push(hit('end', ellipsePoint(e, e.t0)), hit('end', ellipsePoint(e, e.t1)));
       return out;
+    }
+    case 'solid': {
+      const curves = topCurves(e);
+      if (curves.length > 3000) return [];
+      return curves.flatMap((c) => (c.t === 'seg' ? ends(c) : [hit('cen', c.c), ...(isFull(c) ? quads(c.c, c.r) : ends(c))]));
     }
     case 'viewport': return [...viewportCorners(e).map((p) => hit('end', p)), hit('cen', e.p)];
     case 'point': return [hit('nod', e.p)];

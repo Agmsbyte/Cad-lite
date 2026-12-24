@@ -1,0 +1,283 @@
+import type { OpenCascadeInstance as OC, TopoDS_Edge, TopoDS_Face, TopoDS_Shape, TopoDS_Wire } from 'replicad-opencascadejs';
+import type { Shape } from '../document/types';
+import { type Curve, type Path, flatten, isFull, pathCurves, pointAt, reversed, signedArea } from '../geometry/curves';
+import { type Mat3D, isSimilarity3 } from '../geometry/mat3d';
+import { type Vec, cross, dist, sub } from '../geometry/vec';
+import { type Job, type JobResult, KernelError, type Placed, type Profile } from './protocol';
+
+/** Obiekty silnika żyją poza pamięcią JavaScriptu i trzeba je zwolnić ręcznie. */
+class Scope {
+  private readonly list: { delete(): void }[] = [];
+  use<T>(x: T): T { if (x && typeof (x as { delete?: unknown }).delete === 'function') this.list.push(x as unknown as { delete(): void }); return x; }
+  end(): void { for (const x of this.list.reverse()) { try { x.delete(); } catch { /* zwolniony razem z właścicielem */ } } }
+}
+
+/** Wykonuje jedno zadanie. Niczego nie pamięta między wywołaniami. */
+export function runJob(oc: OC, job: Job): JobResult {
+  const scope = new Scope();
+  try {
+    return new Runner(oc, scope).run(job);
+  } catch (e) {
+    if (e instanceof KernelError) throw e;
+    let detail = e instanceof Error ? e.message : String(e);
+    try { detail = oc.getExceptionMessage(e as never).filter(Boolean).join(': '); } catch { /* zwykły błąd JavaScriptu */ }
+    throw new KernelError(`Silnik 3D nie poradził sobie z tą operacją (${detail.slice(0, 120)})`);
+  } finally {
+    scope.end();
+  }
+}
+
+class Runner {
+  constructor(private readonly oc: OC, private readonly s: Scope) {}
+
+  run(job: Job): JobResult {
+    const { oc, s } = this;
+    switch (job.op) {
+      case 'extrude': {
+        if (!(Math.abs(job.height) > 1e-9)) throw new KernelError('Wysokość musi być różna od zera');
+        const dir = s.use(new oc.gp_Vec(0, 0, job.height));
+        return { shapes: job.profiles.map((p) => this.solid(s.use(new oc.BRepPrimAPI_MakePrism(this.face(p), dir)).Shape())) };
+      }
+      case 'revolve': {
+        const [a, b] = job.axis;
+        if (dist(a, b) < 1e-9) throw new KernelError('Oś obrotu musi mieć dwa różne punkty');
+        if (!(Math.abs(job.angle) > 1e-9)) throw new KernelError('Kąt obrotu musi być różny od zera');
+        for (const p of job.profiles) checkAxis(p, a, b);
+        const u = sub(b, a);
+        const axis = s.use(new oc.gp_Ax1(this.point(a.x, a.y, 0), s.use(new oc.gp_Dir(u.x, u.y, 0))));
+        // Czwarty argument jest konieczny: wariant z trzema traktuje kąt jak przełącznik i robi pełny obrót.
+        const angle = Math.max(-2 * Math.PI, Math.min(2 * Math.PI, job.angle));
+        return { shapes: job.profiles.map((p) => this.solid(s.use(new oc.BRepPrimAPI_MakeRevol(this.face(p), axis, angle, false)).Shape())) };
+      }
+      case 'box':
+        positive(job.w, job.d, job.h);
+        return { shapes: [this.solid(s.use(new oc.BRepPrimAPI_MakeBox(job.w, job.d, job.h)).Shape())] };
+      case 'cylinder':
+        positive(job.r, job.h);
+        return { shapes: [this.solid(s.use(new oc.BRepPrimAPI_MakeCylinder(job.r, job.h)).Shape())] };
+      case 'sphere':
+        positive(job.r);
+        return { shapes: [this.solid(s.use(new oc.BRepPrimAPI_MakeSphere(job.r)).Shape())] };
+      case 'union': return { shapes: [this.combine('union', job.a, job.b)] };
+      case 'subtract': return { shapes: [this.combine('subtract', job.a, job.b)] };
+      case 'intersect': return { shapes: [this.combine('intersect', job.a, job.b)] };
+      case 'stepOut': return { text: this.stepOut(job.a, job.toMm) };
+      case 'stepIn': return { shapes: this.stepIn(job.text, job.fromMm) };
+    }
+  }
+
+  private point(x: number, y: number, z: number) { return this.s.use(new this.oc.gp_Pnt(x, y, z)); }
+  private progress() { return this.s.use(new this.oc.Message_ProgressRange()); }
+
+  private *each(shape: TopoDS_Shape, kind: 'FACE' | 'EDGE' | 'SOLID'): Generator<TopoDS_Shape> {
+    const { oc, s } = this;
+    const e = s.use(new oc.TopExp_Explorer(shape, oc.TopAbs_ShapeEnum[`TopAbs_${kind}`], oc.TopAbs_ShapeEnum.TopAbs_SHAPE));
+    for (; e.More(); e.Next()) yield s.use(e.Current());
+  }
+
+  private isValid(shape: TopoDS_Shape): boolean { return this.s.use(new this.oc.BRepCheck_Analyzer(shape, true, false)).IsValid(); }
+
+  // ── Obrysy ────────────────────────────────────────────────────────────────
+
+  private edge(c: Curve): TopoDS_Edge {
+    const { oc, s } = this;
+    const at = (t: number) => { const p = pointAt(c, t); return this.point(p.x, p.y, 0); };
+    if (c.t === 'seg') return s.use(s.use(new oc.BRepBuilderAPI_MakeEdge(at(0), at(1))).Edge());
+    const circ = s.use(new oc.gp_Circ(s.use(new oc.gp_Ax2(this.point(c.c.x, c.c.y, 0), s.use(new oc.gp_Dir(0, 0, c.sweep > 0 ? 1 : -1)))), c.r));
+    return s.use(s.use(isFull(c) ? new oc.BRepBuilderAPI_MakeEdge(circ) : new oc.BRepBuilderAPI_MakeEdge(circ, at(0), at(1))).Edge());
+  }
+
+  /** Pętla o zadanym kierunku: zewnętrzna przeciwnie do ruchu wskazówek, otwór zgodnie. */
+  private wire(path: Path, ccw: boolean): TopoDS_Wire {
+    const { oc, s } = this;
+    let curves = pathCurves({ ...path, closed: true }).filter((c) => (c.t === 'seg' ? dist(c.a, c.b) : Math.abs(c.sweep) * c.r) > 1e-9);
+    const area = signedArea(curves);
+    if (curves.length < 1 || !(Math.abs(area) > 1e-12)) throw new KernelError('Obrys nie ma pola albo przecina się sam ze sobą. Wskaż zamknięty kształt');
+    if (area > 0 !== ccw) curves = curves.map(reversed).reverse();
+    const w = s.use(new oc.BRepBuilderAPI_MakeWire());
+    for (const c of curves) w.Add(this.edge(c));
+    if (!w.IsDone()) throw new KernelError('Obrys nie jest zamknięty');
+    return s.use(w.Wire());
+  }
+
+  private face(p: Profile): TopoDS_Face {
+    const { oc, s } = this;
+    const plane = s.use(new oc.gp_Pln(this.point(0, 0, 0), s.use(new oc.gp_Dir(0, 0, 1))));
+    const make = s.use(new oc.BRepBuilderAPI_MakeFace(plane, this.wire(p.outer, true), true));
+    for (const h of p.holes) make.Add(this.wire(h, false));
+    if (!make.IsDone()) throw new KernelError('Z tego obrysu nie da się zrobić bryły');
+    const face = s.use(make.Face());
+    if (!this.isValid(face)) throw new KernelError('Obrys przecina się sam ze sobą albo z otworem');
+    return face;
+  }
+
+  // ── Składanie ─────────────────────────────────────────────────────────────
+
+  private list(shapes: readonly TopoDS_Shape[]) {
+    const l = this.s.use(new this.oc.NCollection_List_TopoDS_Shape());
+    for (const x of shapes) this.s.use(l.Append(x));
+    return l;
+  }
+
+  private combine(op: 'union' | 'subtract' | 'intersect', a: readonly Placed[], b: readonly Placed[]): Shape {
+    const { oc, s } = this;
+    const [first, second] = [a.map((p) => this.placed(p)), b.map((p) => this.placed(p))];
+    const apply = (Op: typeof oc.BRepAlgoAPI_Fuse | typeof oc.BRepAlgoAPI_Cut | typeof oc.BRepAlgoAPI_Common, args: TopoDS_Shape[], tools: TopoDS_Shape[]): TopoDS_Shape => {
+      const x = s.use(new Op());
+      x.SetArguments(this.list(args));
+      x.SetTools(this.list(tools));
+      x.Build(this.progress());
+      if (!x.IsDone()) throw new KernelError('Nie udało się połączyć tych brył. Przesuń jedną z nich odrobinę i spróbuj ponownie');
+      return s.use(x.Shape());
+    };
+    const all = [...first, ...second];
+    if (all.length < 2 || !first.length) throw new KernelError('Potrzebne są co najmniej dwie bryły');
+    if (op === 'subtract' && !second.length) throw new KernelError('Wskaż bryły do odjęcia');
+    let out: TopoDS_Shape;
+    if (op === 'subtract') out = apply(oc.BRepAlgoAPI_Cut, first, second);
+    else if (op === 'union') out = apply(oc.BRepAlgoAPI_Fuse, [all[0]!], all.slice(1));
+    else out = all.slice(1).reduce((x, y) => apply(oc.BRepAlgoAPI_Common, [x], [y]), all[0]!);
+    if (!this.each(out, 'SOLID').next().value) throw new KernelError(op === 'subtract' ? 'Po odjęciu nic nie zostało' : 'Bryły nie mają części wspólnej');
+    const unify = s.use(new oc.ShapeUpgrade_UnifySameDomain(out, true, true, false));
+    unify.Build();
+    return this.solid(s.use(unify.Shape()));
+  }
+
+  private placed(p: Placed): TopoDS_Shape { return this.moved(this.load(p.brep), p.m); }
+
+  private moved(shape: TopoDS_Shape, m: Mat3D): TopoDS_Shape {
+    if (m.every((x, i) => x === (i < 9 && i % 4 === 0 ? 1 : 0))) return shape;
+    if (!isSimilarity3(m)) throw new KernelError('Ta bryła jest rozciągnięta nierówno i nie nadaje się do tej operacji');
+    const t = this.s.use(new this.oc.gp_Trsf());
+    t.SetValues(m[0], m[3], m[6], m[9], m[1], m[4], m[7], m[10], m[2], m[5], m[8], m[11]);
+    return this.s.use(this.s.use(new this.oc.BRepBuilderAPI_Transform(shape, t, true, false)).Shape());
+  }
+
+  // ── Zapis kształtu ────────────────────────────────────────────────────────
+
+  private load(brep: string): TopoDS_Shape {
+    const { oc, s } = this;
+    const shape = s.use(new oc.TopoDS_Shape());
+    try {
+      oc.FS.writeFile('/in.bin', Uint8Array.from(atob(brep), (c) => c.charCodeAt(0)));
+      if (!oc.BinTools.Read(shape, '/in.bin', this.progress()) || shape.IsNull()) throw new Error('pusty');
+    } catch { throw new KernelError('Zapisany kształt bryły jest uszkodzony'); }
+    return shape;
+  }
+
+  private solid(shape: TopoDS_Shape): Shape {
+    const { oc } = this;
+    if (shape.IsNull() || !this.isValid(shape)) throw new KernelError('Wyszła niepoprawna bryła. Sprawdź, czy obrys się nie przecina');
+    // Zapis przed siatką: plik rysunku nie potrzebuje jej drugi raz.
+    oc.BinTools.Write(shape, '/out.bin', this.progress());
+    const bytes = oc.FS.readFile('/out.bin');
+    let text = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    const [v, a] = [this.s.use(new oc.GProp_GProps()), this.s.use(new oc.GProp_GProps())];
+    oc.BRepGProp.VolumeProperties(shape, v, false, false, false);
+    oc.BRepGProp.SurfaceProperties(shape, a, false, false);
+    return { brep: btoa(text), ...this.mesh(shape), volume: Math.abs(v.Mass()), area: a.Mass() };
+  }
+
+  private mesh(shape: TopoDS_Shape): Omit<Shape, 'brep'> {
+    const { oc, s } = this;
+    const box = s.use(new oc.Bnd_Box());
+    oc.BRepBndLib.Add(shape, box, false);
+    const [lo, hi] = [s.use(box.CornerMin()), s.use(box.CornerMax())];
+    const size = Math.hypot(hi.X() - lo.X(), hi.Y() - lo.Y(), hi.Z() - lo.Z());
+    const [sag, turn] = [Math.max(size * 5e-4, 1e-7), 0.15];
+    s.use(new oc.BRepMesh_IncrementalMesh(shape, sag, false, turn, false));
+
+    const pos: number[] = [];
+    const idx: number[] = [];
+    const edges: number[][] = [];
+    const seen = new Set<string>();
+    const cell = Math.max(size * 1e-6, 1e-9);
+    const key = (e: readonly number[], i: number) => [e[i]!, e[i + 1]!, e[i + 2]!].map((x) => Math.round(x / cell)).join();
+    for (const f of this.each(shape, 'FACE')) {
+      const face = s.use(oc.TopoDS.Face(f));
+      const loc = s.use(new oc.TopLoc_Location());
+      const tri = s.use(oc.BRep_Tool.Triangulation(face, loc, 0));
+      if (!tri) throw new KernelError('Nie udało się przygotować bryły do wyświetlenia');
+      const move = loc.IsIdentity() ? null : s.use(loc.Transformation());
+      const base = pos.length / 3 - 1;
+      for (let i = 1; i <= tri.NbNodes(); i++) {
+        const p = tri.Node(i);
+        if (move) p.Transform(move);
+        pos.push(p.X(), p.Y(), p.Z());
+        p.delete();
+      }
+      const flip = face.Orientation() === oc.TopAbs_Orientation.TopAbs_REVERSED;
+      for (let i = 1; i <= tri.NbTriangles(); i++) {
+        const t = tri.Triangle(i);
+        const [a, b, c] = [t.Value(1), t.Value(2), t.Value(3)];
+        idx.push(base + a, base + (flip ? c : b), base + (flip ? b : c));
+        t.delete();
+      }
+      for (const x of this.each(face, 'EDGE')) {
+        const e = s.use(oc.TopoDS.Edge(x));
+        // Szew walca to krawędź techniczna, a nie kształtu.
+        if (oc.BRep_Tool.Degenerated(e) || oc.BRep_Tool.IsClosed(e, face)) continue;
+        const curve = s.use(new oc.BRepAdaptor_Curve(e));
+        const points = s.use(new oc.GCPnts_TangentialDeflection(curve, turn, sag));
+        const line: number[] = [];
+        for (let i = 1; i <= points.NbPoints(); i++) { const p = points.Value(i); line.push(p.X(), p.Y(), p.Z()); p.delete(); }
+        if (line.length < 6) continue;
+        // Każda krawędź należy do dwóch ścian; druga nie zawsze biegnie w tę samą stronę.
+        const p = curve.Value((curve.FirstParameter() + curve.LastParameter()) / 2);
+        const id = [...[key(line, 0), key(line, line.length - 3)].sort(), key([p.X(), p.Y(), p.Z()], 0)].join('/');
+        p.delete();
+        if (!seen.has(id)) { seen.add(id); edges.push(line); }
+      }
+    }
+    // Dziewięć cyfr wystarcza do wyświetlania i skraca plik o połowę; dokładny kształt jest w BRep.
+    const short = (list: readonly number[]) => list.map((x) => Number(x.toPrecision(9)));
+    return { pos: short(pos), idx, edges: edges.map(short) };
+  }
+
+  // ── STEP ──────────────────────────────────────────────────────────────────
+
+  private stepOut(solids: readonly Placed[], toMm: number): string {
+    const { oc, s } = this;
+    if (!solids.length) throw new KernelError('Nie ma brył do zapisania');
+    const w = s.use(new oc.STEPControl_Writer());
+    const scale: Mat3D = [toMm, 0, 0, 0, toMm, 0, 0, 0, toMm, 0, 0, 0];
+    for (const p of solids) w.Transfer(this.moved(this.placed(p), scale), oc.STEPControl_StepModelType.STEPControl_AsIs, true, this.progress());
+    if (w.Write('/out.step') !== oc.IFSelect_ReturnStatus.IFSelect_RetDone) throw new KernelError('Nie udało się zapisać pliku STEP');
+    const text = oc.FS.readFile('/out.step', { encoding: 'utf8' });
+    oc.FS.unlink('/out.step');
+    return text;
+  }
+
+  private stepIn(text: string, fromMm: number): Shape[] {
+    const { oc, s } = this;
+    oc.FS.writeFile('/in.step', text);
+    const r = s.use(new oc.STEPControl_Reader());
+    const ok = r.ReadFile('/in.step') === oc.IFSelect_ReturnStatus.IFSelect_RetDone;
+    oc.FS.unlink('/in.step');
+    if (!ok) throw new KernelError('To nie jest poprawny plik STEP');
+    r.TransferRoots(this.progress());
+    const scale: Mat3D = [1 / fromMm, 0, 0, 0, 1 / fromMm, 0, 0, 0, 1 / fromMm, 0, 0, 0];
+    const out: Shape[] = [];
+    if (r.NbShapes()) for (const x of this.each(s.use(r.OneShape()), 'SOLID')) out.push(this.solid(this.moved(x, scale)));
+    if (!out.length) throw new KernelError('Plik STEP nie zawiera brył');
+    return out;
+  }
+}
+
+function positive(...sizes: number[]): void {
+  if (sizes.some((x) => !(x > 1e-9))) throw new KernelError('Wymiar musi być większy od zera');
+}
+
+/** Oś może dotykać obrysu, ale nie może przez niego przechodzić. */
+function checkAxis(p: Profile, a: Vec, b: Vec): void {
+  const u = sub(b, a);
+  let [lo, hi] = [0, 0];
+  for (const c of pathCurves({ ...p.outer, closed: true })) for (const q of flatten(c, 0.01 * dist(pointAt(c, 0), pointAt(c, 0.5)) + 1e-9)) {
+    const d = cross(u, sub(q, a)) / dist(a, b);
+    lo = Math.min(lo, d);
+    hi = Math.max(hi, d);
+  }
+  const slack = 1e-7 * Math.max(1, hi - lo);
+  if (lo < -slack && hi > slack) throw new KernelError('Oś obrotu przechodzi przez obrys. Przesuń ją na bok albo na jego krawędź');
+}

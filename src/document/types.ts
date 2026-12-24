@@ -1,4 +1,5 @@
 import type { Path } from '../geometry/curves';
+import type { Mat3D } from '../geometry/mat3d';
 import type { Vec } from '../geometry/vec';
 
 /** Trwały identyfikator obiektu, niezależny od miejsca w pamięci. */
@@ -86,9 +87,28 @@ export interface ViewportEnt extends Common {
   readonly border: boolean;
 }
 
+/**
+ * Kształt bryły w jej własnym układzie. Niezmienny i współdzielony przez kopie; plik zapisuje go raz.
+ * Siatka i krawędzie wystarczą do wyświetlania, więc rysunek z bryłami nie potrzebuje silnika.
+ */
+export interface Shape {
+  /** Dokładna geometria z Open CASCADE (BinTools, base64); brak = sama siatka, np. z DXF. */
+  readonly brep?: string;
+  /** Wierzchołki x, y, z, …; każda ściana ma własne, żeby krawędzie były ostre. */
+  readonly pos: readonly number[];
+  /** Trójkąty: trójki numerów wierzchołków, od zewnątrz przeciwnie do ruchu wskazówek. */
+  readonly idx: readonly number[];
+  /** Krawędzie jako łamane x, y, z, … */
+  readonly edges: readonly (readonly number[])[];
+  /** Dokładna objętość i pole powierzchni; brak = liczone z siatki. */
+  readonly volume?: number;
+  readonly area?: number;
+}
+export interface SolidEnt extends Common { readonly type: 'solid'; readonly shape: Shape; readonly m: Mat3D }
+
 export type Entity =
   | LineEnt | PolylineEnt | CircleEnt | ArcEnt | EllipseEnt | PointEnt
-  | TextEnt | HatchEnt | DimEnt | InsertEnt | ViewportEnt;
+  | TextEnt | HatchEnt | DimEnt | InsertEnt | ViewportEnt | SolidEnt;
 export type EntityType = Entity['type'];
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
