@@ -7,7 +7,7 @@ import { textBox } from './strokeFont';
 import { dimShape } from './dimension';
 import { type Projections, viewPlaceholder } from './projection';
 import { box3, topCurves } from './solid';
-import type { ArcEnt, BlockDef, CircleEnt, Draft, EllipseEnt, Entity, InsertEnt, Settings, ViewportEnt } from './types';
+import type { ArcEnt, BlockDef, CircleEnt, Draft, EllipseEnt, Entity, ImageEnt, InsertEnt, Settings, ViewportEnt } from './types';
 
 /** Tyle z rysunku potrzebują funkcje geometryczne obiektów. */
 export interface Context {
@@ -60,6 +60,7 @@ export function curvesOf(e: Entity, ctx: Context, tol = 0.01, depth = 0): Curve[
       const q = viewportCorners(e);
       return chain([...q, q[0]!]);
     }
+    case 'image': { const q = imageCorners(e); return chain([...q, q[0]!]); }
     case 'solid': return topCurves(e);
     case 'view': {
       const l = ctx.views?.lines(e);
@@ -73,6 +74,8 @@ export function curvesOf(e: Entity, ctx: Context, tol = 0.01, depth = 0): Curve[
     }
   }
 }
+
+export const imageCorners = (e: Pick<ImageEnt, 'p' | 'u' | 'v'>): [Vec, Vec, Vec, Vec] => [e.p, add(e.p, e.u), add(add(e.p, e.u), e.v), add(e.p, e.v)];
 
 export const viewportCorners = (e: ViewportEnt): [Vec, Vec, Vec, Vec] =>
   [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) => v(e.p.x + (x! * e.w) / 2, e.p.y + (y! * e.h) / 2)) as [Vec, Vec, Vec, Vec];
@@ -143,6 +146,7 @@ export function transform(e: Entity, m: Mat): Entity {
   switch (e.type) {
     case 'line': return { ...e, a: apply(m, e.a), b: apply(m, e.b) };
     case 'point': return { ...e, p: apply(m, e.p) };
+    case 'image': return { ...e, p: apply(m, e.p), u: applyDir(m, e.u), v: applyDir(m, e.v) };
     case 'polyline': return { ...e, ...path(e) };
     case 'hatch': return { ...e, loops: e.loops.map(path), scale: e.scale * k, angle: e.angle + (flip ? turn - 2 * e.angle : turn) };
     case 'circle':
@@ -252,7 +256,7 @@ export function curveToDraft(c: Curve): Draft {
 
 /** Długość i pole do zapytań; null, gdy obiekt ich nie ma. */
 export function measure(e: Entity, ctx: Context): { length: number; area: number | null } | null {
-  if (e.type === 'text' || e.type === 'dim' || e.type === 'point' || e.type === 'insert' || e.type === 'viewport' || e.type === 'solid' || e.type === 'view') return null;
+  if (e.type === 'text' || e.type === 'dim' || e.type === 'point' || e.type === 'insert' || e.type === 'viewport' || e.type === 'solid' || e.type === 'view' || e.type === 'image') return null;
   const curves = curvesOf(e, ctx, 1e-3);
   const length = curves.reduce((s, c) => s + (c.t === 'seg' ? dist(c.a, c.b) : Math.abs(c.sweep) * c.r), 0);
   return { length, area: areaOf(e) };

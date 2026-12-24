@@ -1,11 +1,12 @@
 import { type BBox, containsBox, inflate } from '../geometry/bbox';
 import { clipSegment } from '../geometry/clip';
 import type { ChangeEvent, Drawing } from '../document/document';
-import { boundsOf } from '../document/entity';
+import { boundsOf, imageCorners } from '../document/entity';
 import { viewportContext, viewportFactor, viewportRect } from '../document/layout';
-import { DEFAULT_LAYER, type Entity, type EntityId, type Layout, MODEL, type Settings, type ViewportEnt } from '../document/types';
+import { DEFAULT_LAYER, type Entity, type EntityId, type ImageEnt, type Layout, MODEL, type Picture, type Settings, type ViewportEnt } from '../document/types';
 import type { Vec } from '../geometry/vec';
 import type { View } from '../interaction/view';
+import { decodePicture } from './bitmaps';
 import { faded, legible } from './colors';
 import { type DisplayContext, type Sink, type Style, display } from './display';
 
@@ -66,6 +67,77 @@ const FILL_FS = `#version 300 es
 precision highp float;
 in vec4 vColor; out vec4 o;
 void main() { o = vec4(vColor.rgb * vColor.a, vColor.a); }`;
+
+/** Obraz to cztery wierzchołki; położenie liczy procesor w podwójnej dokładności. */
+const IMAGE_VS = `#version 300 es
+precision highp float;
+layout(location=0) in vec2 corner;
+uniform vec2 origin, u, v, viewport;
+out vec2 at;
+void main() {
+  vec2 t = corner * 0.5 + 0.5;
+  at = vec2(t.x, 1.0 - t.y);
+  gl_Position = vec4((origin + u * t.x + v * t.y) / viewport * 2.0 - 1.0, 0.0, 1.0);
+}`;
+const IMAGE_FS = `#version 300 es
+precision highp float;
+uniform sampler2D image;
+uniform float alpha;
+in vec2 at; out vec4 o;
+void main() { o = texture(image, at) * alpha; }`;
+
+type Placed = Pick<ImageEnt, 'picture' | 'p' | 'u' | 'v' | 'fade'> & { dim: boolean };
+
+/** Obrazy w pamięci karty graficznej. Najdawniej widziane zwalniają miejsce nowym. */
+class Textures {
+  private readonly known = new Map<Picture, { id: WebGLTexture | null; pixels: number; seen: number }>();
+  private queue: Promise<void> = Promise.resolve();
+  private frame = 0;
+  constructor(private readonly gl: WebGL2RenderingContext, private readonly ready: () => void) {}
+
+  get(p: Picture): WebGLTexture | null {
+    let t = this.known.get(p);
+    if (!t) {
+      t = { id: null, pixels: 0, seen: this.frame };
+      this.known.set(p, t);
+      const mine = t;
+      this.queue = this.queue.then(() => this.load(p, mine));
+    }
+    t.seen = this.frame;
+    return t.id;
+  }
+
+  private async load(p: Picture, t: { id: WebGLTexture | null; pixels: number }): Promise<void> {
+    const { gl } = this;
+    const b = this.known.get(p) === t ? await decodePicture(p, Math.min(4096, gl.getParameter(gl.MAX_TEXTURE_SIZE) as number)) : null;
+    if (b && this.known.get(p) === t && !gl.isContextLost()) {
+      t.id = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, t.id);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, b);
+      gl.generateMipmap(gl.TEXTURE_2D);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      t.pixels = b.width * b.height;
+      this.ready();
+    }
+    b?.close();
+  }
+
+  /** Koniec klatki. Obrazy z tej klatki zostają zawsze. */
+  trim(budget = 64e6): void {
+    let total = 0;
+    for (const t of this.known.values()) total += t.pixels;
+    const old = [...this.known].filter(([, t]) => t.seen < this.frame).sort((a, b) => a[1].seen - b[1].seen);
+    for (const [p, t] of old) {
+      if (total <= budget) break;
+      total -= t.pixels;
+      if (t.id) this.gl.deleteTexture(t.id);
+      this.known.delete(p);
+    }
+    this.frame++;
+  }
+}
 
 interface Range { l0: number; l1: number; t0: number; t1: number }
 
@@ -145,6 +217,7 @@ class Batch implements Sink {
     const t0 = this.verts;
     const px = 1 / this.scale;
     this.dim = dim;
+    this.owner = e.id;
     if (Math.max(box.maxX - box.minX, box.maxY - box.minY) < px * 0.7 && e.type !== 'point') {
       // Mniejsze niż piksel: wystarczy jedna kropka.
       const layer = ctx.layers.get(e.layer) ?? DEFAULT_LAYER;
@@ -161,7 +234,17 @@ class Batch implements Sink {
     this.triState.fill(state, r.t0, r.t1);
   }
 
+  /** Obrazy według obiektu, który je niesie: samego obrazu albo wstawienia bloku. */
+  readonly images = new Map<EntityId, Placed[]>();
+  private owner: EntityId = 0;
+  image(e: Omit<Placed, 'dim'>): void {
+    const list = this.images.get(this.owner);
+    const placed = { ...e, dim: this.dim };
+    if (list) list.push(placed); else this.images.set(this.owner, [placed]);
+  }
+
   hide(id: EntityId): Range | null {
+    this.images.delete(id);
     const r = this.ranges.get(id);
     if (!r) return null;
     this.weight.fill(-1, r.l0, r.l1);
@@ -349,10 +432,12 @@ class Scene {
   }
 
   /** uniforms ustawia wspólne parametry programu dla przesunięcia i skali tej sceny. */
-  draw(view: Camera, w: number, h: number, dpr: number, uniforms: (kind: 'line' | 'fill', ox: number, oy: number, scale: number) => void): void {
+  draw(view: Camera, w: number, h: number, dpr: number, uniforms: (kind: 'line' | 'fill', ox: number, oy: number, scale: number) => void, picture: (e: Placed, view: Camera) => void): void {
     const b = this.batch;
     if (!b) return;
     const { gl } = this;
+    // Kolejność zależy od numeru obiektu, tak samo jak na wydruku.
+    for (const id of [...b.images.keys()].sort((x, y) => x - y)) for (const e of b.images.get(id)!) picture(e, view);
     const s = view.scale * dpr;
     const ox = w / 2 + (b.ox - view.center.x) * s;
     const oy = h / 2 + (b.oy - view.center.y) * s;
@@ -392,6 +477,9 @@ export class Renderer {
   private gl!: WebGL2RenderingContext;
   private lineProg!: Program;
   private fillProg!: Program;
+  private imageProg!: Program;
+  private imageArray!: WebGLVertexArrayObject;
+  private textures!: Textures;
   private corner!: WebGLBuffer;
   private grid!: { seg: WebGLBuffer; color: WebGLBuffer; weight: WebGLBuffer; state: WebGLBuffer; vao: WebGLVertexArrayObject };
   private main!: Scene;
@@ -455,9 +543,15 @@ export class Renderer {
     const { gl } = this;
     this.lineProg = program(gl, LINE_VS, LINE_FS);
     this.fillProg = program(gl, FILL_VS, FILL_FS);
+    this.imageProg = program(gl, IMAGE_VS, IMAGE_FS);
+    this.textures = new Textures(gl, this.requestFrame);
     this.corner = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, this.corner);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+    this.imageArray = gl.createVertexArray()!;
+    gl.bindVertexArray(this.imageArray);
+    attribute(gl, this.corner, 0, 2, gl.FLOAT, false, 0);
+    gl.bindVertexArray(null);
     const [seg, color, weight, state] = [0, 1, 2, 3].map(() => gl.createBuffer()) as [WebGLBuffer, WebGLBuffer, WebGLBuffer, WebGLBuffer];
     this.grid = { seg, color, weight, state, vao: lineArray(gl, this.corner, seg, color, weight, state) };
     this.main = new Scene(gl, this.corner, this.doc, this.ink, 1);
@@ -504,12 +598,13 @@ export class Renderer {
         let scene = this.windows.get(vp.id);
         if (!scene) this.windows.set(vp.id, (scene = new Scene(gl, this.corner, doc, this.ink, 0.4)));
         if (scene.prepare({ space: MODEL, ctx: viewportContext(doc, vp), key: `${vp.scale}|${vp.hidden.join('|')}`, extra: [] }, camera, pending ? 2 : 8)) pending = true;
-        scene.draw(camera, w, h, dpr, (kind, ox, oy, s) => this.uniforms(kind, ox, oy, s, dpr));
+        scene.draw(camera, w, h, dpr, (kind, ox, oy, s) => this.uniforms(kind, ox, oy, s, dpr), (e, v) => this.picture(e, v, dpr));
       }
       gl.disable(gl.SCISSOR_TEST);
     } else if (this.showGrid) this.drawGrid(view, dpr);
 
-    this.main.draw(view, w, h, dpr, (kind, ox, oy, s) => this.uniforms(kind, ox, oy, s, dpr));
+    this.main.draw(view, w, h, dpr, (kind, ox, oy, s) => this.uniforms(kind, ox, oy, s, dpr), (e, v) => this.picture(e, v, dpr));
+    this.textures.trim();
     this.building = pending;
     return pending;
   }
@@ -551,6 +646,26 @@ export class Renderer {
       gl.uniform1f(p.at('mm'), this.showWeights ? this.perMm * dpr : 0);
       gl.uniform1f(p.at('thin'), Math.max(1, dpr * 0.9));
     }
+  }
+
+  private picture(e: Placed, view: Camera, dpr: number): void {
+    const { gl, imageProg: p } = this;
+    const b = view.box();
+    const q = imageCorners(e);
+    if (Math.min(...q.map((c) => c.x)) > b.maxX || Math.max(...q.map((c) => c.x)) < b.minX || Math.min(...q.map((c) => c.y)) > b.maxY || Math.max(...q.map((c) => c.y)) < b.minY) return;
+    const texture = this.textures.get(e.picture);
+    if (!texture) return;
+    const [w, h, s] = [this.canvas.width, this.canvas.height, view.scale * dpr];
+    gl.useProgram(p.id);
+    gl.uniform2f(p.at('viewport'), w, h);
+    gl.uniform2f(p.at('origin'), w / 2 + (e.p.x - view.center.x) * s, h / 2 + (e.p.y - view.center.y) * s);
+    gl.uniform2f(p.at('u'), e.u.x * s, e.u.y * s);
+    gl.uniform2f(p.at('v'), e.v.x * s, e.v.y * s);
+    gl.uniform1f(p.at('alpha'), (1 - (e.fade ?? 0)) * (e.dim ? 0.28 : 1));
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.bindVertexArray(this.imageArray);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.bindVertexArray(null);
   }
 
   private drawGrid(view: View, dpr: number): void {

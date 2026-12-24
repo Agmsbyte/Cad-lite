@@ -1,7 +1,7 @@
 import { type Vec, add, dist, len, lerp, mul, normAngle, perp, polar, sub } from '../geometry/vec';
-import { arcCurve, transform, viewportCorners } from '../document/entity';
+import { arcCurve, imageCorners, transform, viewportCorners } from '../document/entity';
 import { box3 } from '../document/solid';
-import { translation } from '../geometry/mat';
+import { scaling, translation } from '../geometry/mat';
 import { arcFrom3, bulgeOf, pathCurves, pointAt } from '../geometry/curves';
 import type { Entity, ViewportEnt } from '../document/types';
 
@@ -85,6 +85,22 @@ export function gripsOf(e: Entity, factor = 1): Grip[] {
         ...[1, -1].map((s): Grip => ({
           p: add(e.c, mul(minor, s)), shape: 'point',
           move: (to) => ({ ...e, ratio: Math.max(1e-4, dist(to, e.c) / len(e.major)) }),
+        })),
+      ];
+    }
+    case 'image': {
+      const q = imageCorners(e);
+      return [
+        shift(lerp(q[0], q[2], 0.5)),
+        // Narożnik zmienia wielkość z zachowaniem proporcji; przeciwległy stoi w miejscu.
+        ...q.map((p, i): Grip => ({
+          p, shape: 'point',
+          move: (to) => {
+            const o = q[(i + 2) % 4]!;
+            const d = sub(p, o);
+            const k = (d.x * (to.x - o.x) + d.y * (to.y - o.y)) / (d.x * d.x + d.y * d.y || 1);
+            return k > 1e-4 ? transform(e, scaling(k, undefined, o)) : e;
+          },
         })),
       ];
     }

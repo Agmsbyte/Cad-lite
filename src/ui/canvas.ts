@@ -2,13 +2,14 @@ import { type Vec, DEG, angleOf, dist, normAngle, sub } from '../geometry/vec';
 import { apply } from '../geometry/mat';
 import type { Drawing } from '../document/document';
 import { SCALES, fitModel, layoutFrame, viewportContext, viewportFactor, viewportRect, viewportsOf } from '../document/layout';
-import { type Draft, type Entity, MODEL, type ViewportEnt } from '../document/types';
+import { type Draft, type Entity, MODEL, type ViewportEnt, type Picture } from '../document/types';
 import { containsPoint } from '../geometry/bbox';
 import type { CommandManager, Selection } from '../interaction/command';
 import { type Grip, gripsOf } from '../interaction/grips';
 import { PICK_PX, SNAPS, type SnapHit, type SnapKind, constrain, findSnap, toGrid } from '../interaction/snap';
 import { pickAt, pickBox } from '../interaction/pick';
 import type { View } from '../interaction/view';
+import { Bitmaps } from '../render/bitmaps';
 import { drawOnCanvas } from '../render/canvas2d';
 import { Renderer, type SheetView, type Theme, viewportCamera } from '../render/renderer';
 import { formatNumber } from '../document/dimension';
@@ -24,6 +25,8 @@ const MAX_GRIP_OBJECTS = 60;
 /** Płótno: kamera, wskaźnik, przyciąganie, zaznaczanie i warstwa podglądu nad renderem GPU. */
 export class CanvasView {
   readonly renderer: Renderer | null;
+  private readonly bitmaps = new Bitmaps(() => this.redraw());
+  private readonly images = (p: Picture): ImageBitmap | null => this.bitmaps.get(p);
   private readonly gl = $<HTMLCanvasElement>('gl');
   private readonly top = $<HTMLCanvasElement>('overlay');
   private readonly note = $('cursor-note');
@@ -482,10 +485,11 @@ export class CanvasView {
     if (!this.renderer) {
       this.paintSheet();
       const seen = this.doc.search(view.box());
+      const images = this.images;
       g.globalAlpha = 0.28;
-      drawOnCanvas(g, view, this.doc, seen.filter((e) => !this.doc.inScope(e)), { ...look, weights: this.modes.weights });
+      drawOnCanvas(g, view, this.doc, seen.filter((e) => !this.doc.inScope(e)), { ...look, weights: this.modes.weights, images });
       g.globalAlpha = 1;
-      drawOnCanvas(g, view, this.doc, seen.filter((e) => this.doc.inScope(e)), { ...look, weights: this.modes.weights });
+      drawOnCanvas(g, view, this.doc, seen.filter((e) => this.doc.inScope(e)), { ...look, weights: this.modes.weights, images });
       if (this.sel.size) drawOnCanvas(g, view, this.doc, this.sel.entities, { ...look, color: c.select, width: 2 });
     }
     const asEntities = (list: readonly Draft[]) => list.map((d, i) => ({ layer: this.doc.settings.currentLayer, color: null, linetype: null, weight: null, ...d, id: -1 - i }) as Entity);
@@ -575,7 +579,7 @@ export class CanvasView {
       g.beginPath();
       g.rect(...rect(viewportRect(vp)));
       g.clip();
-      drawOnCanvas(g, { ...camera, width: view.width, height: view.height }, viewportContext(this.doc, vp), this.doc.search(camera.box(), MODEL), look);
+      drawOnCanvas(g, { ...camera, width: view.width, height: view.height }, viewportContext(this.doc, vp), this.doc.search(camera.box(), MODEL), { ...look, images: this.images });
       g.restore();
     }
     drawOnCanvas(g, view, this.doc, sheet.frame, look);

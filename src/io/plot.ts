@@ -1,10 +1,11 @@
 import type { Drawing } from '../document/document';
 import { PAPERS, fitModel, frameDrafts, layoutFrame, paperArea, scaleLabel, viewportContext, viewportFactor, viewportRect, viewportsOf } from '../document/layout';
-import { type Draft, type Entity, type Layout, MODEL, UNIT_MM } from '../document/types';
+import { type Draft, type Entity, type Layout, MODEL, type Picture, UNIT_MM } from '../document/types';
 import type { BBox } from '../geometry/bbox';
 import { clipSegment } from '../geometry/clip';
 import type { Vec } from '../geometry/vec';
 import { type DisplayContext, type Sink, display } from '../render/display';
+import { type PdfPicture, deflated, pdfPicture } from './pictureFile';
 
 export interface PlotOptions {
   paper: string; landscape: boolean;
@@ -22,7 +23,10 @@ export interface Page {
   lines: { x1: number; y1: number; x2: number; y2: number; color: string; weight: number }[];
   /** Wielokąty jednego wypełnienia trafiają do jednej ścieżki, żeby między nimi nie było szwów. */
   fills: { polys: number[][]; color: string }[];
+  /** Obrazy leżą pod rysunkiem. m przelicza kwadrat jednostkowy na milimetry strony, clip to widoczny prostokąt. */
+  images: PageImage[];
 }
+export interface PageImage { picture: Picture; m: [number, number, number, number, number, number]; clip: BBox; fade: number }
 
 const sizeOf = (o: Pick<PlotOptions, 'paper' | 'landscape'>): [number, number] => {
   const [a, b] = PAPERS[o.paper] ?? PAPERS['A4']!;
@@ -52,6 +56,11 @@ function paint(page: Page, entities: Iterable<Entity>, ctx: DisplayContext, m: {
       }
       if (polys.length) page.fills.push({ polys, color: ink(s.color) });
     },
+    image(e, s) {
+      if (!s.print) return;
+      const m2: PageImage['m'] = [e.u.x * m.k, e.u.y * m.k, e.v.x * m.k, e.v.y * m.k, e.p.x * m.k + m.x, e.p.y * m.k + m.y];
+      page.images.push({ picture: e.picture, m: m2, clip, fade: e.fade ?? 0 });
+    },
   };
   // Łuki odbiegają od ideału o najwyżej 0,014 mm na papierze, czyli mniej niż widać na wydruku.
   const px = 0.2 / m.k;
@@ -63,7 +72,7 @@ const asEntities = (list: readonly Draft[]): Entity[] => list.map((d, i) => ({ l
 /** Szybki wydruk modelu w jednej skali, bez zakładania arkusza. */
 export function layoutPage(doc: Drawing, o: PlotOptions): Page {
   const [width, height] = sizeOf(o);
-  const page: Page = { width, height, lines: [], fills: [] };
+  const page: Page = { width, height, lines: [], fills: [], images: [] };
   const a = paperArea(width, height, o.frame);
   const k = UNIT_MM[doc.modelSettings.units] / o.scale;
   const m = { k, x: a.x + a.w / 2 - o.center.x * k, y: a.y + a.h / 2 - o.center.y * k };
@@ -79,7 +88,7 @@ const whole = (p: Page): BBox => ({ minX: 0, minY: 0, maxX: p.width, maxY: p.hei
 
 /** Arkusz: rzuty, potem to, co narysowano na papierze, i ramka. */
 export function sheetPage(doc: Drawing, layout: Layout, mono = false): Page {
-  const page: Page = { width: layout.width, height: layout.height, lines: [], fills: [] };
+  const page: Page = { width: layout.width, height: layout.height, lines: [], fills: [], images: [] };
   const model = doc.modelSettings;
   for (const vp of viewportsOf(doc, layout.id)) {
     const k = viewportFactor(vp, model);
@@ -120,8 +129,13 @@ const f = (n: number): string => { const s = (n * PT).toFixed(3); return s.inclu
 const rgbOf = (c: string): string => [1, 3, 5].map((i) => (Number.parseInt(c.slice(i, i + 2), 16) / 255).toFixed(3).replace(/\.?0+$/, '')).join(' ');
 
 /** Treść strony jako operatory PDF. */
-function content(page: Page): string {
+function content(page: Page, name: (p: Picture) => string | undefined): string {
   const ops: string[] = ['1 J 1 j'];
+  for (const { picture, m, clip, fade } of page.images) {
+    const id = name(picture);
+    if (!id) continue;
+    ops.push(`q ${f(clip.minX)} ${f(clip.minY)} ${f(clip.maxX - clip.minX)} ${f(clip.maxY - clip.minY)} re W n${fade ? ` /${gsName(fade)} gs` : ''} ${m.map(f).join(' ')} cm /${id} Do Q`);
+  }
   let color = '';
   for (const t of page.fills) {
     if (t.color !== color) ops.push(`${rgbOf(color = t.color)} rg`);
@@ -150,8 +164,7 @@ function content(page: Page): string {
   return ops.join('\n');
 }
 
-const deflate = async (s: string): Promise<Uint8Array> =>
-  new Uint8Array(await new Response(new Blob([new TextEncoder().encode(s)]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer());
+const gsName = (fade: number): string => `F${Math.round(fade * 100)}`;
 
 /** Wektorowy PDF 1.4, jedna strona na arkusz. Milimetr na stronie jest milimetrem na papierze. */
 export async function writePdf(pages: readonly Page[], title: string): Promise<Uint8Array> {
@@ -162,18 +175,36 @@ export async function writePdf(pages: readonly Page[], title: string): Promise<U
   const offsets: number[] = [];
   const put = (d: string | Uint8Array) => { const b = typeof d === 'string' ? enc.encode(d) : d; chunks.push(b); size += b.length; };
   const obj = (s: string) => { offsets.push(size); put(`${offsets.length} 0 obj\n${s}\nendobj\n`); };
+  const stream = (dict: string, body: Uint8Array) => { offsets.push(size); put(`${offsets.length} 0 obj\n<< ${dict} /Length ${body.length} >>\nstream\n`); put(body); put('\nendstream\nendobj\n'); };
+  // Ten sam obraz na wielu stronach zajmuje miejsce raz. Numery obiektów następują po stronach.
+  const images = new Map<Picture, { id: number; data: PdfPicture }>();
+  let next = 4 + pages.length * 2;
+  for (const p of new Set(pages.flatMap((page) => page.images.map((i) => i.picture)))) {
+    // Uszkodzony obraz nie może zablokować wydruku całego rysunku.
+    const data = await pdfPicture(p).catch(() => null);
+    if (data) { images.set(p, { id: next, data }); next += data.mask ? 2 : 1; }
+  }
+  const nameOf = (p: Picture): string | undefined => { const i = images.get(p); return i && `Im${i.id}`; };
+  const resources = (page: Page): string => {
+    const used = [...new Set(page.images.map((i) => i.picture))].flatMap((p) => { const i = images.get(p); return i ? [`/Im${i.id} ${i.id} 0 R`] : []; });
+    const fades = [...new Set(page.images.map((i) => i.fade).filter((n) => n > 0))].map((n) => `/${gsName(n)} << /Type /ExtGState /ca ${Number((1 - n).toFixed(2))} >>`);
+    return `<< ${used.length ? `/XObject << ${used.join(' ')} >> ` : ''}${fades.length ? `/ExtGState << ${fades.join(' ')} >> ` : ''}>>`;
+  };
   put('%PDF-1.4\n');
   put(new Uint8Array([37, 200, 201, 202, 203, 10]));
-  // Obiekty: 1 katalog, 2 drzewo stron, 3 opis, dalej pary strona + treść.
+  // Obiekty: 1 katalog, 2 drzewo stron, 3 opis, dalej pary strona + treść, na końcu obrazy.
   obj('<< /Type /Catalog /Pages 2 0 R /ViewerPreferences << /PrintScaling /None >> >>');
   obj(`<< /Type /Pages /Kids [${pages.map((_, i) => `${4 + i * 2} 0 R`).join(' ')}] /Count ${pages.length} >>`);
   obj(`<< /Title ${utf16} /Producer (Cad-lite) >>`);
   for (const page of pages) {
-    const body = await deflate(content(page));
+    const body = await deflated(new TextEncoder().encode(content(page, nameOf)));
     const id = offsets.length + 1;
-    obj(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${f(page.width)} ${f(page.height)}] /Contents ${id + 1} 0 R /Resources << >> >>`);
-    offsets.push(size);
-    put(`${id + 1} 0 obj\n<< /Length ${body.length} /Filter /FlateDecode >>\nstream\n`); put(body); put('\nendstream\nendobj\n');
+    obj(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${f(page.width)} ${f(page.height)}] /Contents ${id + 1} 0 R /Resources ${resources(page)} >>`);
+    stream('/Filter /FlateDecode', body);
+  }
+  for (const { id, data } of images.values()) {
+    stream(`${data.dict}${data.mask ? ` /SMask ${id + 1} 0 R` : ''}`, data.body);
+    if (data.mask) stream(data.mask.dict, data.mask.body);
   }
   const xref = size;
   put(`xref\n0 ${offsets.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}`);

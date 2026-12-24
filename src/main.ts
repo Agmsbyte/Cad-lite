@@ -1,7 +1,7 @@
 import { COMMANDS } from './commands';
 import { copyToClipboard } from './commands/modify';
 import { SCALES, addLayout, duplicateLayout, paperName, scaleLabel } from './document/layout';
-import { MODEL } from './document/types';
+import { MODEL, type Picture } from './document/types';
 import { DRAW } from './commands/draw';
 import { MODIFY, VIEW } from './commands/modify';
 import { blockProblem, endBlockEdit } from './document/blockEdit';
@@ -19,7 +19,10 @@ import { SpaceView } from './ui/view3d';
 import { VIEWS } from './commands/views';
 import { addViewSheet } from './document/viewSet';
 import { ViewUpdater } from './interaction/viewUpdater';
-import { writeDxf } from './io/dxfWrite';
+import { dxfPackage } from './io/dxfWrite';
+import { unzip, zip } from './io/zip';
+import { IMAGES, holdPictures } from './commands/images';
+import { baseName, fillPictures, missingPictures, swapPicture, withPictures } from './document/pictures';
 import { DEG, type Vec } from './geometry/vec';
 import { CommandManager, Selection } from './interaction/command';
 import { SNAPS, type SnapKind } from './interaction/snap';
@@ -28,7 +31,9 @@ import { formatNumber } from './document/dimension';
 import { CanvasView, type Modes } from './ui/canvas';
 import { CommandLine } from './ui/commandLine';
 import { $, h, icon } from './ui/dom';
+import { fetchDraft, keepDraft } from './ui/draft';
 import { saveFile } from './ui/files';
+import { type PictureSource, readPicture } from './ui/pictures';
 import { ICONS } from './ui/icons';
 import { Panel } from './ui/panel';
 import { openPlot, openSheetPlot, today } from './ui/plotDialog';
@@ -76,6 +81,7 @@ const panel = new Panel(doc, view, selection, cad, (m) => toast(m), {
   fit,
   plot: () => void actions['plot']!(),
   removeSheet, copySheet,
+  pickPicture: (e) => { swap = e.picture; $('image-input').click(); },
 });
 
 const LOADING = 'Wczytuję silnik 3D. Za pierwszym razem to ok. 7 MB';
@@ -109,6 +115,12 @@ function toast(m: string): void {
   toastTimer = window.setTimeout(() => { t.hidden = true; }, 5000);
 }
 
+/** Chromium po zamknięciu okna kliknięciem oddaje fokus linii komend, ale nie przyjmuje w niej liter, dopóki pole nie dostanie go od nowa. */
+for (const box of document.querySelectorAll('dialog')) box.addEventListener('close', () => {
+  const el = document.activeElement;
+  if (el instanceof HTMLInputElement) { el.blur(); el.focus({ preventScroll: true }); }
+});
+
 // ── Pliki ───────────────────────────────────────────────────────────────────
 
 const title = (): string => fileName.value.trim().replace(/[\\/:*?"<>|]/g, '-') || 'rysunek';
@@ -131,17 +143,77 @@ function fit(): void {
   canvas.redraw();
 }
 
-async function open(file: File): Promise<void> {
+const DRAWINGS = /\.(cadlite|kreska|json|dxf|dwg|step|stp|zip)$/i;
+
+async function readPictures(files: readonly PictureSource[]): Promise<Picture[]> {
+  const out: Picture[] = [];
+  const failed: string[] = [];
+  for (const f of files) try { out.push(await readPicture(f)); } catch (e) { failed.push(e instanceof Error ? e.message : f.name); }
+  for (const m of failed) line.print(m);
+  if (failed.length) toast(failed.length === 1 ? failed[0]! : `Nie wczytano obrazów: ${failed.length}. Szczegóły są w historii komend`);
+  return out;
+}
+const sources = (files: readonly File[]): Promise<PictureSource[]> => Promise.all(files.map(async (f) => ({ name: f.name, data: new Uint8Array(await f.arrayBuffer()) })));
+
+/** Wybrane, upuszczone albo wklejone obrazy: najpierw uzupełniają brakujące pliki, a reszta czeka na wskazanie miejsca. */
+async function addPictures(files: readonly File[]): Promise<void> {
+  const found = await readPictures(await sources(files));
+  if (!found.length) return;
+  if (cad.active) cad.cancel();
+  if (space.visible) toggleSpace();
+  const used = missingPictures(doc).length ? doc.transact('Pliki obrazów', (tx) => fillPictures(doc, tx, found)) : [];
+  if (used.length) toast(`Uzupełniono obrazy: ${used.length}`);
+  const rest = found.filter((p) => !used.includes(p));
+  if (!rest.length) return;
+  holdPictures(rest);
+  cad.run('IMAGE');
+}
+
+/** Obraz, który użytkownik chce zastąpić innym plikiem. */
+let swap: Picture | null = null;
+$<HTMLInputElement>('image-input').addEventListener('cancel', () => { swap = null; });
+$<HTMLInputElement>('image-input').addEventListener('change', async (e) => {
+  const input = e.target as HTMLInputElement;
+  const files = [...(input.files ?? [])];
+  const old = swap;
+  swap = null;
+  input.value = '';
+  if (!old) { await addPictures(files); return; }
+  const [next, ...more] = await readPictures(await sources(files));
+  if (next) doc.transact('Zmiana obrazu', (tx) => { swapPicture(doc, tx, old, next); fillPictures(doc, tx, more); });
+});
+
+/** Rozdziela pliki: rysunek otwiera się razem z obrazami, a same obrazy trafiają do otwartego rysunku. */
+function take(list: Iterable<File>): void {
+  const files = [...list];
+  const drawing = files.find((f) => DRAWINGS.test(f.name));
+  if (drawing) guard(() => void open(drawing, files.filter((f) => !DRAWINGS.test(f.name))));
+  else if (files.length) void addPictures(files);
+}
+
+/** Paczka z DXF i obrazami albo pojedynczy plik spakowany przy zapisie. */
+async function openZip(file: File): Promise<{ file: File; pictures: File[] }> {
+  const list = (await unzip(new Uint8Array(await file.arrayBuffer()))).map((e) => new File([e.data as BlobPart], baseName(e.name)));
+  const main = [/\.(cadlite|kreska)(\.json)?$/i, /\.dxf$/i, /\.(step|stp)$/i, /\.json$/i].map((r) => list.find((f) => r.test(f.name))).find(Boolean);
+  if (!main) throw new Error('W archiwum nie ma rysunku');
+  return { file: main, pictures: list.filter((f) => /\.(png|jpe?g|webp|gif|bmp|svg|avif)$/i.test(f.name)) };
+}
+
+async function open(file: File, pictures: readonly File[] = []): Promise<void> {
   try {
+    if (/\.zip$/i.test(file.name)) { const z = await openZip(file); await open(z.file, [...z.pictures, ...pictures]); return; }
+    const found = pictures.length ? await readPictures(await sources(pictures)) : [];
     const name = file.name.replace(/(\.(cadlite|kreska|json|dxf|step|stp))+$/i, '');
     if (/\.(step|stp)$/i.test(file.name)) { await openStep(await file.text(), name); return; }
     if (/\.dxf$/i.test(file.name)) {
-      const data = readDxf(await file.arrayBuffer());
+      const data = withPictures(readDxf(await file.arrayBuffer()), found);
       show(data, name);
       data.notes.forEach((n) => line.print(n));
       toast(`Wczytano ${data.entities.length} obiektów${data.notes.length ? '. Uwagi są w historii komend' : ''}`);
     } else if (/\.dwg$/i.test(file.name)) throw new Error('DWG nie jest obsługiwany. Zapisz plik w swoim programie jako DXF');
-    else { show(parse(await file.text()), name); toast('Wczytano rysunek'); }
+    else { show(withPictures(parse(await file.text()), found), name); toast('Wczytano rysunek'); }
+    const missing = missingPictures(doc);
+    if (missing.length) { const m = `Brakuje obrazów: ${missing.slice(0, 3).join(', ')}${missing.length > 3 ? ` i ${missing.length - 3} innych` : ''}. Upuść te pliki na rysunek`; line.print(m); toast(m); }
   } catch (e) {
     toast(e instanceof Error ? e.message : 'Nie udało się wczytać pliku');
   }
@@ -248,8 +320,9 @@ async function saveDrawing(): Promise<void> {
 const actions: Record<string, () => void | Promise<void>> = {
   new: () => guard(() => { cad.cancel(); selection.clear(); places.clear(); emptyDrawing(doc); fileName.value = 'Bez nazwy'; savedAt = doc.revision; fit(); }),
   open: () => guard(() => $('file-input').click()),
+  image: () => { swap = null; $('image-input').click(); },
   save: () => settleBlock(() => void saveDrawing()),
-  dxf: () => settleBlock(async () => { await views.ready(); const m = await saveFile(`${title()}.dxf`, writeDxf(doc)); toast(placedSolids(doc).length ? `${m}. Bryły są w nim siatkami; dokładny kształt zapisuje STEP` : m); }),
+  dxf: () => settleBlock(async () => { await views.ready(); const list = dxfPackage(doc, title()); const saved = list.length > 1 ? await saveFile(`${title()}.zip`, zip(list)) : await saveFile(`${title()}.dxf`, list[0]!.data); const m = list.length > 1 && saved.startsWith('Zapisano') ? `${saved}: DXF i obrazy (${list.length - 1})` : saved; toast(placedSolids(doc).length ? `${m}. Bryły są w nim siatkami; dokładny kształt zapisuje STEP` : m); }),
   plot: () => settleBlock(async () => { await views.ready(); if (doc.layout) openSheetPlot(doc, title(), toast); else openPlot(doc, view, title(), toast); }),
   // Zakładkę wolno zmienić dopiero po zamknięciu transakcji komendy.
   views: () => queueMicrotask(newViewSheet),
@@ -273,7 +346,7 @@ function openHelp(): void {
       table('Jak podawać punkty', [['10,20', 'współrzędne X,Y'], ['@30,0', 'przesunięcie od ostatniego punktu'], ['@50<45', 'długość i kąt'], ['50', 'długość w kierunku kursora'], ['Enter, spacja', 'zatwierdza albo powtarza ostatnią komendę'], ['Esc', 'przerywa'], ["'ZOOM", 'uruchamia widok w trakcie innej komendy']]),
       table('Mysz i dotyk', [['Kółko', 'powiększa w miejscu kursora'], ['Środkowy przycisk', 'przesuwa kartkę'], ['Prawy przycisk', 'działa jak Enter'], ['Okno w prawo', 'zaznacza obiekty w całości w środku'], ['Okno w lewo', 'zaznacza także przecięte'], ['Dwuklik', 'otwiera blok, tekst albo widok w rzucie'], ['Dwa palce', 'przesuwają i powiększają']]),
       table('Klawisze', [['F3', 'przyciąganie do obiektów'], ['F7', 'siatka'], ['F8', 'ortho'], ['F9', 'skok do siatki'], ['F10', 'śledzenie biegunowe'], ['Ctrl+Z, Ctrl+Y', 'cofnij, ponów'], ['Ctrl+C, Ctrl+V', 'kopiuj, wklej'], ['Ctrl+A', 'zaznacz wszystko'], ['Delete', 'usuń zaznaczone']]),
-      table('Rysowanie', list(DRAW)), table('Zmiany', list(MODIFY)), table('Bryły 3D', list([...SOLIDS, ...VIEWS])), table('Widok i pliki', list([...VIEW, ...SPACE]))),
+      table('Rysowanie', list(DRAW)), table('Obrazy', list(IMAGES)), table('Zmiany', list(MODIFY)), table('Bryły 3D', list([...SOLIDS, ...VIEWS])), table('Widok i pliki', list([...VIEW, ...SPACE]))),
     h('div', { class: 'foot' },
       h('button', { type: 'button', class: 'btn', onclick: () => { box.close(); void actions['sample']!(); } }, 'Otwórz rysunek przykładowy'),
       h('button', { type: 'button', class: 'btn main', onclick: () => box.close() }, 'Zamknij')));
@@ -282,12 +355,13 @@ function openHelp(): void {
 
 $<HTMLInputElement>('file-input').addEventListener('change', (e) => {
   const input = e.target as HTMLInputElement;
-  const f = input.files?.[0];
+  const files = [...(input.files ?? [])];
   input.value = '';
-  if (f) void open(f);
+  const drawing = files.find((f) => DRAWINGS.test(f.name));
+  if (drawing) void open(drawing, files.filter((f) => !DRAWINGS.test(f.name))); else if (files.length) void addPictures(files);
 });
 document.addEventListener('dragover', (e) => e.preventDefault());
-document.addEventListener('drop', (e) => { e.preventDefault(); const f = e.dataTransfer?.files[0]; if (f) guard(() => void open(f)); });
+document.addEventListener('drop', (e) => { e.preventDefault(); take(e.dataTransfer?.files ?? []); });
 
 // ── Zakładki: model i arkusze ───────────────────────────────────────────────
 
@@ -400,6 +474,7 @@ const GROUPS: [string, string[]][] = [
   ['Zmień', ['MOVE', 'COPY', 'ROTATE', 'SCALE', 'MIRROR', 'TRIM', 'EXTEND', 'OFFSET', 'FILLET', 'CHAMFER', 'ARRAY', 'JOIN', 'EXPLODE', 'ERASE']],
   ['Bryły', ['EXTRUDE', 'REVOLVE', 'BOX', 'CYLINDER', 'SPHERE', 'UNION', 'SUBTRACT', 'INTERSECT', 'FILLETEDGE', 'CHAMFEREDGE', 'MOVEZ', 'ROTATE3D']],
   ['Bloki', ['BLOCK', 'INSERT', 'BEDIT']],
+  ['Obraz', ['IMAGE', 'IMAGESCALE']],
   ['Arkusz', ['MVIEW', 'VIEWBASE', 'SECTIONVIEW']],
   ['Zmierz', ['DIST', 'AREA']],
 ];
@@ -480,11 +555,14 @@ addEventListener('keydown', (e) => {
     const go: Record<string, () => void> = {
       z: () => run(e.shiftKey ? 'REDO' : 'UNDO'), y: () => run('REDO'), s: () => void actions['save']!(), o: () => void actions['open']!(), p: () => void actions['plot']!(),
       a: () => selection.replace([...doc.entities.values()].filter((x) => doc.isEditable(x)).map((x) => x.id)),
-      c: () => { const n = copyToClipboard({ doc, selection }); if (n) line.print(`Skopiowano: ${n}`); },
-      x: () => { if (copyToClipboard({ doc, selection })) run('ERASE'); },
-      v: () => run('PASTECLIP'),
+      c: () => { const n = copyToClipboard({ doc, selection }); if (n) { expectCopy(); line.print(`Skopiowano: ${n}`); } },
+      x: () => { if (copyToClipboard({ doc, selection })) { expectCopy(); run('ERASE'); } },
+      v: () => { asked = 'paste'; clearTimeout(pasteTimer); pasteTimer = window.setTimeout(paste, 80); },
     };
-    if (go[key]) { e.preventDefault(); go[key]!(); }
+    if (!go[key]) return;
+    // Skróty schowka muszą dojść do przeglądarki, bo dopiero ona daje dostęp do obrazu z innego programu.
+    if (!'cxv'.includes(key)) e.preventDefault();
+    go[key]!();
     return;
   }
   if (e.key === 'Delete' && !typing) { e.preventDefault(); if (selection.size && !cad.active) run('ERASE'); return; }
@@ -492,6 +570,28 @@ addEventListener('keydown', (e) => {
   if (inCommand || (target.tagName === 'BUTTON' && (e.key === 'Enter' || e.key === ' '))) return;
   if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (!canvas.endAdjust(true)) line.submit(); return; }
   if (e.key.length === 1 && !e.altKey) line.focus();
+});
+
+/** Skrót schowka, na który czeka zdarzenie przeglądarki. Bez niego wklejanie do pola komendy działa zwyczajnie. */
+let asked: 'copy' | 'paste' | null = null;
+let pasteTimer = 0;
+function expectCopy(): void { asked = 'copy'; setTimeout(() => { if (asked === 'copy') asked = null; }, 100); }
+function paste(files: readonly File[] = []): void {
+  clearTimeout(pasteTimer);
+  asked = null;
+  if (files.length) void addPictures(files); else run('PASTECLIP');
+}
+addEventListener('paste', (e) => {
+  if (asked !== 'paste') return;
+  e.preventDefault();
+  paste([...(e.clipboardData?.files ?? [])].filter((f) => f.type.startsWith('image/')));
+});
+for (const type of ['copy', 'cut'] as const) addEventListener(type, (e) => {
+  if (asked !== 'copy') return;
+  asked = null;
+  // Obraz skopiowany wcześniej w innym programie nie może wygrać z obiektami skopiowanymi teraz.
+  e.clipboardData?.setData('text/plain', 'Obiekty z Cad-lite');
+  e.preventDefault();
 });
 
 // ── Pamięć przeglądarki ─────────────────────────────────────────────────────
@@ -516,14 +616,14 @@ function autosave(): void {
   clearTimeout(saveTimer);
   saveTimer = window.setTimeout(() => {
     if (doc.entitiesOf(MODEL).size > 30000) return;
-    try { localStorage.setItem(AUTOSAVE, JSON.stringify(state())); } catch { /* brak miejsca: zostaje zapis do pliku */ }
+    void keepDraft(AUTOSAVE, JSON.stringify(state()));
   }, 1200);
 }
 
 interface Hot { data?: unknown; snapshot(fn: () => unknown): void; ready?(fn: (data: unknown) => void): void }
 const hot = (globalThis as { claude?: { hot?: Hot } }).claude?.hot;
 
-function start(kept: unknown): void {
+async function start(kept: unknown): Promise<void> {
   const restore = (raw: unknown): boolean => {
     try {
       const s = (typeof raw === 'string' ? JSON.parse(raw) : raw) as { name: string; data: string; dirty?: boolean } | null;
@@ -536,7 +636,7 @@ function start(kept: unknown): void {
   };
   let stored: string | null = null;
   try { stored = recall(AUTOSAVE); } catch { /* prywatny tryb przeglądarki */ }
-  if (!restore(kept) && !restore(stored)) { sampleDrawing(doc); savedAt = doc.revision; fit(); }
+  if (!restore(kept) && !restore(await fetchDraft(AUTOSAVE, stored))) { sampleDrawing(doc); savedAt = doc.revision; fit(); }
   hot?.snapshot(state);
   doc.onChange(() => { autosave(); queueNote(); });
   fileName.addEventListener('change', autosave);
@@ -579,7 +679,7 @@ function refreshNote(): void {
 
 line.print('Wybierz narzędzie albo wpisz komendę. Lista komend jest pod znakiem zapytania.');
 if (!canvas.renderer) toast('Przeglądarka nie obsługuje WebGL2. Rysowanie działa, ale duże pliki będą wolniejsze');
-if (hot?.ready) hot.ready(start); else start(hot?.data);
+if (hot?.ready) hot.ready((data) => void start(data)); else void start(hot?.data);
 
 // Dostęp z konsoli do eksperymentów i testów w przeglądarce.
 Object.assign(globalThis, { cadlite: { doc, view, cad, selection, canvas, space, modes } });

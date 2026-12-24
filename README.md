@@ -28,7 +28,8 @@ i wymaga otwarcia programu ze strony internetowej, bo przeglądarka nie pozwala 
 | Rzuty brył | komplet w układzie europejskim na nowym arkuszu, krawędzie niewidoczne, osie, izometria, przekroje z kreskowaniem i oznaczeniem A–A, wymiary w prawdziwym rozmiarze; rzuty zmieniają się razem z bryłą |
 | Arkusze | kartki A4–A0 z ramką i tabelką, rzuty w różnych skalach, warstwy osobno w każdym rzucie, rysowanie na papierze |
 | Precyzja | przyciąganie do 9 rodzajów punktów, ortho, śledzenie biegunowe, siatka, współrzędne z klawiatury |
-| Pliki | własny format `.cadlite` z numerem wersji, DXF z arkuszami (zapis R2004, odczyt od R12 do R2018), PDF w skali, także wielostronicowy, STEP w obie strony, STL |
+| Obrazy | podkład do obrysowania i logotyp na arkuszu: z pliku, przeciągnięte albo ze schowka (PNG, JPEG, WebP, GIF, SVG); skalowanie według znanego wymiaru, wyblaknięcie, przezroczystość; w PDF w pełnej jakości |
+| Pliki | własny format `.cadlite` z numerem wersji, DXF z arkuszami, a z obrazami jako ZIP (zapis R2004, odczyt od R12 do R2018), PDF w skali, także wielostronicowy, STEP w obie strony, STL |
 
 Pełna lista komend i skrótów jest w programie pod F1.
 
@@ -54,6 +55,8 @@ Zasady, których warto pilnować:
 - Ekran, podgląd, PDF i DXF korzystają z tych samych funkcji `display` i `dimShape`, więc pokazują to samo.
 - Kreskowanie pamięta obiekty obrysu (`assoc`). `Transaction.commit` przelicza je w tej samej transakcji (`src/document/hatch.ts`), więc cofają się razem z obrysem. Kopie tworzy `copyEntities`, bo przepina powiązania.
 - Wymiar pamięta obiekty, na których stoją jego punkty (`links`). W modelu przenosi go ta sama transakcja (`src/document/dimLinks.ts`). Na rzucie robi to `Drawing.followViews` poza historią cofania, bo linie rzutów też są poza nią.
+- Dane obrazu (`Picture`) są wspólne dla kopii i zapisują się raz. `src/io/pictureFile.ts` usuwa z pliku metadane, w tym miejsce zrobienia zdjęcia, i przygotowuje obraz do PDF. Formaty inne niż PNG i JPEG przerabia przeglądarka (`src/ui/pictures.ts`).
+- Kopia robocza większa niż pamięć `localStorage` przechodzi do IndexedDB (`src/ui/draft.ts`).
 - Edycja bloku (`src/document/blockEdit.ts`) jest częścią stanu rysunku, więc cofanie przechodzi przez jej początek i koniec.
 - Bryła (`solid`) trzyma dokładny kształt, gotową siatkę i macierz położenia. Wyświetlanie, przesuwanie, cofanie i zapis nie potrzebują silnika. Kopie dzielą jeden kształt.
 - Rzut bryły (`view`) mówi tylko, co i skąd widać. Linie liczy silnik, a `Projections` trzyma je pod kluczem z kształtów i położeń, poza historią cofania. `ViewUpdater` przelicza brakujące na otwartym arkuszu oraz przed zapisem i wydrukiem.
@@ -70,7 +73,7 @@ python scripts/check_dxf.py out/kontrola.dxf out/podglad.png
 python scripts/check_dxf.py out/kontrola.dxf out/arkusz.png Kontrola
 ```
 
-`scripts/make_fixtures.py` tworzy w `ezdxf` pliki, na których testy sprawdzają import.
+`scripts/make_fixtures.py` tworzy w `ezdxf` pliki, na których testy sprawdzają import. `scripts/make_pictures.py` robi to samo dla obrazów w Pillow.
 
 ## Ograniczenia
 
@@ -87,7 +90,9 @@ python scripts/check_dxf.py out/kontrola.dxf out/arkusz.png Kontrola
 - Wymiary i wzory linii mają w każdym rzucie tę samą wielkość na papierze. DXF tego nie zapisze: w innych programach wymiary mają wielkość z modelu.
 - Wymiary wstawia się w modelu albo na rzutach brył. Rzuty modelu są prostokątne i nieobrócone.
 - DXF sprawdzono na 3191 publicznych plikach (LibreDWG, LibreCAD, QCAD, ezdxf i inne) i w `ezdxf`, a nie w samym AutoCAD-zie.
-- Import pomija obrazy, bryły ACIS (3DSOLID), regiony, maski (WIPEOUT), tolerancje geometryczne i obiekty nakładek. Program wypisuje, co pominął. Binarnego DXF nie czyta.
+- DXF trzyma obrazy w osobnych plikach. Program zapisuje je razem jako ZIP, a przy otwieraniu samego DXF mówi, których brakuje. Nie czyta plików TIFF; pasuje za to ten sam obraz zapisany jako PNG albo JPEG. Przycięte obrazy wczytuje w całości.
+- Obrazy leżą zawsze pod rysunkiem, a w widoku 3D widać tylko ich obrys. Na ekranie mają najwyżej 4096 pikseli, w pliku i PDF pełną rozdzielczość. Podkładów PDF jeszcze nie ma.
+- Import pomija bryły ACIS (3DSOLID), regiony, maski (WIPEOUT), tolerancje geometryczne i obiekty nakładek. Program wypisuje, co pominął. Binarnego DXF nie czyta.
 - Linie konstrukcyjne (XLINE, RAY) po wczytaniu mają długość rysunku, a multilinie, tabele i odnośniki są zwykłymi obiektami.
 - Gdy wymiar w pliku ma inny zapis niż w programie (stopy i cale, tolerancje), zostaje tekst z pliku i nie zmienia się razem z geometrią.
 - Wymiary wczytane z DXF nie są powiązane z obiektami; wiąże je komenda POWIAZ. Do DXF powiązania nie trafiają.

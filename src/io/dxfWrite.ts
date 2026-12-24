@@ -7,10 +7,13 @@ import type { Drawing } from '../document/document';
 import { type Context, explode } from '../document/entity';
 import { interiorPoint, loopSources } from '../document/hatch';
 import { layoutFrame, viewportFactor } from '../document/layout';
+import { baseName, picturesOf } from '../document/pictures';
 import { LINE_SPACING } from '../document/strokeFont';
-import { type BlockDef, DEFAULT_LAYER, type DimEnt, type Entity, type HatchEnt, type Layout, MODEL, type Units, paperMm, paperUnit, type Shape, type SolidEnt } from '../document/types';
+import { type BlockDef, DEFAULT_LAYER, type DimEnt, type Entity, type HatchEnt, type Layout, MODEL, type Units, paperMm, paperUnit, type Shape, type SolidEnt, type ImageEnt, type Picture } from '../document/types';
 import { HATCHES, LINETYPES } from '../render/patterns';
 import { colorToAci } from './aci';
+import { fromBase64 } from './base64';
+import type { ZipEntry } from './zip';
 
 /** Nazwa, pod którą program zapisuje własne dane rozszerzone. */
 export const APP = 'CADLITE';
@@ -31,6 +34,29 @@ export function writeDxf(doc: Drawing): string {
   return new Writer(doc).write();
 }
 
+/** DXF nie przechowuje obrazów, tylko nazwy plików, więc paczka zawiera rysunek i obrazy obok niego. */
+export function dxfPackage(doc: Drawing, name: string): ZipEntry[] {
+  const pictures = [...pictureFiles(doc)].filter(([p]) => p.data).map(([p, file]) => ({ name: file, data: fromBase64(p.data!) }));
+  return [{ name: `${name}.dxf`, data: new TextEncoder().encode(writeDxf(doc)) }, ...pictures];
+}
+
+/** Nazwy plików obrazów: bez polskich liter, bo nie każdy program je odczyta, i bez powtórzeń. */
+function pictureFiles(doc: Drawing): Map<Picture, string> {
+  const out = new Map<Picture, string>();
+  const used = new Set<string>();
+  for (const p of picturesOf(doc)) {
+    // Brakujący plik zachowuje ścieżkę z oryginału, żeby nadal dało się go odnaleźć.
+    if (!p.data) { out.set(p, p.name); continue; }
+    const plain = baseName(p.name).replace(/\.[^.]*$/, '').replace(/ł/g, 'l').replace(/Ł/g, 'L').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w .-]/g, '_').trim() || 'obraz';
+    const ext = p.mime === 'image/png' ? 'png' : 'jpg';
+    let file = `${plain}.${ext}`;
+    for (let n = 2; used.has(file.toLowerCase()); n++) file = `${plain}-${n}.${ext}`;
+    used.add(file.toLowerCase());
+    out.set(p, file);
+  }
+  return out;
+}
+
 class Writer {
   private out: string[] = [];
   private next = 0x100;
@@ -44,6 +70,8 @@ class Writer {
   private readonly dependants = new Map<number, number[]>();
   private readonly siblings = new Map<number, { list: ReadonlyMap<number, Entity>; ctx: Context }>();
   private readonly sheets: SheetOut[];
+  /** Definicje obrazów i ich użycia; każde użycie ma w sekcji OBJECTS swój obiekt pośredni. */
+  private readonly pictures = new Map<Picture, { file: string; def: string; uses: { image: string; reactor: string }[] }>();
 
   constructor(private readonly doc: Drawing) {
     // Każdy plik ma co najmniej jeden arkusz, bo tego oczekują inne programy; pusty przy imporcie pomijamy.
@@ -102,7 +130,13 @@ class Writer {
     for (const s of this.sheets) link(new Map(s.entities.map((e) => [e.id, e])), doc.contextOf(s.layout.id));
 
     this.header();
-    this.g(0, 'SECTION'); this.g(2, 'CLASSES'); this.g(0, 'ENDSEC');
+    for (const [p, file] of pictureFiles(doc)) this.pictures.set(p, { file, def: this.handle(), uses: [] });
+    this.g(0, 'SECTION'); this.g(2, 'CLASSES');
+    // Obrazy nie należą do podstawowych typów DXF, więc plik musi opisać ich klasy.
+    if (this.pictures.size) for (const [name, cls, flags, entity] of [['IMAGE', 'AcDbRasterImage', 2175, 1], ['IMAGEDEF', 'AcDbRasterImageDef', 0, 0], ['IMAGEDEF_REACTOR', 'AcDbRasterImageDefReactor', 1, 0]] as const) {
+      this.g(0, 'CLASS'); this.g(1, name); this.g(2, cls); this.g(3, 'ISM'); this.g(90, flags); this.g(91, 0); this.g(280, 0); this.g(281, entity);
+    }
+    this.g(0, 'ENDSEC');
     this.tables();
     this.blocks();
     this.g(0, 'SECTION'); this.g(2, 'ENTITIES');
@@ -321,6 +355,19 @@ class Writer {
     if (cls) this.g(100, cls);
   }
 
+  private image(e: ImageEnt, owner: string): void {
+    const { def, uses } = this.pictures.get(e.picture)!;
+    const [image, reactor] = [this.handle(), this.handle()];
+    uses.push({ image, reactor });
+    this.known.set(e.id, image);
+    this.common('IMAGE', e, owner, 'AcDbRasterImage');
+    const { w, h } = e.picture;
+    this.g(90, 0); this.pt(10, e.p); this.pt(11, mul(e.u, 1 / w)); this.pt(12, mul(e.v, 1 / h)); this.real(13, w); this.real(23, h);
+    // Widoczny także po obróceniu i z przezroczystością; przycięcie obejmuje cały obraz.
+    this.g(340, def); this.g(70, 1 + 2 + 8); this.g(280, 0); this.g(281, 50); this.g(282, 50); this.g(283, Math.round((e.fade ?? 0) * 100)); this.g(360, reactor);
+    this.g(71, 1); this.g(91, 2); this.real(14, -0.5); this.real(24, -0.5); this.real(14, w - 0.5); this.real(24, h - 0.5);
+  }
+
   /** Bryła jako siatka wielościenna; numery wierzchołków są tam 16-bitowe, więc duża siatka dzieli się na części. */
   private mesh(e: SolidEnt, owner: string): void {
     const { pos, idx } = e.shape;
@@ -411,6 +458,7 @@ class Writer {
         this.real(41, e.sx); this.real(42, e.sy); this.real(43, 1); this.real(50, e.rot / DEG);
         return;
       case 'hatch': this.hatch(e, owner); return;
+      case 'image': this.image(e, owner); return;
       case 'dim': this.dimension(e, owner, space);
     }
   }
@@ -494,7 +542,9 @@ class Writer {
       for (const [k, v] of items) { this.g(3, k); this.g(350, v); }
     };
     const layouts = this.handle();
-    dict(root, '0', [['ACAD_GROUP', group], ['ACAD_LAYOUT', layouts], ['ACAD_PLOTSTYLENAME', styles]]);
+    const images = this.pictures.size ? this.handle() : null;
+    dict(root, '0', [['ACAD_GROUP', group], ...(images ? [['ACAD_IMAGE_DICT', images] as [string, string]] : []), ['ACAD_LAYOUT', layouts], ['ACAD_PLOTSTYLENAME', styles]]);
+    if (images) this.imageDefs(images, root, dict);
     dict(group, root, []);
     dict(layouts, root, [['Model', this.modelLayout], ...this.sheets.map((s): [string, string] => [encode(s.layout.name), s.handle])]);
     this.layoutObject(this.modelLayout, layouts, 'Model', 0, this.sheets[0]!.layout, '*Model_Space', null);
@@ -503,6 +553,19 @@ class Writer {
     this.g(3, 'Normal'); this.g(350, plot); this.g(100, 'AcDbDictionaryWithDefault'); this.g(340, plot);
     this.g(0, 'ACDBPLACEHOLDER'); this.g(5, plot); this.g(330, styles);
     this.g(0, 'ENDSEC');
+  }
+
+  private imageDefs(dictionary: string, root: string, dict: (h: string, owner: string, items: [string, string][]) => void): void {
+    dict(dictionary, root, [...this.pictures.values()].map(({ def }, i): [string, string] => [`Obraz${i + 1}`, def]));
+    for (const [p, { file, def, uses }] of this.pictures) {
+      this.g(0, 'IMAGEDEF'); this.g(5, def);
+      this.g(102, '{ACAD_REACTORS'); this.g(330, dictionary); for (const u of uses) this.g(330, u.reactor); this.g(102, '}');
+      this.g(330, dictionary); this.g(100, 'AcDbRasterImageDef'); this.g(90, 0); this.g(1, encode(file));
+      this.real(10, p.w); this.real(20, p.h); this.real(11, 1 / p.w); this.real(21, 1 / p.w); this.g(280, 1); this.g(281, 0);
+      for (const u of uses) {
+        this.g(0, 'IMAGEDEF_REACTOR'); this.g(5, u.reactor); this.g(330, u.image); this.g(100, 'AcDbRasterImageDefReactor'); this.g(90, 2); this.g(330, u.image);
+      }
+    }
   }
 
   private layoutObject(handle: string, owner: string, name: string, tab: number, size: Layout, block: string, sheet: SheetOut | null): void {

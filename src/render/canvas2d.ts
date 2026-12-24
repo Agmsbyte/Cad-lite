@@ -1,4 +1,6 @@
-import type { Entity } from '../document/types';
+import type { Entity, Picture } from '../document/types';
+import { type Vec, add } from '../geometry/vec';
+import { paintBitmap } from './bitmaps';
 import type { Camera } from './renderer';
 import { legible } from './colors';
 import { type DisplayContext, type Sink, display } from './display';
@@ -6,7 +8,7 @@ import { type DisplayContext, type Sink, display } from './display';
 /** Rysuje obiekty na zwykłym płótnie: podgląd komend i tryb awaryjny bez WebGL2. */
 export function drawOnCanvas(
   g: CanvasRenderingContext2D, view: Camera & { readonly width: number; readonly height: number }, ctx: DisplayContext, entities: Iterable<Entity>,
-  style: { color?: string; fg: string; bg: string; weights?: boolean; width?: number; perMm?: number },
+  style: { color?: string; fg: string; bg: string; weights?: boolean; width?: number; perMm?: number; images?: (p: Picture) => ImageBitmap | null },
 ): void {
   let color = '';
   let width = -1;
@@ -39,7 +41,22 @@ export function drawOnCanvas(
       g.globalAlpha = 1;
     },
   };
-  for (const e of entities) display(e, ctx, { px: 1 / view.scale }, sink);
+  const list = [...entities];
+  // Obrazy leżą pod rysunkiem, więc idą w osobnym przebiegu.
+  const { images } = style;
+  if (images && list.some((e) => e.type === 'image' || e.type === 'insert')) {
+    const at = (p: Vec): Vec => ({ x: x(p.x), y: y(p.y) });
+    const under: Sink = {
+      line() {}, fill() {},
+      image(e) {
+        const b = images(e.picture);
+        const top = add(e.p, e.v);
+        if (b) paintBitmap(g, b, { topLeft: at(top), topRight: at(add(top, e.u)), bottomLeft: at(e.p) }, 1 - (e.fade ?? 0));
+      },
+    };
+    for (const e of list) display(e, ctx, { px: 1 / view.scale }, under);
+  }
+  for (const e of list) display(e, ctx, { px: 1 / view.scale }, sink);
   flush();
   g.restore();
 }

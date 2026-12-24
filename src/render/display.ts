@@ -2,12 +2,12 @@ import earcut from 'earcut';
 import { insideLoops, scanline } from '../geometry/clip';
 import { type Path, arcSteps, bulgeCurve, circle, flatten, flattenPath, pathCurves, pointAt, seg, tangentAt } from '../geometry/curves';
 import { intersect } from '../geometry/intersect';
-import { type Vec, dist, v } from '../geometry/vec';
+import { type Vec, dist, lerp, v } from '../geometry/vec';
 import { dimShape } from '../document/dimension';
-import { type Context, arcCurve, ellipsePoints, insertMatrix, transform, viewportCorners } from '../document/entity';
+import { type Context, arcCurve, ellipsePoints, insertMatrix, transform, viewportCorners, imageCorners } from '../document/entity';
 import { topCurves } from '../document/solid';
-import { textBox, textStrokes } from '../document/strokeFont';
-import { type Color, DEFAULT_LAYER, type Entity, type HatchEnt, type Layer, type Linetype, paperUnit } from '../document/types';
+import { textBox, textStrokes, textWidth } from '../document/strokeFont';
+import { type Color, DEFAULT_LAYER, type Entity, type HatchEnt, type Layer, type Linetype, paperUnit, type ImageEnt, type TextEnt } from '../document/types';
 import { HATCHES, LINETYPES } from './patterns';
 
 export interface Style { color: Color; weight: number; print: boolean }
@@ -17,6 +17,8 @@ export interface Sink {
   line(ax: number, ay: number, bx: number, by: number, style: Style): void;
   /** Trójkąty: x, y, x, y, … oraz indeksy. faint oznacza zastępcze wypełnienie gęstego kreskowania. */
   fill(coords: number[], indices: number[], style: Style, faint: boolean): void;
+  /** Obraz rozpięty od rogu p na wektorach u i v; odbiorca bez obrazów widzi sam obrys. */
+  image?(e: Pick<ImageEnt, 'picture' | 'p' | 'u' | 'v' | 'fade'>, style: Style): void;
 }
 
 export interface DisplayOptions {
@@ -101,6 +103,20 @@ export function display(e: Entity, ctx: DisplayContext, opt: DisplayOptions, sin
       const q = viewportCorners(e);
       const look = e.border ? style : { ...style, color: '#a29b95', weight: 0 };
       q.forEach((p, i) => { const n = q[(i + 1) % 4]!; sink.line(p.x, p.y, n.x, n.y, look); });
+      return false;
+    }
+    case 'image': {
+      if (e.picture.data) sink.image?.(e, style);
+      // Obrys pokazuje granice i daje się wskazać, ale nie trafia na wydruk (print: false).
+      const q = imageCorners(e);
+      const look = { color: '#a29b95', weight: 0, print: false };
+      q.forEach((p, i) => { const n = q[(i + 1) % 4]!; sink.line(p.x, p.y, n.x, n.y, look); });
+      if (!e.picture.data) {
+        // Brakujący plik: przekreślone pole z jego nazwą.
+        for (const [a, b] of [[q[0], q[2]], [q[1], q[3]]] as const) sink.line(a.x, a.y, b.x, b.y, look);
+        const h = Math.min(dist(q[0], q[3]) / 8, dist(q[0], q[1]) / Math.max(textWidth(e.picture.name), 1));
+        if (h > 0) for (const s of textStrokes({ type: 'text', p: lerp(q[0], q[2], 0.5), text: e.picture.name, h, rot: 0, ha: 'center', va: 'middle' } as TextEnt)) for (let i = 1; i < s.length; i++) sink.line(s[i - 1]!.x, s[i - 1]!.y, s[i]!.x, s[i]!.y, look);
+      }
       return false;
     }
     case 'view': {

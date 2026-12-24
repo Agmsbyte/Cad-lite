@@ -110,6 +110,21 @@ export interface Shape {
 }
 export interface SolidEnt extends Common { readonly type: 'solid'; readonly shape: Shape; readonly m: Mat3D }
 
+/** Dane obrazu, wspólne dla kopii; plik zapisuje je raz. */
+export interface Picture {
+  readonly name: string; readonly mime: 'image/png' | 'image/jpeg';
+  /** Plik w base64; null = znamy tylko nazwę, np. z DXF, który trzyma obrazy osobno. */
+  readonly data: string | null;
+  /** Rozmiar w pikselach. */
+  readonly w: number; readonly h: number;
+}
+/** Obraz rozpięty na wektorach: p to lewy dolny róg, u jego szerokość, v wysokość. Leży zawsze pod rysunkiem. */
+export interface ImageEnt extends Common {
+  readonly type: 'image'; readonly picture: Picture; readonly p: Vec; readonly u: Vec; readonly v: Vec;
+  /** Wyblaknięcie podkładu od 0 do 0,95; brak = pełny kolor. */
+  readonly fade?: number;
+}
+
 /** Bryły widziane z jednej strony, w jednostkach modelu na płaszczyźnie rzutu. Osie bez wysunięcia poza kształt. */
 export interface Projection {
   readonly visible: readonly Curve[]; readonly hidden: readonly Curve[]; readonly axes: readonly Curve[];
@@ -144,7 +159,7 @@ export interface ViewEnt extends Common {
 
 export type Entity =
   | LineEnt | PolylineEnt | CircleEnt | ArcEnt | EllipseEnt | PointEnt
-  | TextEnt | HatchEnt | DimEnt | InsertEnt | ViewportEnt | SolidEnt | ViewEnt;
+  | TextEnt | HatchEnt | DimEnt | InsertEnt | ViewportEnt | SolidEnt | ViewEnt | ImageEnt;
 export type EntityType = Entity['type'];
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;

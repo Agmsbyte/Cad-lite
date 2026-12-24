@@ -8,10 +8,12 @@ import { flipSection } from '../document/viewSet';
 import { box3, solidSize } from '../document/solid';
 import { mul3, shift3 } from '../geometry/mat3d';
 import { PAPERS, SCALES, fitModel, paperName, resizeLayout, scaleLabel } from '../document/layout';
-import { measure } from '../document/entity';
+import { measure, transform } from '../document/entity';
+import { baseName } from '../document/pictures';
 import type { View } from '../interaction/view';
-import { DEFAULT_LAYER, type BlockDef, type Entity, type InsertEnt, type Layer, type Layout, MODEL, type Settings, type Units, type ViewEnt } from '../document/types';
-import { DEG, dist } from '../geometry/vec';
+import { DEFAULT_LAYER, type BlockDef, type Entity, type ImageEnt, type InsertEnt, type Layer, type Layout, MODEL, type Settings, type Units, type ViewEnt } from '../document/types';
+import { rotation, scaling } from '../geometry/mat';
+import { DEG, angleOf, dist } from '../geometry/vec';
 import type { CommandManager, Selection } from '../interaction/command';
 import { HATCHES, LINETYPES, WEIGHTS } from '../render/patterns';
 import { $, h, icon } from './dom';
@@ -19,7 +21,7 @@ import { ICONS } from './icons';
 
 const TYPE_NAMES: Record<Entity['type'], string> = {
   solid: 'Bryła', line: 'Linia', polyline: 'Polilinia', circle: 'Okrąg', arc: 'Łuk', ellipse: 'Elipsa', point: 'Punkt',
-  text: 'Tekst', hatch: 'Kreskowanie', dim: 'Wymiar', insert: 'Wstawienie bloku', viewport: 'Rzut modelu', view: 'Rzut brył',
+  text: 'Tekst', hatch: 'Kreskowanie', dim: 'Wymiar', insert: 'Wstawienie bloku', viewport: 'Rzut modelu', view: 'Rzut brył', image: 'Obraz',
 };
 const VARIES = '*różne*';
 
@@ -33,6 +35,8 @@ export interface PanelHost {
   plot(): void;
   removeSheet(id: number): void;
   copySheet(id: number): void;
+  /** Otwiera wybór pliku, który zastąpi ten obraz. */
+  pickPicture(e: ImageEnt): void;
 }
 
 /** Prawy panel: właściwości zaznaczenia (albo rysunku), warstwy i bloki. */
@@ -233,6 +237,24 @@ export class Panel {
         ...row('Bryły', e.sources ? `wybrane (${e.sources.length})` : 'wszystkie'),
         ...(this.doc.views.skipped(e) ? row('Pominięto', `siatki: ${this.doc.views.skipped(e)}`) : []),
       ];
+      case 'image': {
+        const width = dist({ x: 0, y: 0 }, e.u);
+        const height = dist({ x: 0, y: 0 }, e.v);
+        const editable = this.doc.isEditable(e);
+        const resize = (k: number) => k > 0 && Number.isFinite(k) && put(transform(e, scaling(k, undefined, e.p)));
+        return [
+          ...row('Plik', baseName(e.picture.name)),
+          ...row(e.picture.data ? 'Piksele' : 'Stan', e.picture.data ? `${e.picture.w} × ${e.picture.h}` : 'brak pliku'),
+          ...xy('p-p', 'Róg', e.p, (p) => put({ ...e, p })),
+          ...this.number('p-w', 'Szerokość', width, (n) => resize(n / width), { min: 0 }),
+          ...this.number('p-h', 'Wysokość', height, (n) => resize(n / height), { min: 0 }),
+          ...this.number('p-rot', 'Obrót [°]', angleOf(e.u) / DEG, (a) => put(transform(e, rotation(a * DEG - angleOf(e.u), e.p)))),
+          ...this.choice('p-fade', 'Wyblaknięcie', String(Math.round((e.fade ?? 0) * 100)), [...new Set([0, 25, 50, 75, Math.round((e.fade ?? 0) * 100)])].sort((a, b) => a - b).map((n) => [String(n), n ? `${n}%` : 'Brak'] as const), (s) => { const { fade: _, ...rest } = e; put(Number(s) ? { ...rest, fade: Number(s) / 100 } : rest); }),
+          h('div', { class: 'buttons wide' },
+            h('button', { type: 'button', class: `btn${e.picture.data ? '' : ' main'}`, disabled: !editable, onclick: () => this.host.pickPicture(e) }, e.picture.data ? 'Zamień plik' : 'Wskaż plik'),
+            h('button', { type: 'button', class: 'btn', disabled: !editable, title: 'Wskaż na obrazie znany wymiar i podaj jego prawdziwą długość', onclick: () => this.cad.run('IMAGESCALE') }, 'Skaluj według wymiaru')),
+        ];
+      }
       case 'point': return xy('p-p', 'Punkt', e.p, (p) => put({ ...e, p }));
     }
   }

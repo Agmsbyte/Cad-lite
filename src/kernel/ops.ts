@@ -3,6 +3,7 @@ import { type Frame, dot3, project } from '../document/looks';
 import type { Projection, Shape } from '../document/types';
 import { type Arc, type Curve, type Path, arc, flatten, isFull, pathCurves, pointAt, reversed, seg, signedArea } from '../geometry/curves';
 import { tidy } from '../geometry/tidy';
+import { fromBase64, toBase64 } from '../io/base64';
 import { type Mat3D, type Vec3, isSimilarity3 } from '../geometry/mat3d';
 import { allRegions } from '../geometry/region';
 import { type Vec, TAU, angleOf, cross, dist, sub } from '../geometry/vec';
@@ -174,7 +175,7 @@ class Runner {
     const { oc, s } = this;
     const shape = s.use(new oc.TopoDS_Shape());
     try {
-      oc.FS.writeFile('/in.bin', Uint8Array.from(atob(brep), (c) => c.charCodeAt(0)));
+      oc.FS.writeFile('/in.bin', fromBase64(brep));
       if (!oc.BinTools.Read(shape, '/in.bin', this.progress()) || shape.IsNull()) throw new Error('pusty');
     } catch { throw new KernelError('Zapisany kształt bryły jest uszkodzony'); }
     return shape;
@@ -186,12 +187,10 @@ class Runner {
     // Zapis przed siatką: plik rysunku nie potrzebuje jej drugi raz.
     oc.BinTools.Write(shape, '/out.bin', this.progress());
     const bytes = oc.FS.readFile('/out.bin');
-    let text = '';
-    for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
     const [v, a] = [this.s.use(new oc.GProp_GProps()), this.s.use(new oc.GProp_GProps())];
     oc.BRepGProp.VolumeProperties(shape, v, false, false, false);
     oc.BRepGProp.SurfaceProperties(shape, a, false, false);
-    return { brep: btoa(text), ...this.mesh(shape), volume: Math.abs(v.Mass()), area: a.Mass() };
+    return { brep: toBase64(bytes), ...this.mesh(shape), volume: Math.abs(v.Mass()), area: a.Mass() };
   }
 
   private mesh(shape: TopoDS_Shape): Omit<Shape, 'brep'> {

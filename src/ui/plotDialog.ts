@@ -4,6 +4,7 @@ import { PAPERS, SCALES, paperName, scaleLabel } from '../document/layout';
 import { MODEL } from '../document/types';
 import { type Page, type PlotOptions, fitScale, layoutPage, sheetPage, writePdf } from '../io/plot';
 import type { View } from '../interaction/view';
+import { Bitmaps, paintBitmap } from '../render/bitmaps';
 import { $, h } from './dom';
 import { saveFile } from './files';
 
@@ -12,7 +13,7 @@ export const today = (): string => { const d = new Date(); return `${d.getFullYe
 const memory = { paper: 'A3', landscape: true, mono: false, frame: true, author: '', area: 'all' };
 
 /** Rysuje stronę wydruku na płótnie podglądu. */
-function drawPage(canvas: HTMLCanvasElement, page: Page): void {
+function drawPage(canvas: HTMLCanvasElement, page: Page, bitmaps: Bitmaps): void {
   const w = 1100;
   const k = w / page.width;
   canvas.width = w;
@@ -22,6 +23,17 @@ function drawPage(canvas: HTMLCanvasElement, page: Page): void {
   g.fillRect(0, 0, canvas.width, canvas.height);
   g.lineCap = 'round';
   const y = (n: number) => (page.height - n) * k;
+  for (const { picture, m, clip, fade } of page.images) {
+    const b = bitmaps.get(picture);
+    if (!b) continue;
+    const at = (s: number, t: number) => ({ x: (m[0] * s + m[2] * t + m[4]) * k, y: y(m[1] * s + m[3] * t + m[5]) });
+    g.save();
+    g.beginPath();
+    g.rect(clip.minX * k, y(clip.maxY), (clip.maxX - clip.minX) * k, (clip.maxY - clip.minY) * k);
+    g.clip();
+    paintBitmap(g, b, { topLeft: at(0, 1), topRight: at(1, 1), bottomLeft: at(0, 0) }, 1 - fade);
+    g.restore();
+  }
   for (const f of page.fills) {
     g.fillStyle = f.color;
     g.beginPath();
@@ -43,6 +55,8 @@ export function openPlot(doc: Drawing, view: View, title: string, say: (m: strin
   const canvas = h('canvas', { role: 'img', 'aria-label': 'Podgląd strony' });
   const info = h('p', {});
   let scale = 0;
+  const bitmaps = new Bitmaps(() => draw());
+  box.addEventListener('close', () => bitmaps.close(), { once: true });
 
   const options = (): PlotOptions => {
     const ext = doc.extents(MODEL);
@@ -64,7 +78,7 @@ export function openPlot(doc: Drawing, view: View, title: string, say: (m: strin
   const draw = (): void => {
     const o = options();
     const page = layoutPage(doc, o);
-    drawPage(canvas, page);
+    drawPage(canvas, page, bitmaps);
     info.textContent = `${o.paper} ${o.landscape ? 'poziomo' : 'pionowo'}, ${page.width} × ${page.height} mm, skala ${scaleLabel(o.scale)}`;
   };
 
@@ -104,8 +118,10 @@ export function openSheetPlot(doc: Drawing, title: string, say: (m: string) => v
   const canvas = h('canvas', { role: 'img', 'aria-label': 'Podgląd arkusza' });
   const info = h('p', {});
   let all = false;
+  const bitmaps = new Bitmaps(() => draw());
+  box.addEventListener('close', () => bitmaps.close(), { once: true });
   const draw = () => {
-    drawPage(canvas, sheetPage(doc, layout, memory.mono));
+    drawPage(canvas, sheetPage(doc, layout, memory.mono), bitmaps);
     info.textContent = `${layout.name}: ${paperName(layout.width, layout.height)}, ${layout.width} × ${layout.height} mm${all ? `. Plik będzie miał stron: ${list.length}` : ''}`;
   };
   const which = h('select', { id: 'sp-which', onchange: () => { all = which.value === 'all'; draw(); } }, h('option', { value: 'one' }, layout.name), h('option', { value: 'all' }, `Wszystkie arkusze (${list.length})`));

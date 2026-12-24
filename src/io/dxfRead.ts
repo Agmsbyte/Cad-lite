@@ -8,7 +8,7 @@ import { type Vec, DEG, TAU, add, angleOf, dist, len, mid, mul, norm, normAngle,
 import { type Context, boundsOf, curvesOf, ellipsePoints, strip, transform } from '../document/entity';
 import { LINE_SPACING } from '../document/strokeFont';
 import {
-  type BlockDef, DEFAULT_LAYER, DEFAULT_SETTINGS, type Draft, type DimEnt, type EllipseEnt, type Entity, type EntityId, type HAlign, type Layer, type Linetype, type Settings, type Sheet, type TextEnt, UNIT_MM, type Units, paperMm,
+  type BlockDef, DEFAULT_LAYER, DEFAULT_SETTINGS, type Draft, type DimEnt, type EllipseEnt, type Entity, type EntityId, type HAlign, type Layer, type Linetype, type Picture, type Settings, type Sheet, type TextEnt, UNIT_MM, type Units, paperMm,
 } from '../document/types';
 import { HATCHES, LINETYPES, WEIGHTS } from '../render/patterns';
 import { aciToColor } from './aci';
@@ -93,6 +93,10 @@ class Reader {
   private readonly textStyles = new Map<string, number>();
   private readonly fontOnly = new Map<string, number>();
   private readonly layoutRecs: Rec[] = [];
+  /** Obraz wskazuje definicję w sekcji OBJECTS, a dopiero ona zna nazwę pliku. */
+  private readonly imageDefs = new Map<string, string>();
+  private readonly imageFrom = new Map<EntityId, string>();
+  private readonly pictures = new Map<string, Picture>();
   private id = 1;
 
   constructor(private readonly text: string) {}
@@ -160,6 +164,9 @@ class Reader {
       }
     }
     if (!sections) throw new Error('To nie jest plik DXF');
+    entities = this.pictured(entities);
+    for (const [name, b] of this.blocks) this.blocks.set(name, { ...b, entities: this.pictured(b.entities) });
+    for (const [name, list] of this.paper) this.paper.set(name, this.pictured(list));
     const settings = this.settings();
     const ctx = { blocks: this.blocks, settings };
     const finish = (list: Entity[]): Entity[] => this.linked(this.bound(this.known(list).map((e) => this.dimText(e, settings)), ctx), ctx);
@@ -370,6 +377,7 @@ class Reader {
           const handle = r.str(5)?.trim().toUpperCase();
           if (handle && !this.byHandle.has(handle)) this.byHandle.set(handle, e.id);
           if (e.type === 'hatch' && r.type === 'HATCH' && r.num(71) === 1) this.hatchFrom.set(e.id, sourceHandles(r.tags));
+          if (e.type === 'image') this.imageFrom.set(e.id, (r.str(340) ?? '').trim().toUpperCase());
           if (e.type === 'viewport') this.windowIds.set(e, r.num(69));
           else if (r.type === 'XLINE' || r.type === 'RAY') this.endless.set(e, r.type === 'RAY' ? 'ray' : 'line');
           else if (e.type === 'dim') this.dimInfo.set(e, { block: (r.str(2) ?? '').trim().toUpperCase(), text: this.dimTextHeight(r) });
@@ -387,7 +395,34 @@ class Reader {
   // ── Arkusze ───────────────────────────────────────────────────────────────
 
   private readObjects(): void {
-    for (let r = this.rec(); r && r.type !== 'ENDSEC' && r.type !== 'EOF'; r = this.rec()) if (r.type === 'LAYOUT') this.layoutRecs.push(r);
+    for (let r = this.rec(); r && r.type !== 'ENDSEC' && r.type !== 'EOF'; r = this.rec()) {
+      if (r.type === 'LAYOUT') this.layoutRecs.push(r);
+      else if (r.type === 'IMAGEDEF') this.imageDefs.set((r.str(5) ?? '').trim().toUpperCase(), decode(r.str(1) ?? ''));
+    }
+  }
+
+  /** Obrazy z tą samą definicją dostają wspólny plik. DXF go nie zawiera, więc na razie znamy tylko nazwę. */
+  private pictured(list: readonly Entity[]): Entity[] {
+    return list.map((e) => {
+      if (e.type !== 'image') return e;
+      const from = this.imageFrom.get(e.id) ?? '';
+      const key = `${from}|${e.picture.w}|${e.picture.h}`;
+      let picture = this.pictures.get(key);
+      if (!picture) this.pictures.set(key, (picture = { ...e.picture, name: this.imageDefs.get(from) || 'obraz' }));
+      return { ...e, picture };
+    });
+  }
+
+  private image(r: Rec): Draft[] {
+    const [w, h] = [r.num(13), r.num(23)];
+    if (!(w > 0 && h > 0)) return [];
+    if (r.num(280) === 1 && r.num(70) & 4) {
+      const [xs, ys] = [14, 24].map((c) => r.tags.filter((t) => t.code === c).map((t) => toNum(t.value, 0))) as [number[], number[]];
+      const whole = Math.min(...xs) <= 0 && Math.min(...ys) <= 0 && Math.max(...xs) >= w - 1 && Math.max(...ys) >= h - 1;
+      if (!whole || r.num(71) === 2) this.notes.add('Przycięte obrazy wczytano w całości');
+    }
+    const fade = Math.min(r.num(283) / 100, 0.95);
+    return [{ type: 'image', picture: { name: '', mime: 'image/png', data: null, w, h }, p: r.pt(10), u: mul(r.pt(11), w), v: mul(r.pt(12), h), ...(fade > 0 && { fade }) }];
   }
 
   private viewport(r: Rec): Draft[] {
@@ -555,6 +590,7 @@ class Reader {
       case 'SPLINE': return this.spline(r);
       case 'HATCH': return this.hatch(r);
       case 'DIMENSION': return this.dimension(r);
+      case 'IMAGE': return this.image(r);
       case 'SOLID': case 'TRACE': {
         const pts = [r.pt(10), r.pt(11), ...(r.has(13) ? [r.pt(13)] : []), r.pt(12)];
         return [{ type: 'hatch', loops: [{ pts, closed: true }], pattern: 'SOLID', scale: 1, angle: 0 }];

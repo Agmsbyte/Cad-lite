@@ -1,4 +1,4 @@
-import { type BlockDef, DEFAULT_LAYER, DEFAULT_SETTINGS, type Entity, type Layer, type Linetype, type Settings, type Shape, type Sheet, type EntityId, type Projection, type ViewEnt } from '../document/types';
+import { type BlockDef, DEFAULT_LAYER, DEFAULT_SETTINGS, type Entity, type Layer, type Linetype, type Settings, type Shape, type Sheet, type EntityId, type Projection, type ViewEnt, type Picture } from '../document/types';
 import { settled } from '../document/blockEdit';
 import { LOOKS } from '../document/looks';
 import type { Drawing } from '../document/document';
@@ -7,9 +7,9 @@ import type { Drawing } from '../document/document';
 export const MAGIC = 'cad-lite';
 /** Program nazywał się wcześniej Kreska; jego pliki mają tę samą budowę i nadal się otwierają. */
 const OLD_MAGIC = 'kreska';
-export const VERSION = 4;
-/** Rysunek bez brył lub bez rzutów zapisuje się w starszej wersji, żeby otwierał się też w starszym programie. */
-const [FLAT_VERSION, SOLID_VERSION] = [2, 3];
+export const VERSION = 5;
+/** Rysunek bez nowszych obiektów zapisuje się w starszej wersji, żeby otwierał się też w starszym programie. */
+const [FLAT_VERSION, SOLID_VERSION, VIEW_VERSION] = [2, 3, 4];
 export const EXTENSION = '.cadlite';
 
 export interface DrawingData { settings: Settings; layers: Layer[]; blocks: BlockDef[]; entities: Entity[]; layouts: Sheet[]; linetypes: Linetype[]; projections?: [EntityId, Projection, true?][] }
@@ -23,6 +23,8 @@ const migrations: Record<number, (raw: Raw) => Raw> = {
   2: (raw) => raw,
   // Wersja 4 dodała rzuty brył na arkuszach.
   3: (raw) => raw,
+  // Wersja 5 dodała obrazy.
+  4: (raw) => raw,
 };
 
 export function snapshot(doc: Drawing): DrawingData {
@@ -41,7 +43,12 @@ export function save(doc: Drawing): string {
   const data = snapshot(doc);
   // Kopie bryły mają wspólny kształt, więc plik zapisuje go raz, a bryły podają jego numer.
   const shapes = new Map<Shape, number>();
+  const pictures = new Map<Picture, number>();
   const pack = (list: readonly Entity[]) => list.map((e) => {
+    if (e.type === 'image') {
+      if (!pictures.has(e.picture)) pictures.set(e.picture, pictures.size);
+      return { ...e, picture: pictures.get(e.picture)! };
+    }
     if (e.type !== 'solid') return e;
     if (!shapes.has(e.shape)) shapes.set(e.shape, shapes.size);
     return { ...e, shape: shapes.get(e.shape)! };
@@ -50,8 +57,11 @@ export function save(doc: Drawing): string {
     ...data, blocks: data.blocks.map((b) => ({ ...b, entities: pack(b.entities) })),
     entities: pack(data.entities), layouts: data.layouts.map((l) => ({ ...l, entities: pack(l.entities) })),
   };
-  const version = data.projections ? VERSION : shapes.size ? SOLID_VERSION : FLAT_VERSION;
-  return JSON.stringify(shapes.size ? { format: MAGIC, version, ...packed, shapes: [...shapes.keys()] } : { format: MAGIC, version, ...data });
+  const version = pictures.size ? VERSION : data.projections ? VIEW_VERSION : shapes.size ? SOLID_VERSION : FLAT_VERSION;
+  return JSON.stringify({
+    format: MAGIC, version, ...(shapes.size || pictures.size ? packed : data),
+    ...(shapes.size && { shapes: [...shapes.keys()] }), ...(pictures.size && { pictures: [...pictures.keys()] }),
+  });
 }
 
 export function parse(text: string): DrawingData {
@@ -65,7 +75,9 @@ export function parse(text: string): DrawingData {
 
   const list = (key: string): Raw[] => (Array.isArray(raw[key]) ? (raw[key] as Raw[]) : []);
   const shapes = (list('shapes') as unknown[]).map((s) => (isShape(s) ? s : null));
-  const unpack = (items: unknown): unknown[] => (items as Raw[]).map((e) => (e?.['type'] === 'solid' ? { ...e, shape: shapes[e['shape'] as number] ?? null } : e));
+  const pictures = (list('pictures') as unknown[]).map((p) => (isPicture(p) ? p : null));
+  const unpack = (items: unknown): unknown[] => (items as Raw[]).map((e) => (e?.['type'] === 'solid' ? { ...e, shape: shapes[e['shape'] as number] ?? null }
+    : e?.['type'] === 'image' ? { ...e, picture: pictures[e['picture'] as number] ?? null } : e));
   const entities = unpack(list('entities')).filter(isEntity);
   const dropped = list('entities').length - entities.length;
   if (dropped) console.warn(`Pominięto uszkodzone obiekty: ${dropped}`);
@@ -107,8 +119,15 @@ function isShape(x: unknown): x is Shape {
     && (s['brep'] === undefined || typeof s['brep'] === 'string') && ['volume', 'area'].every((k) => s[k] === undefined || num(s[k]));
 }
 
+const isPicture = (x: unknown): x is Picture => {
+  const p = x as Raw;
+  return !!p && typeof p['name'] === 'string' && ['image/png', 'image/jpeg'].includes(p['mime'] as string) && (p['data'] === null || (typeof p['data'] === 'string' && /^[A-Za-z0-9+/]+=*$/.test(p['data'])))
+    && ['w', 'h'].every((k) => num(p[k]) && (p[k] as number) > 0);
+};
+
 /** Wymagane pola każdego typu. Plik z zewnątrz nie może wprowadzić do modelu NaN ani braków. */
 const SHAPE: Record<Entity['type'], (e: Raw) => boolean> = {
+  image: (e) => !!e['picture'] && typeof e['picture'] === 'object' && isVec(e['p']) && isVec(e['u']) && isVec(e['v']) && (e['fade'] === undefined || (num(e['fade']) && (e['fade'] as number) >= 0 && (e['fade'] as number) < 1)),
   view: (e) => isVec(e['p']) && isVec(e['o']) && num((e['o'] as Raw)['z']) && num(e['scale']) && (e['scale'] as number) > 0 && Object.hasOwn(LOOKS, e['look'] as string)
     && (e['sources'] === null || (Array.isArray(e['sources']) && e['sources'].every(num))) && typeof e['hidden'] === 'boolean' && typeof e['axes'] === 'boolean' && (e['section'] === undefined || isSection(e['section'])),
   solid: (e) => !!e['shape'] && typeof e['shape'] === 'object' && Array.isArray(e['m']) && e['m'].length === 12 && e['m'].every(num),
