@@ -3,6 +3,7 @@ import { type Vec, dist, v } from '../geometry/vec';
 import type { Drawing, Transaction } from './document';
 import type { Context } from './entity';
 import { copyEntities } from './hatch';
+import { dockPoint } from './parts';
 import { textWidth } from './strokeFont';
 import { type Draft, type HAlign, type Layer, type Layout, type Linetype, MODEL, type Settings, UNIT_MM, type ViewEnt, type ViewportEnt, paperMm } from './types';
 
@@ -124,6 +125,7 @@ export function resizeLayout(doc: Drawing, tx: Transaction, layout: Layout, patc
   const next = { ...layout, ...patch };
   const [from, to] = [layout, next].map((l) => paperArea(l.width, l.height, l.frame)) as [Rect, Rect];
   tx.setLayout(next);
+  for (const e of [...doc.entitiesOf(layout.id).values()]) if (e.type === 'parts' && e.dock) tx.replace({ ...e, p: dockPoint(next, e.cols) });
   const auto = fitModel(doc, from);
   for (const vp of viewportsOf(doc, layout.id)) {
     const fills = Math.abs(vp.w - from.w) < 0.01 && Math.abs(vp.h - from.h) < 0.01 && Math.abs(vp.p.x - from.x - from.w / 2) < 0.01;

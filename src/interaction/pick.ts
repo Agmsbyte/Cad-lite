@@ -8,6 +8,7 @@ import { curvesOf } from '../document/entity';
 import { textBox } from '../document/strokeFont';
 import { dimShape } from '../document/dimension';
 import { leaderShape } from '../document/leader';
+import { partsShape } from '../document/parts';
 import type { Entity, HatchEnt } from '../document/types';
 
 const hatchLoops = (e: HatchEnt, tol: number) => e.loops.map((l) => flattenPath({ ...l, closed: true }, tol));
@@ -23,6 +24,7 @@ export function distanceToEntity(e: Entity, p: Vec, doc: Drawing, r: number): nu
   for (const c of curvesOf(e, doc, r * 0.05)) d = Math.min(d, distanceTo(c, p));
   if (e.type === 'text' && insideLoops(p, [textBox(e)])) return Math.min(d, r * 0.4);
   if (e.type === 'dim' && insideLoops(p, [dimShape(e, doc.settings).textQuad])) return Math.min(d, r * 0.4);
+  if (e.type === 'parts') { const b = partsShape(e, doc.settings).box; if (p.x > b.minX && p.x < b.maxX && p.y > b.minY && p.y < b.maxY) return Math.min(d, r * 0.4); }
   if (e.type === 'leader') { const { quad } = leaderShape(e, doc.settings); if (quad && insideLoops(p, [quad])) return Math.min(d, r * 0.4); }
   // Kreskowanie zawsze przegrywa z linią leżącą pod kursorem.
   if (e.type === 'hatch') return insideLoops(p, hatchLoops(e, r * 0.1)) ? r * 0.99 : Math.max(d, r * 0.99);

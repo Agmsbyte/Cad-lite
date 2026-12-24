@@ -144,3 +144,19 @@ export function textBox(t: TextGeom): [Vec, Vec, Vec, Vec] {
   const at = (x: number, y: number) => v(t.p.x + x * c - y * s, t.p.y + x * s + y * c);
   return [at(x0, y0), at(x0 + w, y0), at(x0 + w, y1), at(x0, y1)];
 }
+
+/** Zawija akapity do szerokości width (w jednostkach rysunku); słowa dłuższe od wiersza zostają całe. */
+export function wrapText(text: string, width: number, h: number, factor: number): string {
+  if (!(width > 0)) return text;
+  const max = (width / (h * factor)) * 1.001;
+  return text.split('\n').flatMap((paragraph) => {
+    const out: string[] = [];
+    let row = '';
+    for (const word of paragraph.split(' ')) {
+      const next = row ? `${row} ${word}` : word;
+      if (row && textWidth(next) > max) { out.push(row); row = word; } else row = next;
+    }
+    out.push(row);
+    return out;
+  }).join('\n');
+}

@@ -5,6 +5,7 @@ import { intersect } from '../geometry/intersect';
 import { type Vec, dist, lerp, v } from '../geometry/vec';
 import { dimShape } from '../document/dimension';
 import { leaderShape } from '../document/leader';
+import { partsShape } from '../document/parts';
 import { type Context, arcCurve, ellipsePoints, insertMatrix, transform, viewportCorners, imageCorners } from '../document/entity';
 import { topCurves } from '../document/solid';
 import { textBox, textStrokes, textWidth } from '../document/strokeFont';
@@ -96,6 +97,14 @@ export function display(e: Entity, ctx: DisplayContext, opt: DisplayOptions, sin
       for (const c of s.curves) plain(flatten(c, tol));
       for (const a of s.arrows) sink.fill(a.flatMap((p) => [p.x, p.y]), [0, 1, 2], style, false);
       drawText(s.text, opt, plain);
+      return true;
+    }
+    case 'parts': {
+      const s = partsShape(e, ctx.settings);
+      for (const l of s.lines) sink.line(l.a.x, l.a.y, l.b.x, l.b.y, { ...style, weight: l.weight });
+      const thin = { ...style, weight: 0.25 };
+      const write = (pts: readonly Vec[]) => { for (let i = 1; i < pts.length; i++) sink.line(pts[i - 1]!.x, pts[i - 1]!.y, pts[i]!.x, pts[i]!.y, thin); };
+      for (const t of s.texts) drawText(t, opt, write);
       return true;
     }
     case 'leader': {

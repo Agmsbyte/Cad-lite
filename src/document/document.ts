@@ -5,6 +5,7 @@ import { type Context, boundsOf } from './entity';
 import { refreshHatches } from './hatch';
 import { followView, refreshDims } from './dimLinks';
 import { followLeader, refreshLeaders } from './leaderLinks';
+import { refreshParts } from './parts';
 import { Projections, type ViewState } from './projection';
 import {
   type BlockDef, DEFAULT_LAYER, DEFAULT_SETTINGS, type Draft, type Entity, type EntityId, type Layer, type Layout, type Linetype, MODEL, type Settings, type Sheet, paperMm,
@@ -254,7 +255,7 @@ export class Drawing {
       else if (w.value) this.setBase(w.value);
     }
     // Definicja bloku lub skala opisu zmienia obrys obiektów, które z nich korzystają.
-    if (!ids) for (const s of [MODEL, ...this.layouts.keys()]) for (const e of this.at(s).entities.values()) if (e.type === 'insert' || e.type === 'dim' || e.type === 'leader') this.at(s).reindex(e, this.contextOf(s));
+    if (!ids) for (const s of [MODEL, ...this.layouts.keys()]) for (const e of this.at(s).entities.values()) if (e.type === 'insert' || e.type === 'dim' || e.type === 'leader' || e.type === 'parts') this.at(s).reindex(e, this.contextOf(s));
     // Rzuty zapisane w tej zmianie mają już swoje wymiary na miejscu: przeniosła je transakcja albo cofnięcie.
     const settled = new Set(writes.flatMap((w) => (w.t === 'entity' ? [w.key] : [])));
     let paper: Set<EntityId> | null = null;
@@ -500,9 +501,12 @@ export class Transaction {
     try { loose = refreshDims(this.doc, this, entities, blocks); } catch (e) { console.warn('Nie udało się odświeżyć wymiarów', e); }
     // Kreskowania mogły się właśnie zmienić, a odnośnik do materiału wskazuje często samo kreskowanie.
     try { free = refreshLeaders(this.doc, this, [...this.changes.values()].filter((c): c is EntityChange => c.t === 'entity'), blocks); } catch (e) { console.warn('Nie udało się odświeżyć odnośników', e); }
+    let notes: string[] = [];
+    try { notes = refreshParts(this.doc, this, [...this.changes.values()].filter((c): c is EntityChange => c.t === 'entity')); } catch (e) { console.warn('Nie udało się odświeżyć wykazu części', e); }
     this.done = true;
     this.finish([...this.changes.values()]);
     if (lost) this.doc.notice(lost === 1 ? 'Kreskowanie straciło powiązanie z obrysem' : `Kreskowania (${lost}) straciły powiązanie z obrysem`);
+    for (const m of notes) this.doc.notice(m);
     const apart = [...Array<Entity['type']>(loose).fill('dim'), ...Array<Entity['type']>(free).fill('leader')];
     if (apart.length) this.doc.notice(`${named(apart)} ${apart.length === 1 ? 'stracił powiązanie z obiektem' : 'straciły powiązanie z obiektami'}`);
   }

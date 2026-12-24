@@ -10,7 +10,7 @@ import { interiorPoint, loopSources } from '../document/hatch';
 import { layoutFrame, viewportFactor } from '../document/layout';
 import { baseName, picturesOf } from '../document/pictures';
 import { LINE_SPACING } from '../document/strokeFont';
-import { type BlockDef, DEFAULT_LAYER, type DimEnt, type Entity, type HatchEnt, type Layout, MODEL, type Units, paperMm, paperUnit, type Shape, type SolidEnt, type ImageEnt, type Picture, type Draft, type LeaderEnt } from '../document/types';
+import { type BlockDef, DEFAULT_LAYER, type DimEnt, type Entity, type HatchEnt, type Layout, MODEL, type Units, paperMm, paperUnit, type Shape, type SolidEnt, type ImageEnt, type Picture, type Draft, type LeaderEnt, type PartsEnt } from '../document/types';
 import { HATCHES, LINETYPES } from '../render/patterns';
 import { colorToAci } from './aci';
 import { fromBase64 } from './base64';
@@ -25,6 +25,8 @@ export const FRAME_MARK = 'RAMKA';
 /** Znaki naszych odnośników: na obiekcie LEADER i na dołożonych do niego kółkach i kropkach. */
 export const LEADER_MARK = 'ODNOSNIK';
 export const LEADER_PART = 'ODNOSNIK-CZESC';
+/** Znak wstawienia, które jest wykazem części; po nim idzie treść wykazu. */
+export const PARTS_MARK = 'WYKAZ';
 export const NO_PLOT = 'Defpoints';
 const INSUNITS: Record<Units, number> = { mm: 4, cm: 5, m: 6, in: 1, ft: 2 };
 /** Dopuszczalne grubości linii w DXF, w setnych milimetra. */
@@ -105,6 +107,7 @@ class Writer {
     let n = 1;
     const collect = (list: Iterable<Entity>, ctx: Context) => {
       for (const e of list) {
+        if (e.type === 'parts') { this.partsBlock(e, ctx); continue; }
         if (e.type !== 'dim') continue;
         const name = `*D${n++}`;
         this.dimNames.set(e, name);
@@ -153,6 +156,29 @@ class Writer {
     this.g(0, 'EOF');
     // Zapas uchwytów znamy dopiero teraz.
     return `${this.out.join('\r\n').replace('@SEED@', this.handle())}\r\n`;
+  }
+
+  /** Wykaz idzie do pliku jako blok z linii i tekstów, więc w każdym programie wygląda tak samo i jest jednym obiektem. */
+  private partsBlock(e: PartsEnt, ctx: Context): void {
+    let k = 1;
+    const taken = (n: string) => [...this.doc.blocks.keys(), ...this.dimBlocks.map((b) => b.name)].some((x) => x.toUpperCase() === n);
+    while (taken(`WYKAZ_${k}`)) k++;
+    const name = `WYKAZ_${k}`;
+    const entities = (explode(e, ctx) ?? []).map((d, i) => ({ ...d, layer: '0', color: null, linetype: null, id: -1 - i }) as Entity);
+    this.dimBlocks.push({ name, def: { name, base: e.p, entities } });
+    this.partsNames.set(e, name);
+  }
+  private readonly partsNames = new Map<PartsEnt, string>();
+
+  private parts(e: PartsEnt, owner: string): void {
+    const { id, layer, color, linetype, weight } = e;
+    this.entity({ id, layer, color, linetype, weight, type: 'insert', block: this.partsNames.get(e)!, p: e.p, sx: 1, sy: 1, rot: 0 }, owner);
+    const { cols, rows, up, dock, size } = e;
+    const data = JSON.stringify({ cols, rows, up, dock, size }).replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+    // Dane rozszerzone jednego obiektu mają limit 16 KB; bardzo długi wykaz wróci jako zwykły blok.
+    if (data.length > 14000) return;
+    this.g(1001, APP); this.g(1000, PARTS_MARK);
+    for (let i = 0; i < data.length; i += 240) this.g(1000, `|${data.slice(i, i + 240)}|`);
   }
 
   private header(): void {
@@ -435,6 +461,7 @@ class Writer {
         for (const p of e.pts) { this.real(10, p.x); this.real(20, p.y); if (p.wide) { this.real(40, p.wide[0]); this.real(41, p.wide[1]); } if (p.bulge) this.real(42, p.bulge); }
         return;
       case 'leader': this.leader(e, owner, space); return;
+      case 'parts': this.parts(e, owner); return;
       case 'text': {
         const lines = e.text.split('\n');
         if (lines.length > 1 || this.known.has(e.id)) {

@@ -1,6 +1,6 @@
 import { type PVertex, curvesToPath, seg } from '../geometry/curves';
 import { type Vec, DEG, add, angleOf, cross, dist, mul, norm, perp, sub } from '../geometry/vec';
-import { textWidth } from '../document/strokeFont';
+import { wrapText } from '../document/strokeFont';
 import type { Draft, HatchLine, Shape } from '../document/types';
 import type { Vec3 } from '../geometry/mat3d';
 
@@ -23,22 +23,6 @@ export function arrowhead(tip: Vec, from: Vec, size: number): Draft[] {
   const back = add(tip, mul(u, size));
   const side = mul(perp(u), size / 6);
   return [{ type: 'hatch', pattern: 'SOLID', scale: 1, angle: 0, loops: [{ closed: true, pts: [tip, add(back, side), sub(back, side)] }] }];
-}
-
-/** Zawija akapity do szerokości width (w jednostkach rysunku); słowa dłuższe od wiersza zostają całe. */
-export function wrapText(text: string, width: number, h: number, factor: number): string {
-  if (!(width > 0)) return text;
-  const max = (width / (h * factor)) * 1.001;
-  return text.split('\n').flatMap((paragraph) => {
-    const out: string[] = [];
-    let row = '';
-    for (const word of paragraph.split(' ')) {
-      const next = row ? `${row} ${word}` : word;
-      if (row && textWidth(next) > max) { out.push(row); row = word; } else row = next;
-    }
-    out.push(row);
-    return out;
-  }).join('\n');
 }
 
 /** Definicja wzoru zapisana w kreskowaniu, sprowadzona do skali 1 i kąta 0. */

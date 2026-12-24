@@ -1,6 +1,7 @@
 import { type Curve, endOf, isFull, pointAt, startOf } from '../geometry/curves';
 import { type Vec, TAU, angleOf, lerp, normAngle, polar, sub } from '../geometry/vec';
 import { type Context, arcCurve, curvesOf, ellipsePoint, imageCorners, insertMatrix, transform, viewportCorners } from './entity';
+import { partsShape } from './parts';
 import { topCurves } from './solid';
 import type { Entity } from './types';
 
@@ -43,6 +44,7 @@ export function fixedPoints(e: Entity, ctx: Context, depth = 0): SnapHit[] {
     case 'image': { const q = imageCorners(e); return [...q.map((p) => hit('end', p)), hit('cen', lerp(q[0], q[2], 0.5))]; }
     case 'point': return [hit('nod', e.p)];
     case 'text': return [hit('nod', e.p)];
+    case 'parts': { const b = partsShape(e, ctx.settings).box; return [[b.minX, b.minY], [b.maxX, b.minY], [b.maxX, b.maxY], [b.minX, b.maxY]].map(([x, y]) => hit('end', { x: x!, y: y! })); }
     case 'leader': return [...e.tips, e.at].map((p) => hit('nod', p));
     case 'dim': return [hit('nod', e.a), hit('nod', e.b)];
     case 'insert': {

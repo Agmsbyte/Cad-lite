@@ -10,7 +10,7 @@ import { type Context, boundsOf, curvesOf, strip, transform } from './entity';
 import type { Entity, EntityId, HatchEnt } from './types';
 
 /** Czy obiekt może ograniczać kreskowanie? */
-export const canBound = (e: Entity): boolean => !['text', 'dim', 'leader', 'hatch', 'point', 'viewport', 'image'].includes(e.type);
+export const canBound = (e: Entity): boolean => !['text', 'dim', 'leader', 'parts', 'hatch', 'point', 'viewport', 'image'].includes(e.type);
 
 interface Outline { loops: Path[]; ids: EntityId[] }
 

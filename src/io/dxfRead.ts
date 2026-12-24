@@ -7,14 +7,15 @@ import { dimLabel, formatNumber } from '../document/dimension';
 import { type Vec, DEG, TAU, add, angleOf, dist, len, mid, mul, norm, normAngle, polar, projectT, lerp, sub } from '../geometry/vec';
 import { type Context, boundsOf, curvesOf, ellipsePoints, strip, transform } from '../document/entity';
 import { leaderShape, leaderSide } from '../document/leader';
-import { LINE_SPACING, textBox } from '../document/strokeFont';
+import { partsShape } from '../document/parts';
+import { LINE_SPACING, textBox, wrapText } from '../document/strokeFont';
 import {
-  type BlockDef, DEFAULT_LAYER, DEFAULT_SETTINGS, type Draft, type DimEnt, type EllipseEnt, type Entity, type EntityId, type HAlign, type Layer, type LeaderEnt, type Linetype, type Picture, type Settings, type Sheet, type TextEnt, UNIT_MM, type Units, paperMm, paperUnit,
+  type BlockDef, DEFAULT_LAYER, DEFAULT_SETTINGS, type Draft, type DimEnt, type EllipseEnt, type Entity, type EntityId, type HAlign, type Layer, type LeaderEnt, type Linetype, type PartsEnt, type Picture, type Settings, type Sheet, type TextEnt, UNIT_MM, type Units, paperMm, paperUnit,
 } from '../document/types';
 import { HATCHES, LINETYPES, WEIGHTS } from '../render/patterns';
 import { aciToColor } from './aci';
-import { type LeaderParts, type Tag, arrowhead, faceEdges, flatDraft, gridFaces, hatchPattern, meshGrid, meshShapes, multileader, multiline, objectAxes, toNum, wrapText } from './dxfParts';
-import { APP, FRAME_MARK, LEADER_MARK, LEADER_PART, NO_PLOT, OLD_APP } from './dxfWrite';
+import { type LeaderParts, type Tag, arrowhead, faceEdges, flatDraft, gridFaces, hatchPattern, meshGrid, meshShapes, multileader, multiline, objectAxes, toNum } from './dxfParts';
+import { APP, FRAME_MARK, LEADER_MARK, LEADER_PART, NO_PLOT, OLD_APP, PARTS_MARK } from './dxfWrite';
 import { Drawing } from '../document/document';
 import { layoutFrame } from '../document/layout';
 import { canBound, confirmed } from '../document/hatch';
@@ -195,17 +196,17 @@ class Reader {
     for (const [name, list] of this.paper) this.paper.set(name, this.pictured(list));
     const settings = this.settings();
     const ctx = { blocks: this.blocks, settings };
-    const finish = (list: Entity[]): Entity[] => this.linked(this.bound(this.leaders(this.known(list), settings).map((e) => this.dimText(e, settings)), ctx), ctx);
+    const finish = (list: Entity[]): Entity[] => this.linked(this.bound(this.leaders(this.parts(this.known(list), settings), settings).map((e) => this.dimText(e, settings)), ctx), ctx);
     entities = finish(entities);
-    for (const [name, b] of this.blocks) this.blocks.set(name, { ...b, entities: this.linked(this.leaders(this.known(b.entities as Entity[]), settings).filter((e) => !this.endless.has(e)).map((e) => this.dimText(e, settings)), ctx) });
+    for (const [name, b] of this.blocks) this.blocks.set(name, { ...b, entities: this.linked(this.leaders(this.parts(this.known(b.entities as Entity[]), settings), settings).filter((e) => !this.endless.has(e)).map((e) => this.dimText(e, settings)), ctx) });
     const paper = { ...settings, units: 'mm' as const, annoScale: 1 };
-    for (const [name, list] of this.paper) this.paper.set(name, this.linked(this.bound(this.leaders(this.known(list), paper).map((e) => this.dimText(e, paper)), ctx), ctx));
+    for (const [name, list] of this.paper) this.paper.set(name, this.linked(this.bound(this.leaders(this.parts(this.known(list), paper), paper).map((e) => this.dimText(e, paper)), ctx), ctx));
     const layouts = this.sheets(settings);
     if (this.kept) this.notes.add(`Przy wymiarach (${this.kept}) został tekst z pliku, bo ma inny zapis niż w programie. Po zmianie rozmiaru popraw go ręcznie`);
     const drawn = [...entities, ...layouts.flatMap((l) => l.entities)];
     // Nieużywane bloki z podkreśleniem to groty strzałek wymiarowych, a nie bloki użytkownika.
     const used = new Set([...drawn, ...[...this.blocks.values()].flatMap((b) => b.entities)].map((e) => (e.type === 'insert' ? e.block : '')));
-    for (const name of [...this.blocks.keys()]) if (name.startsWith('_') && !used.has(name)) this.blocks.delete(name);
+    for (const name of [...this.blocks.keys()]) if ((name.startsWith('_') || this.partsBlocks.has(name)) && !used.has(name)) this.blocks.delete(name);
     const everything = [...drawn, ...[...this.blocks.values()].flatMap((b) => b.entities)];
     for (const e of everything) if (!this.layers.has(e.layer)) this.layers.set(e.layer, { ...DEFAULT_LAYER, name: e.layer });
     if (settings.currentLayer !== NO_PLOT && !everything.some((e) => e.layer === NO_PLOT)) this.layers.delete(NO_PLOT);
@@ -404,6 +405,7 @@ class Reader {
           target.push(e);
           made.push(e.id);
           if (r.str(1001)?.trim() === APP && r.str(1000)?.trim() === FRAME_MARK) this.frames.add(e);
+          if (e.type === 'insert' && r.str(1001)?.trim() === APP && r.str(1000)?.trim() === PARTS_MARK) this.partsData.set(e.id, r.tags.filter((t) => t.code === 1000).slice(1).map((t) => t.value.trim().slice(1, -1)).join(''));
           if (r.str(1001)?.trim() === APP && r.str(1000)?.trim() === LEADER_PART) this.leaderBits.set(e.id, (r.str(1005) ?? '').trim().toUpperCase());
           const handle = r.str(5)?.trim().toUpperCase();
           if (handle && !this.byHandle.has(handle)) this.byHandle.set(handle, e.id);
@@ -648,6 +650,29 @@ class Reader {
       default: return null;
     }
   }
+
+  /** Treść wykazów części zapisana przy wstawieniach ich bloków. */
+  private readonly partsData = new Map<EntityId, string>();
+
+  /** Blok wykazu wraca jako wykaz, o ile nikt nie zmienił go w innym programie. */
+  private parts(list: Entity[], settings: Settings): Entity[] {
+    if (!this.partsData.size) return list;
+    return list.map((e) => {
+      const data = e.type === 'insert' ? this.partsData.get(e.id) : undefined;
+      if (e.type !== 'insert' || !data || e.sx !== 1 || e.sy !== 1 || e.rot) return e;
+      let raw: Partial<PartsEnt>;
+      try { raw = JSON.parse(data) as Partial<PartsEnt>; } catch { return e; }
+      const { id, layer, color, linetype, weight, p } = e;
+      const next = { id, layer, color, linetype, weight, type: 'parts', p, cols: raw.cols, rows: raw.rows, up: raw.up, ...(raw.dock && { dock: true }), ...(raw.size && { size: raw.size }) } as PartsEnt;
+      if (!isEntity(next)) return e;
+      const words = (texts: Iterable<string>) => [...texts].map((t) => t.replace(/\s+/g, ' ')).sort().join('|');
+      const seen = (this.blocks.get(e.block)?.entities ?? []).flatMap((x) => (x.type === 'text' ? [x.text] : []));
+      if (words(seen) !== words(partsShape(next, settings).texts.map((t) => t.text))) return e;
+      this.partsBlocks.add(e.block);
+      return next;
+    });
+  }
+  private readonly partsBlocks = new Set<string>();
 
   /** Zapamiętuje prosty LEADER, żeby po wczytaniu całości złożyć go z opisem w jeden odnośnik. */
   private leaderParts(r: Rec, pts: readonly Vec[], arrow: number): void {

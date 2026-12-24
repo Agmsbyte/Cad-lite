@@ -130,6 +130,21 @@ export interface LeaderEnt extends Common {
   readonly links?: Readonly<Record<number, EntityId>>;
 }
 
+/** Kolumna wykazu; szerokość w milimetrach papieru. */
+export interface PartsCol { readonly title: string; readonly w: number; readonly ha?: 'center' }
+/** Wykaz części: tabela, której pierwsza kolumna to numery pozycji z kółek na rysunku. */
+export interface PartsEnt extends Common {
+  readonly type: 'parts';
+  /** Lewy róg przy nagłówku: dolny, gdy wiersze rosną w górę, a górny, gdy w dół. */
+  readonly p: Vec;
+  readonly cols: readonly PartsCol[];
+  readonly rows: readonly (readonly string[])[];
+  readonly up: boolean;
+  /** Stoi nad tabelką rysunkową i przesuwa się razem z nią po zmianie formatu arkusza. */
+  readonly dock?: true;
+  readonly size?: number;
+}
+
 /** Dane obrazu, wspólne dla kopii; plik zapisuje je raz. */
 export interface Picture {
   readonly name: string; readonly mime: 'image/png' | 'image/jpeg';
@@ -179,7 +194,7 @@ export interface ViewEnt extends Common {
 
 export type Entity =
   | LineEnt | PolylineEnt | CircleEnt | ArcEnt | EllipseEnt | PointEnt
-  | TextEnt | HatchEnt | DimEnt | InsertEnt | ViewportEnt | SolidEnt | ViewEnt | ImageEnt | LeaderEnt;
+  | TextEnt | HatchEnt | DimEnt | InsertEnt | ViewportEnt | SolidEnt | ViewEnt | ImageEnt | LeaderEnt | PartsEnt;
 export type EntityType = Entity['type'];
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;

@@ -3,6 +3,7 @@ import { formatNumber } from '../document/dimension';
 import { insertable } from '../document/blockEdit';
 import { linked } from '../document/dimLinks';
 import { linkedLeader } from '../document/leaderLinks';
+import { dockPoint } from '../document/parts';
 import { attached } from '../document/hatch';
 import { LOOKS } from '../document/looks';
 import { flipSection } from '../document/viewSet';
@@ -12,7 +13,7 @@ import { PAPERS, SCALES, fitModel, paperName, resizeLayout, scaleLabel } from '.
 import { measure, transform } from '../document/entity';
 import { baseName } from '../document/pictures';
 import type { View } from '../interaction/view';
-import { DEFAULT_LAYER, type BlockDef, type Entity, type ImageEnt, type InsertEnt, type Layer, type Layout, MODEL, type Settings, type Units, type ViewEnt } from '../document/types';
+import { DEFAULT_LAYER, type BlockDef, type Entity, type ImageEnt, type InsertEnt, type Layer, type Layout, MODEL, type PartsEnt, type Settings, type Units, type ViewEnt } from '../document/types';
 import { rotation, scaling } from '../geometry/mat';
 import { DEG, angleOf, dist } from '../geometry/vec';
 import type { CommandManager, Selection } from '../interaction/command';
@@ -22,7 +23,7 @@ import { ICONS } from './icons';
 
 const TYPE_NAMES: Record<Entity['type'], string> = {
   solid: 'Bryła', line: 'Linia', polyline: 'Polilinia', circle: 'Okrąg', arc: 'Łuk', ellipse: 'Elipsa', point: 'Punkt',
-  text: 'Tekst', hatch: 'Kreskowanie', dim: 'Wymiar', insert: 'Wstawienie bloku', viewport: 'Rzut modelu', view: 'Rzut brył', image: 'Obraz', leader: 'Odnośnik',
+  text: 'Tekst', hatch: 'Kreskowanie', dim: 'Wymiar', insert: 'Wstawienie bloku', viewport: 'Rzut modelu', view: 'Rzut brył', image: 'Obraz', leader: 'Odnośnik', parts: 'Wykaz części',
 };
 const VARIES = '*różne*';
 
@@ -36,6 +37,7 @@ export interface PanelHost {
   plot(): void;
   removeSheet(id: number): void;
   copySheet(id: number): void;
+  editParts(e: PartsEnt): void;
   /** Otwiera wybór pliku, który zastąpi ten obraz. */
   pickPicture(e: ImageEnt): void;
 }
@@ -184,6 +186,13 @@ export class Panel {
             h('button', { type: 'button', class: 'btn', title: 'Wymiar przestanie podążać za obiektem', onclick: () => { const { links: _, ...rest } = e; put(rest as Entity); } }, 'Odłącz'),
           ]
           : [h('button', { type: 'button', class: 'btn', onclick: () => { const next = linked(this.doc, e); if (next === e) this.say('Punkty wymiaru nie stoją na końcach, środkach ani okręgach obiektów'); else put(next); } }, 'Powiąż z obiektem')])),
+      ];
+      case 'parts': return [
+        ...row('Pozycje', String(e.rows.length)),
+        h('button', { type: 'button', class: 'btn main wide', disabled: !this.doc.isEditable(e), onclick: () => this.host.editParts(e) }, 'Edytuj wykaz'),
+        ...(this.doc.layout ? this.check('p-dock', this.doc.layout.frame ? 'Nad tabelką' : 'W rogu', !!e.dock, (on) => { const { dock: _, ...rest } = e; put(on ? { ...rest, dock: true, up: true, p: dockPoint(this.doc.layout!, e.cols) } : rest); }) : []),
+        ...(e.dock ? [] : [...xy('p-p', 'Róg', e.p, (p) => put({ ...e, p })), ...this.choice('p-up', 'Wiersze', e.up ? 'up' : 'down', [['up', 'W górę, nagłówek na dole'], ['down', 'W dół, nagłówek na górze']], (s) => put({ ...e, up: s === 'up' }))]),
+        ...this.number('p-size', 'Wielkość', e.size ?? 1, (n) => { const { size: _, ...rest } = e; if (n > 0) put(n === 1 ? rest : { ...rest, size: n }); }, { min: 0 }),
       ];
       case 'leader': return [
         ...text('p-text', e.look === 'circle' ? 'Numer' : 'Opis', e.text, (s) => s.trim() && put({ ...e, text: s.trim() })),

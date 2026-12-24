@@ -1,5 +1,6 @@
 import { Drawing } from '../src/document/document';
 import { sampleDrawing } from '../src/document/sample';
+import { PARTS_COLS } from '../src/document/parts';
 import { DEFAULT_LAYER, type Draft } from '../src/document/types';
 import { TAU, v } from '../src/geometry/vec';
 import { addLayout, viewportDraft, viewportsOf } from '../src/document/layout';
@@ -18,6 +19,7 @@ export function fullDrawing(): Drawing {
     { type: 'text', p: v(10, 250), text: 'dwa\nwiersze', h: 5, rot: 0, ha: 'right', va: 'top' },
     { type: 'insert', block: 'Otwor_14', p: v(200, 200), sx: 2, sy: -3, rot: 1 },
     { type: 'dim', kind: 'aligned', a: v(0, 150), b: v(30, 190), at: v(0, 190), text: 'około <>' },
+    { type: 'parts', p: v(-300, 300), up: false, cols: PARTS_COLS, rows: [['1', 'Płyta „żółta” spawana z żebrami usztywniającymi', '2', 'S355', 'PN-EN 10025', ''], ['2', 'Śruba M12×40', '8', '8.8', '', 'ocynk']] },
     { type: 'leader', tips: [v(-100, 200), v(-90, 195)], at: v(-120, 230), text: 'Otwory „Ø14”\nżółte' },
     { type: 'leader', tips: [v(-100, 250)], at: v(-70, 270), text: 'Beton C25/30', look: 'side', end: 'dot' },
     { type: 'leader', tips: [v(-100, 300)], at: v(-70, 320), text: '12', look: 'circle', size: 2 },

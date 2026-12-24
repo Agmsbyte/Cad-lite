@@ -18,7 +18,7 @@ export function edgesNear(doc: Drawing, e: Entity, whole = false): Curve[] {
   const box = whole ? doc.extents() : doc.boxOf(e.id);
   if (!box) return [];
   return doc.search(box)
-    .filter((o) => o.id !== e.id && doc.isVisible(o) && !['text', 'hatch', 'dim', 'leader', 'point', 'viewport', 'image'].includes(o.type))
+    .filter((o) => o.id !== e.id && doc.isVisible(o) && !['text', 'hatch', 'dim', 'leader', 'parts', 'point', 'viewport', 'image'].includes(o.type))
     .flatMap((o) => curvesOf(o, doc, 1e-3));
 }
 
