@@ -22,7 +22,7 @@ i wymaga otwarcia programu ze strony internetowej, bo przeglądarka nie pozwala 
 |---|---|
 | Rysowanie | linia, polilinia z łukami, okrąg, łuk, prostokąt, wielokąt, elipsa, punkt, tekst |
 | Zmiany | przesuń, kopiuj, obróć, skaluj, lustro, utnij, wydłuż, odsuń, zaokrąglij, fazuj, szyk, połącz, rozbij, usuń, uchwyty |
-| Opis | wymiar liniowy, dopasowany, promienia, średnicy, kąta; kreskowanie z wyspami, skojarzone z obrysem; skala opisu |
+| Opis | wymiar liniowy, dopasowany, promienia, średnicy, kąta, skojarzone z obiektami i rzutami; kreskowanie z wyspami, skojarzone z obrysem; skala opisu |
 | Struktura | warstwy (kolor, typ, grubość, widoczność, blokada, druk), bloki z edycją w miejscu, właściwości |
 | Bryły 3D | widok 3D, wyciągnięcie i obrót obrysu, prostopadłościan, walec, kula, suma, różnica, część wspólna, zaokrąglenia i fazy krawędzi, przesuwanie w pionie i obrót w przestrzeni |
 | Rzuty brył | komplet w układzie europejskim na nowym arkuszu, krawędzie niewidoczne, osie, izometria, przekroje z kreskowaniem i oznaczeniem A–A, wymiary w prawdziwym rozmiarze; rzuty zmieniają się razem z bryłą |
@@ -53,6 +53,7 @@ Zasady, których warto pilnować:
 - Komenda to generator: każde `yield` zadaje użytkownikowi pytanie. Nową komendę dopisuje się w `src/commands`.
 - Ekran, podgląd, PDF i DXF korzystają z tych samych funkcji `display` i `dimShape`, więc pokazują to samo.
 - Kreskowanie pamięta obiekty obrysu (`assoc`). `Transaction.commit` przelicza je w tej samej transakcji (`src/document/hatch.ts`), więc cofają się razem z obrysem. Kopie tworzy `copyEntities`, bo przepina powiązania.
+- Wymiar pamięta obiekty, na których stoją jego punkty (`links`). W modelu przenosi go ta sama transakcja (`src/document/dimLinks.ts`). Na rzucie robi to `Drawing.followViews` poza historią cofania, bo linie rzutów też są poza nią.
 - Edycja bloku (`src/document/blockEdit.ts`) jest częścią stanu rysunku, więc cofanie przechodzi przez jej początek i koniec.
 - Bryła (`solid`) trzyma dokładny kształt, gotową siatkę i macierz położenia. Wyświetlanie, przesuwanie, cofanie i zapis nie potrzebują silnika. Kopie dzielą jeden kształt.
 - Rzut bryły (`view`) mówi tylko, co i skąd widać. Linie liczy silnik, a `Projections` trzyma je pod kluczem z kształtów i położeń, poza historią cofania. `ViewUpdater` przelicza brakujące na otwartym arkuszu oraz przed zapisem i wydrukiem.
@@ -78,7 +79,7 @@ python scripts/check_dxf.py out/kontrola.dxf out/arkusz.png Kontrola
 - Zaokrąglenie ma stały promień, a faza jest równa z obu stron krawędzi. Krawędzie brył w bloku zmienia się w edycji bloku. W rzucie modelu bryła jest obrysem widzianym z góry; rzuty z ukrytymi liniami daje komenda RZUTY.
 - Rzuty brył nie pokazują linii przenikania brył, których nie połączono.
 - Przekrój tnie całą bryłę jedną płaszczyzną: nie ma przekrojów stopniowych, półprzekrojów ani wyrwań. Kreskuje wszystkie przecięte części, także śruby i żebra. Przekroju nie poprowadzi się przez inny przekrój ani przez izometrię. Siatki z DXF są w nich pomijane.
-- Wymiary na rzucie pokazują rozmiar z chwili wstawienia. Po zmianie bryły trzeba je przesunąć.
+- Gdy bryła mocno urośnie, rzuty mogą na siebie zajść: program nie rozsuwa ich ani nie zmienia skali sam.
 - W DXF rzuty brył są zwykłymi liniami i łukami.
 - Do DXF bryły trafiają jako siatki. Dokładny kształt zachowują STEP i `.cadlite`. Siatki z DXF można oglądać i przesuwać, ale nie składać.
 - STEP wczytuje kształty bez nazw i kolorów. Zapis sprawdzono odczytem w Open CASCADE, a nie w innych programach.
@@ -89,6 +90,8 @@ python scripts/check_dxf.py out/kontrola.dxf out/arkusz.png Kontrola
 - Import pomija obrazy, bryły ACIS (3DSOLID), regiony, maski (WIPEOUT), tolerancje geometryczne i obiekty nakładek. Program wypisuje, co pominął. Binarnego DXF nie czyta.
 - Linie konstrukcyjne (XLINE, RAY) po wczytaniu mają długość rysunku, a multilinie, tabele i odnośniki są zwykłymi obiektami.
 - Gdy wymiar w pliku ma inny zapis niż w programie (stopy i cale, tolerancje), zostaje tekst z pliku i nie zmienia się razem z geometrią.
+- Wymiary wczytane z DXF nie są powiązane z obiektami; wiąże je komenda POWIAZ. Do DXF powiązania nie trafiają.
+- Wymiar wiąże się z końcami, środkami, kwadrantami i okręgami, a nie z dowolnym punktem na linii ani z przecięciem dwóch obiektów. Gdy bryła zmieni się nie do poznania, wymiar na rzucie może trafić w inny punkt tego samego rodzaju.
 - Splajny z DXF zamieniają się na polilinie.
 - Kreskowanie podąża za obrysem po zakończeniu komendy, a nie w trakcie przeciągania. Kreskowania z DXF, które mają kilka rozłącznych pól albo omijają ramkę tekstu, wczytują się bez powiązania. Obrys z krzywych (elipsy, bloki rozciągnięte) jest przybliżony odcinkami.
 - Rozciągnięty blok (różne skale X i Y) pokazuje się podczas edycji bez zniekształcenia. Punktu bazowego i nazwy bloku nie da się zmienić.

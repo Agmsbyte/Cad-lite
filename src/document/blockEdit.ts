@@ -73,7 +73,8 @@ function rebuilt(doc: Drawing, s: BlockSession): BlockDef {
       // Obiekt zachowuje swój identyfikator w bloku, żeby kreskowania nadal trafiały w swój obrys.
       const inBlock = (id: EntityId) => s.source.get(id)?.original.id ?? id;
       const next = transform(e, back);
-      return { ...next, id: inBlock(e.id), ...(next.type === 'hatch' && next.assoc && { assoc: next.assoc.map(inBlock) }) };
+      return { ...next, id: inBlock(e.id), ...(next.type === 'hatch' && next.assoc && { assoc: next.assoc.map(inBlock) }),
+        ...(next.type === 'dim' && next.links && { links: Object.fromEntries(Object.entries(next.links).map(([k, id]) => [k, inBlock(id)])) }) };
     }),
   };
 }

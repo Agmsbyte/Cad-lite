@@ -67,7 +67,10 @@ export interface DimEnt extends Common {
   readonly size?: number;
   /** Mnożnik mierzonej długości, np. 0,5 dla szczegółu narysowanego dwa razy większego. */
   readonly factor?: number;
+  /** Obiekty, z którymi wędrują punkty wymiaru. */
+  readonly links?: DimLinks;
 }
+export type DimLinks = Readonly<Partial<Record<'a' | 'b' | 'c', EntityId>>>;
 export interface InsertEnt extends Common {
   readonly type: 'insert'; readonly block: string; readonly p: Vec;
   readonly sx: number; readonly sy: number; readonly rot: number;

@@ -3,10 +3,11 @@ import type { BBox } from '../geometry/bbox';
 import type { BlockSession } from './blockEdit';
 import { type Context, boundsOf } from './entity';
 import { refreshHatches } from './hatch';
-import { Projections } from './projection';
+import { followView, refreshDims } from './dimLinks';
+import { Projections, type ViewState } from './projection';
 import {
   type BlockDef, DEFAULT_LAYER, DEFAULT_SETTINGS, type Draft, type Entity, type EntityId, type Layer, type Layout, type Linetype, MODEL, type Settings, type Sheet, paperMm,
-type Projection } from './types';
+type Projection, type DimEnt, type ViewEnt } from './types';
 
 /** Jedna zmiana rekordu: brak before = dodanie, brak after = usunięcie. */
 export interface EntityChange { t: 'entity'; key: EntityId; space: number; before?: Entity; after?: Entity }
@@ -39,7 +40,7 @@ class Space {
   readonly entities = new Map<EntityId, Entity>();
   readonly items = new Map<EntityId, Item>();
   readonly index = new RBush<Item>(16);
-  /** Obiekt obrysu → kreskowania, które od niego zależą. */
+  /** Obiekt → kreskowania i wymiary, które od niego zależą. */
   readonly links = new Map<EntityId, Set<EntityId>>();
 
   put(id: EntityId, e: Entity | undefined, ctx: Context): void {
@@ -49,8 +50,9 @@ class Space {
   }
 
   private link(e: Entity | undefined, on: boolean): void {
-    if (e?.type !== 'hatch' || !e.assoc) return;
-    for (const id of e.assoc) {
+    const ids = e?.type === 'hatch' ? e.assoc : e?.type === 'dim' && e.links ? new Set(Object.values(e.links)) : undefined;
+    if (!e || !ids) return;
+    for (const id of ids) {
       const set = this.links.get(id);
       if (on) { if (set) set.add(e.id); else this.links.set(id, new Set([e.id])); }
       else if (set) { set.delete(e.id); if (!set.size) this.links.delete(id); }
@@ -158,8 +160,8 @@ export class Drawing {
     for (const id of this.layouts.keys()) yield* this.at(id).entities.values();
   }
   get spaces(): number[] { return [MODEL, ...this.layouts.keys()]; }
-  /** Kreskowania zależne od obiektu i wszystkie obiekty, od których coś zależy. */
-  hatchesOf(space: number, id: EntityId): Iterable<EntityId> { return this.at(space).links.get(id) ?? []; }
+  /** Kreskowania i wymiary zależne od obiektu oraz wszystkie obiekty, od których coś zależy. */
+  dependantsOf(space: number, id: EntityId): Iterable<EntityId> { return this.at(space).links.get(id) ?? []; }
   boundaries(space: number): Iterable<EntityId> { return this.at(space).links.keys(); }
   get isEmpty(): boolean { return !this.model.entities.size && !this.layouts.size; }
   spaceOf(id: EntityId): number | null {
@@ -230,7 +232,10 @@ export class Drawing {
     let ids: Set<EntityId> | null = new Set();
     let touched: number | null = null;
     // Rzut i przekrój, który przez niego prowadzi, rysują się nawzajem.
-    const views = writes.some((w) => w.t === 'entity' && (w.value?.type === 'view' || this.at(w.space).entities.get(w.key)?.type === 'view'));
+    const about = (types: readonly Entity['type'][]) => writes.some((w) => w.t === 'entity' && [w.value, this.at(w.space).entities.get(w.key)].some((e) => e && types.includes(e.type)));
+    const views = about(['view']);
+    // Rzuty pokazują bryły, także te w blokach; zwykłe linie modelu ich nie obchodzą.
+    const solids = writes.some((w) => w.t !== 'entity') || about(['solid', 'insert']);
     for (const w of writes) {
       if (w.t === 'entity') {
         this.at(w.space).put(w.key, w.value, this.contextOf(w.space));
@@ -249,10 +254,17 @@ export class Drawing {
     }
     // Definicja bloku lub skala opisu zmienia obrys obiektów, które z nich korzystają.
     if (!ids) for (const s of [MODEL, ...this.layouts.keys()]) for (const e of this.at(s).entities.values()) if (e.type === 'insert' || e.type === 'dim') this.at(s).reindex(e, this.contextOf(s));
-    if (writes.some((w) => w.t !== 'entity' || w.space === MODEL)) { this.views.touch(); this.reindexViews(); }
-    else if (views) { this.views.touchSheets(); for (const id of this.reindexViews()) ids?.add(id); }
+    // Rzuty zapisane w tej zmianie mają już swoje wymiary na miejscu: przeniosła je transakcja albo cofnięcie.
+    const settled = new Set(writes.flatMap((w) => (w.t === 'entity' ? [w.key] : [])));
+    let paper: Set<EntityId> | null = null;
+    if (solids || views) {
+      if (solids) this.views.touch(); else this.views.touchSheets();
+      const [drawn, moved] = [this.reindexViews(), this.followViews(settled)];
+      if (views) for (const id of [...drawn, ...moved]) ids?.add(id); else paper = moved;
+    }
     if (this.space !== MODEL && !this.layouts.has(this.space)) this.switchTo(MODEL);
     this.emit({ ids, space: touched ?? this.space });
+    if (paper?.size && ids && this.space !== MODEL) this.emit({ ids: paper, space: this.space });
   }
 
   private reindexViews(): Set<EntityId> {
@@ -261,14 +273,54 @@ export class Drawing {
     return ids;
   }
   /** Silnik policzył nowe linie: rysunek jest ten sam, zmienia się tylko to, co widać. */
-  refreshViews(): void { const ids = this.reindexViews(); if (ids.size) this.emit({ ids, space: this.space }); }
+  refreshViews(): void {
+    const ids = this.reindexViews();
+    for (const id of this.followViews(new Set())) ids.add(id);
+    if (ids.size) this.emit({ ids, space: this.space });
+  }
+
+  /**
+   * Przenosi wymiary za rzutami, które wyglądają inaczej niż ostatnio. Linie rzutów są poza historią, więc i ta zmiana jest poza nią:
+   * po cofnięciu zmiany bryły rzut wraca do starych linii, a wymiary razem z nim. Zwraca przestawione obiekty otwartej zakładki.
+   */
+  private followViews(settled: ReadonlySet<EntityId>): Set<EntityId> {
+    const moved = new Set<EntityId>();
+    const alive = new Set<EntityId>();
+    let stuck = 0;
+    for (const s of this.layouts.keys()) for (const e of [...this.at(s).entities.values()]) {
+      if (e.type !== 'view') continue;
+      alive.add(e.id);
+      const now = this.views.state(e);
+      const old = this.seen.get(e.id);
+      this.seen.set(e.id, now);
+      if (!old?.from || !now.from || settled.has(e.id) || (old.from === now.from && old.mm === now.mm && old.e === now.e)) continue;
+      for (const id of [...(this.at(s).links.get(e.id) ?? [])]) {
+        const d = this.at(s).entities.get(id);
+        if (d?.type !== 'dim') continue;
+        // Powrót do linii, z których wymiar wyszedł, oddaje go co do bajta.
+        const past = this.trail.get(d);
+        const { dim, lost } = past && past.from === now.from && past.mm === now.mm && past.view === e ? { dim: past.dim, lost: false } : followView(d, e.id, old, now);
+        if (lost) stuck++;
+        if (dim === d) continue;
+        if (!past || past.dim !== dim) this.trail.set(dim, { from: old.from, mm: old.mm, view: old.e, dim: d });
+        this.at(s).put(id, dim, this.contextOf(s));
+        if (s === this.space) moved.add(id);
+      }
+    }
+    for (const id of this.seen.keys()) if (!alive.has(id)) this.seen.delete(id);
+    if (stuck) this.notice(`${stuck === 1 ? 'Wymiar został' : `Wymiary (${stuck}) zostały`} na miejscu, bo punktu, na którym ${stuck === 1 ? 'stał' : 'stały'}, nie ma już na rzucie`);
+    return moved;
+  }
+  /** Stan rzutów, do którego dopasowane są wymiary, oraz skąd wymiar przyszedł. */
+  private readonly seen = new Map<EntityId, ViewState>();
+  private readonly trail = new WeakMap<DimEnt, { from: Projection; mm: number; view: ViewEnt; dim: DimEnt }>();
 
   private emit(event: ChangeEvent): void { for (const fn of this.listeners) fn(event); }
 
   private setBase(s: Settings): void { this.base = s; this.paper = paperSettings(s); }
 
   /** Wymiana całej zawartości (nowy plik, import). Czyści historię i wraca do modelu. */
-  load(data: { entities: Iterable<Entity>; layers: Iterable<Layer>; blocks: Iterable<BlockDef>; settings: Settings; layouts?: Iterable<Sheet>; linetypes?: Iterable<Linetype>; projections?: Iterable<readonly [EntityId, Projection]> }): void {
+  load(data: { entities: Iterable<Entity>; layers: Iterable<Layer>; blocks: Iterable<BlockDef>; settings: Settings; layouts?: Iterable<Sheet>; linetypes?: Iterable<Linetype>; projections?: Iterable<readonly [EntityId, Projection, true?]> }): void {
     if (this.open) this.open.rollback();
     const { model } = this;
     model.entities.clear(); model.items.clear(); model.index.clear(); model.links.clear(); this.sheets.clear();
@@ -276,7 +328,8 @@ export class Drawing {
     for (const t of data.linetypes ?? []) this.linetypes.set(t.name, t);
     this.undoStack = []; this.redoStack = []; this.session = null;
     this.views.clear();
-    const projections = new Map(data.projections ?? []);
+    this.seen.clear();
+    const projections = new Map([...(data.projections ?? [])].map(([id, p, old]) => [id, { p, old }]));
     for (const l of data.layers) this.layers.set(l.name, l);
     if (!this.layers.has('0')) this.layers.set('0', DEFAULT_LAYER);
     for (const b of data.blocks) this.blocks.set(b.name, b);
@@ -285,7 +338,11 @@ export class Drawing {
     for (const { entities, ...layout } of data.layouts ?? []) {
       this.layouts.set(layout.id, layout);
       // Zapisane linie pasują do zapisanych brył, więc rysunek otwiera się bez silnika.
-      for (const e of entities) if (e.type === 'view' && projections.has(e.id)) this.views.set(this.views.key(e), projections.get(e.id)!);
+      for (const e of entities) {
+        const known = e.type === 'view' ? projections.get(e.id) : undefined;
+        if (e.type !== 'view' || !known) continue;
+        if (known.old) this.views.showOld(e.id, known.p); else this.views.set(this.views.key(e), known.p);
+      }
       this.at(layout.id).load(entities, this.contextOf(layout.id));
     }
     this.nextId = 1;
@@ -293,6 +350,7 @@ export class Drawing {
     for (const b of this.blocks.values()) for (const e of b.entities) seen(e.id);
     for (const id of this.layouts.keys()) seen(id);
     for (const e of this.everything()) seen(e.id);
+    this.followViews(new Set());
     if (this.space !== MODEL) this.switchTo(MODEL);
     this.revision++;
     this.emit({ ids: null, space: MODEL });
@@ -426,14 +484,16 @@ export class Transaction {
   commit(): void {
     if (this.done) return;
     const all = [...this.changes.values()];
-    let lost = 0;
-    // Kreskowanie jest dodatkiem do zmiany użytkownika; jego kłopoty nie mogą jej zablokować.
-    try {
-      lost = refreshHatches(this.doc, this, all.filter((c): c is EntityChange => c.t === 'entity'), all.flatMap((c) => (c.t === 'block' && c.before && c.after ? [c.key] : [])));
-    } catch (e) { console.warn('Nie udało się odświeżyć kreskowania', e); }
+    const entities = all.filter((c): c is EntityChange => c.t === 'entity');
+    const blocks = all.flatMap((c) => (c.t === 'block' && c.before && c.after ? [{ name: c.key, before: c.before }] : []));
+    let [lost, loose] = [0, 0];
+    // Kreskowanie i wymiary są dodatkiem do zmiany użytkownika; ich kłopoty nie mogą jej zablokować.
+    try { lost = refreshHatches(this.doc, this, entities, blocks.map((b) => b.name)); } catch (e) { console.warn('Nie udało się odświeżyć kreskowania', e); }
+    try { loose = refreshDims(this.doc, this, entities, blocks); } catch (e) { console.warn('Nie udało się odświeżyć wymiarów', e); }
     this.done = true;
     this.finish([...this.changes.values()]);
     if (lost) this.doc.notice(lost === 1 ? 'Kreskowanie straciło powiązanie z obrysem' : `Kreskowania (${lost}) straciły powiązanie z obrysem`);
+    if (loose) this.doc.notice(loose === 1 ? 'Wymiar stracił powiązanie z obiektem' : `Wymiary (${loose}) straciły powiązanie z obiektami`);
   }
 
   rollback(): void {

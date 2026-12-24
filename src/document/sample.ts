@@ -1,10 +1,11 @@
+import { linked } from './dimLinks';
 import { bulgeOf } from '../geometry/curves';
 import { type Vec, DEG, polar, v } from '../geometry/vec';
 import type { Drawing } from './document';
 import { settled } from './blockEdit';
 import { outlineAt } from './hatch';
 import { addLayout, viewportDraft, viewportsOf } from './layout';
-import { DEFAULT_LAYER, DEFAULT_SETTINGS, type Draft, type Layer } from './types';
+import { DEFAULT_LAYER, DEFAULT_SETTINGS, type Draft, type Layer, MODEL } from './types';
 
 const layer = (name: string, color: string, weight: number, linetype = 'CONTINUOUS'): Layer => ({ ...DEFAULT_LAYER, name, color, weight, linetype });
 
@@ -65,7 +66,7 @@ export function sampleDrawing(doc: Drawing): void {
     // Wymiary
     const lin = (a: Vec, b: Vec, at: Vec, angle: number, text?: string): Draft => ({ type: 'dim', kind: 'linear', a, b, at, angle, ...(text && { text }) });
     const up = Math.PI / 2;
-    on('Wymiary',
+    const dims = on('Wymiary',
       lin(v(S, 80), v(S + 20, 80), v(S, 92), 0),
       lin(v(S, -80), v(S + 50, -45), v(S, -94), 0),
       lin(v(S, -25), v(S, 25), v(S - 16, 0), up, 'Ø<>'),
@@ -76,6 +77,7 @@ export function sampleDrawing(doc: Drawing): void {
       { type: 'dim', kind: 'diameter', a: polar(o, 210 * DEG, 60), b: polar(polar(o, 210 * DEG, 60), 215 * DEG, 7), at: polar(polar(o, 210 * DEG, 60), 215 * DEG, 48), text: '6×<>' },
       { type: 'dim', kind: 'diameter', a: o, b: polar(o, 120 * DEG, 60), at: polar(o, 120 * DEG, 98) },
     );
+    for (const d of dims) if (d.type === 'dim') { const next = linked(doc, d, MODEL); if (next !== d) tx.replace(next); }
 
     // Opisy
     const text = (s: string, x: number, y: number, h: number, ha: 'left' | 'center' = 'center'): Draft => ({ type: 'text', p: v(x, y), text: s, h, rot: 0, ha, va: 'base' });

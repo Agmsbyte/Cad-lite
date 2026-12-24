@@ -7,7 +7,7 @@ import { type Vec, v } from '../geometry/vec';
 import { dependsOn } from './blockEdit';
 import type { Drawing, EntityChange, Transaction } from './document';
 import { type Context, boundsOf, curvesOf, strip, transform } from './entity';
-import type { Entity, EntityId, HatchEnt } from './types';
+import type { DimEnt, Entity, EntityId, HatchEnt } from './types';
 
 /** Czy obiekt może ograniczać kreskowanie? */
 export const canBound = (e: Entity): boolean => !['text', 'dim', 'hatch', 'point', 'viewport'].includes(e.type);
@@ -69,7 +69,7 @@ function likeness(old: readonly { p: Vec; w: number }[], loops: readonly Path[],
 }
 
 /** Przekształcenie, które przenosi jeden prostokąt na drugi. */
-function boxMap(a: BBox, b: BBox): Mat {
+export function boxMap(a: BBox, b: BBox): Mat {
   const k = (p: number, q: number, r: number, s: number) => (q - p > 1e-9 && s - r > 1e-9 ? (s - r) / (q - p) : 1);
   const [sx, sy] = [k(a.minX, a.maxX, b.minX, b.maxX), k(a.minY, a.maxY, b.minY, b.maxY)];
   return { a: sx, b: 0, c: 0, d: sy, e: (b.minX + b.maxX) / 2 - (sx * (a.minX + a.maxX)) / 2, f: (b.minY + b.maxY) / 2 - (sy * (a.minY + a.maxY)) / 2 };
@@ -112,7 +112,7 @@ export function refreshHatches(doc: Drawing, tx: Transaction, changes: readonly 
     if (blocks.length) for (const id of doc.boundaries(space)) { const e = entities.get(id); if (e?.type === 'insert' && blocks.some((b) => dependsOn(doc.blocks, e.block, b))) redefined.add(id); }
 
     const affected = new Set<EntityId>();
-    for (const id of [...mine.keys(), ...redefined]) for (const h of doc.hatchesOf(space, id)) affected.add(h);
+    for (const id of [...mine.keys(), ...redefined]) for (const h of doc.dependantsOf(space, id)) affected.add(h);
     for (const c of mine.values()) if (c.after?.type === 'hatch' && c.after.assoc) affected.add(c.key);
     if (!affected.size) continue;
     const added = [...mine.values()].filter((c) => !c.before && c.after && canBound(c.after)).map((c) => c.after!);
@@ -167,6 +167,13 @@ export function relink(tx: Transaction, made: readonly Entity[], ids: ReadonlyMa
       const parent = ids.get(e.section.parent);
       if (parent === undefined) return e;
       const next = { ...e, section: { ...e.section, parent } };
+      tx.replace(next);
+      return next;
+    }
+    if (e.type === 'dim' && e.links) {
+      const links = Object.fromEntries(Object.entries(e.links).flatMap(([k, id]) => (ids.has(id) ? [[k, ids.get(id)!]] : [])));
+      const { links: _, ...rest } = e;
+      const next: DimEnt = Object.keys(links).length ? { ...rest, links } : rest;
       tx.replace(next);
       return next;
     }

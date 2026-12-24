@@ -1,6 +1,7 @@
 import type { Drawing, Transaction } from '../document/document';
 import { formatNumber } from '../document/dimension';
 import { insertable } from '../document/blockEdit';
+import { linked } from '../document/dimLinks';
 import { attached } from '../document/hatch';
 import { LOOKS } from '../document/looks';
 import { flipSection } from '../document/viewSet';
@@ -170,7 +171,15 @@ export class Panel {
         ...this.number('p-rot', 'Obrót [°]', e.rot / DEG, (a) => put({ ...e, rot: a * DEG })),
         ...this.choice('p-ha', 'Wyrównanie', e.ha, [['left', 'Do lewej'], ['center', 'Do środka'], ['right', 'Do prawej']], (v) => put({ ...e, ha: v as typeof e.ha })),
       ];
-      case 'dim': return text('p-text', 'Tekst', e.text ?? '', (s) => { const { text: _, ...rest } = e; put(s.trim() ? { ...e, text: s } : rest as Entity); }, 'puste = pomiar, <> = wartość');
+      case 'dim': return [...text('p-text', 'Tekst', e.text ?? '', (s) => { const { text: _, ...rest } = e; put(s.trim() ? { ...e, text: s } : rest as Entity); }, 'puste = pomiar, <> = wartość'),
+        ...row('Powiązanie', e.links ? 'podąża za obiektem' : 'brak'),
+        h('div', { class: 'buttons wide' }, ...(e.links
+          ? [
+            h('button', { type: 'button', class: 'btn', onclick: () => this.sel.replace(new Set(Object.values(e.links!))) }, 'Zaznacz obiekt'),
+            h('button', { type: 'button', class: 'btn', title: 'Wymiar przestanie podążać za obiektem', onclick: () => { const { links: _, ...rest } = e; put(rest as Entity); } }, 'Odłącz'),
+          ]
+          : [h('button', { type: 'button', class: 'btn', onclick: () => { const next = linked(this.doc, e); if (next === e) this.say('Punkty wymiaru nie stoją na końcach, środkach ani okręgach obiektów'); else put(next); } }, 'Powiąż z obiektem')])),
+      ];
       case 'hatch': return [
         ...this.choice('p-pat', 'Wzór', e.pattern, Object.entries(HATCHES).map(([k, t]) => [k, t.label] as const), (pattern) => { const { lines: _, ...rest } = e; put({ ...rest, pattern }); }),
         ...this.number('p-hs', 'Skala', e.scale, (n) => n > 0 && put({ ...e, scale: n }), { min: 0 }),

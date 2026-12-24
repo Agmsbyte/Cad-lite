@@ -1,11 +1,12 @@
-import { type Curve, type PVertex, isFull, arcFrom3, bulgeCurve, bulgeOf, circleFrom3, closestPoint, distanceTo, tangentAt, tangentBulge } from '../geometry/curves';
+import { type Curve, type PVertex, isFull, arcFrom3, bulgeCurve, bulgeOf, circleFrom3, distanceTo, tangentAt, tangentBulge } from '../geometry/curves';
 import { type Vec, TAU, add, angleOf, cross, dist, mid, mul, normAngle, perp, polar, sub, dot, norm } from '../geometry/vec';
 import { linearAngle } from '../document/dimension';
+import { linked, roundTip } from '../document/dimLinks';
 import { curvesOf } from '../document/entity';
 import { viewUnder, viewsOf } from '../document/viewSet';
 import { canBound, outlineAt } from '../document/hatch';
 import { fitModel, scaleLabel, viewportDraft } from '../document/layout';
-import { type Draft, type Entity, type HatchEnt, UNIT_MM, paperUnit } from '../document/types';
+import { type DimEnt, type Draft, type Entity, type HatchEnt, UNIT_MM, paperUnit } from '../document/types';
 import { type CommandContext, type CommandDef, type Script, askEntity, askNumber, askObjects, askPoint, askText, needPoint } from '../interaction/command';
 import { HATCHES } from '../render/patterns';
 
@@ -294,7 +295,7 @@ function dimLinear(kind: 'linear' | 'aligned') {
     if (!scale) return;
     const make = (at: Vec): Draft => ({ type: 'dim', kind, a, b, at, ...scale, ...(kind === 'linear' && { angle: linearAngle(a, b, at) }) });
     const at = yield* needPoint('Położenie linii wymiarowej', { preview: (q) => [make(q)] });
-    ctx.tx.add(make(at));
+    ctx.tx.add(linkedDim(ctx, make(at)));
   };
 }
 
@@ -308,17 +309,9 @@ function dimRound(kind: 'radius' | 'diameter') {
     const scale = dimScale(ctx, [c]);
     if (!scale) return;
     const curve = isFull(round) ? null : round;
-    // Na łuku strzałka musi trafić w istniejący fragment: wprost, po przeciwnej stronie albo w bliższy koniec.
-    const tip = (at: Vec): Vec => {
-      const u = norm(sub(at, c));
-      const direct = add(c, mul(u, r));
-      if (!curve || distanceTo(curve, direct) < r * 1e-6) return direct;
-      const across = add(c, mul(u, -r));
-      return distanceTo(curve, across) < r * 1e-6 ? across : closestPoint(curve, at);
-    };
-    const make = (at: Vec): Draft => ({ type: 'dim', kind, a: c, b: tip(at), at, ...scale });
+    const make = (at: Vec): Draft => ({ type: 'dim', kind, a: c, b: roundTip(c, r, curve, at), at, ...scale });
     const at = yield* needPoint('Położenie wymiaru', { preview: (q) => [make(q)] });
-    if (dist(at, c) > 0) ctx.tx.add(make(at));
+    if (dist(at, c) > 0) ctx.tx.add(linkedDim(ctx, make(at)));
   };
 }
 
@@ -350,7 +343,19 @@ function* dimAngular(ctx: CommandContext): Script {
     return { type: 'dim', kind: 'angular', c, a: far(d1, s1, p), b: far(d2, s2, q), at };
   };
   const at = yield* needPoint('Położenie łuku wymiarowego', { preview: (m) => [make(m)] });
-  if (dist(at, c) > 0) ctx.tx.add(make(at));
+  if (dist(at, c) > 0) ctx.tx.add(linkedDim(ctx, make(at)));
+}
+
+/** Nowy wymiar od razu wiąże się z obiektami, na których stoją jego punkty. */
+const linkedDim = (ctx: CommandContext, d: Draft): Draft => (d.type === 'dim' ? linked(ctx.doc, d) : d);
+
+/** Powiązanie wymiarów, które go nie mają, np. wczytanych z DXF. */
+function* attachDims(ctx: CommandContext): Script {
+  const list = (yield* askObjects(ctx, 'Wybierz wymiary do powiązania')).filter((e): e is DimEnt => e.type === 'dim' && ctx.doc.isEditable(e));
+  if (!list.length) { ctx.print('Nie wybrano wymiarów'); return; }
+  let done = 0;
+  for (const d of list) { const next = linked(ctx.doc, d); if (next !== d) { ctx.tx.replace(next); done++; } }
+  ctx.print(`Powiązane wymiary: ${done} z ${list.length}${done < list.length ? '. Pozostałe nie stoją na końcach, środkach ani okręgach obiektów' : ''}`);
 }
 
 /** Na arkuszu wymiaruje się rzuty brył; cała reszta mierzyłaby papier, a nie obiekt. */
@@ -392,5 +397,6 @@ export const DRAW: readonly CommandDef[] = [
   { name: 'DIMRADIUS', label: 'Wymiar promienia', aliases: ['DRA', 'PROMIEN'], run: measurable(dimRound('radius')) },
   { name: 'DIMDIAMETER', label: 'Wymiar średnicy', aliases: ['DDI', 'SREDNICA'], run: measurable(dimRound('diameter')) },
   { name: 'DIMANGULAR', label: 'Wymiar kąta', aliases: ['DAN', 'KAT'], run: measurable(dimAngular) },
+  { name: 'DIMREASSOCIATE', label: 'Powiąż wymiary z obiektami', aliases: ['DRE', 'POWIAZ', 'POWIĄŻ'], run: attachDims },
   { name: 'MVIEW', label: 'Dodaj rzut', aliases: ['MV', 'RZUT'], run: addViewport },
 ];

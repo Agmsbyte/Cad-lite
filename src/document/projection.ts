@@ -33,6 +33,8 @@ const NONE: readonly ViewEnt[] = [];
  * Pamięć gotowych linii rzutów. Kluczem jest to, co widać (kształty, położenia i kierunek), a nie sam rzut,
  * dlatego cofnięcie zmiany bryły od razu trafia w policzone wcześniej linie.
  */
+export interface ViewState { readonly e: ViewEnt; readonly from: Projection | null; readonly mm: number; readonly lines: ViewLines }
+
 export class Projections {
   private readonly known = new Map<string, Projection>();
   /** Ostatnie pokazane linie; zostają na ekranie, dopóki silnik nie policzy nowych. */
@@ -118,6 +120,10 @@ export class Projections {
     return made;
   }
   lines(e: ViewEnt): ViewLines { return this.build(e).lines; }
+  /** Rzut razem z tym, z czego powstał; pozwala porównać go z poprzednim. */
+  state(e: ViewEnt): ViewState { const { from, mm, lines } = this.build(e); return { e, from, mm, lines }; }
+  /** Linie z pliku, które przestały być aktualne: widać je do czasu przeliczenia. */
+  showOld(id: EntityId, p: Projection): void { this.shown.set(id, p); }
   /** Rzut jako zwykłe obiekty papieru: tak samo na ekranie, w PDF, w DXF i po rozbiciu. */
   drafts(e: ViewEnt): readonly Draft[] { return this.build(e).drafts; }
 

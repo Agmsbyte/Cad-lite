@@ -12,7 +12,7 @@ export const VERSION = 4;
 const [FLAT_VERSION, SOLID_VERSION] = [2, 3];
 export const EXTENSION = '.cadlite';
 
-export interface DrawingData { settings: Settings; layers: Layer[]; blocks: BlockDef[]; entities: Entity[]; layouts: Sheet[]; linetypes: Linetype[]; projections?: [EntityId, Projection][] }
+export interface DrawingData { settings: Settings; layers: Layer[]; blocks: BlockDef[]; entities: Entity[]; layouts: Sheet[]; linetypes: Linetype[]; projections?: [EntityId, Projection, true?][] }
 
 type Raw = Record<string, unknown>;
 /** migrations[n] zamienia dane w wersji n na wersję n + 1. */
@@ -29,7 +29,12 @@ export function snapshot(doc: Drawing): DrawingData {
   const data = { settings: doc.modelSettings, layers: [...doc.layers.values()], linetypes: [...doc.linetypes.values()], ...settled(doc) };
   // Linie rzutów idą do pliku, żeby otwarcie arkusza nie wymagało silnika. Nieaktualne policzą się po wczytaniu.
   const views = data.layouts.flatMap((l) => l.entities.filter((e): e is ViewEnt => e.type === 'view'));
-  return views.length ? { ...data, projections: views.flatMap((e): [EntityId, Projection][] => { const p = doc.views.current(e); return p ? [[e.id, p]] : []; }) } : data;
+  return views.length ? { ...data, projections: views.flatMap((e): [EntityId, Projection, true?][] => {
+    const p = doc.views.current(e);
+    // Nieaktualne linie też się przydają: z nich wiadomo, dokąd przenieść wymiary po przeliczeniu.
+    const old = p ? null : doc.views.state(e).from;
+    return p ? [[e.id, p]] : old ? [[e.id, old, true]] : [];
+  }) } : data;
 }
 
 export function save(doc: Drawing): string {
@@ -88,7 +93,7 @@ const isCurve = (x: unknown): boolean => {
   const c = x as Raw;
   return !!c && (c['t'] === 'seg' ? isVec(c['a']) && isVec(c['b']) : c['t'] === 'arc' && isVec(c['c']) && num(c['r']) && (c['r'] as number) > 0 && num(c['a0']) && num(c['sweep']));
 };
-const isProjection = (x: unknown): x is [EntityId, Projection] => Array.isArray(x) && num(x[0]) && !!x[1]
+const isProjection = (x: unknown): x is [EntityId, Projection, true?] => Array.isArray(x) && num(x[0]) && !!x[1]
   && ['visible', 'hidden', 'axes'].every((k) => Array.isArray((x[1] as Raw)[k]) && ((x[1] as Raw)[k] as unknown[]).every(isCurve))
   && ((x[1] as Raw)['cuts'] === undefined || (Array.isArray((x[1] as Raw)['cuts']) && ((x[1] as Raw)['cuts'] as Raw[]).every((c) => num(c?.['part']) && Array.isArray(c['loops']) && c['loops'].every(isPath))));
 
@@ -116,7 +121,8 @@ const SHAPE: Record<Entity['type'], (e: Raw) => boolean> = {
   text: (e) => isVec(e['p']) && typeof e['text'] === 'string' && num(e['h']) && num(e['rot']),
   hatch: (e) => (e['assoc'] === undefined || (Array.isArray(e['assoc']) && (e['assoc'] as unknown[]).every(num))) && Array.isArray(e['loops']) && (e['loops'] as unknown[]).every(isPath) && num(e['scale']) && num(e['angle']) && typeof e['pattern'] === 'string'
     && (e['lines'] === undefined || (Array.isArray(e['lines']) && (e['lines'] as Raw[]).every((l) => ['angle', 'x', 'y', 'dx', 'dy'].every((k) => num(l?.[k])) && (l['dy'] as number) > 0 && Array.isArray(l['dashes']) && (l['dashes'] as unknown[]).every(num)))),
-  dim: (e) => isVec(e['a']) && isVec(e['b']) && isVec(e['at']) && ['linear', 'aligned', 'radius', 'diameter', 'angular'].includes(e['kind'] as string),
+  dim: (e) => isVec(e['a']) && isVec(e['b']) && isVec(e['at']) && ['linear', 'aligned', 'radius', 'diameter', 'angular'].includes(e['kind'] as string)
+    && (e['links'] === undefined || (!!e['links'] && typeof e['links'] === 'object' && Object.entries(e['links']).every(([k, id]) => ['a', 'b', 'c'].includes(k) && num(id)))),
   insert: (e) => isVec(e['p']) && typeof e['block'] === 'string' && num(e['sx']) && num(e['sy']) && num(e['rot']),
   viewport: (e) => isVec(e['p']) && isVec(e['center']) && ['w', 'h', 'scale'].every((k) => num(e[k]) && (e[k] as number) > 0) && Array.isArray(e['hidden']) && typeof e['border'] === 'boolean',
 };
