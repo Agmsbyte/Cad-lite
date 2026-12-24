@@ -1,6 +1,7 @@
 import { type Vec, DEG, add, angleOf, dist, norm, mul, polar, sub } from '../geometry/vec';
 import type { Drawing, Transaction } from '../document/document';
 import type { Draft, Entity, EntityId } from '../document/types';
+import type { Job, JobResult } from '../kernel/protocol';
 import type { View } from './view';
 
 /** Opcja w nawiasie kwadratowym: klawisz, który ją wybiera, i pełna nazwa. */
@@ -10,10 +11,16 @@ interface AskBase { prompt: string; keywords?: readonly Keyword[]; def?: string 
 /** Pytanie komendy do użytkownika. Komenda jest maszyną stanów: każde yield to jeden stan. */
 export type Ask =
   | (AskBase & { kind: 'point'; base?: Vec | null; preview?: (p: Vec) => readonly Draft[]; noSnap?: boolean; box?: Vec })
-  | (AskBase & { kind: 'number'; base?: Vec | null; angle?: boolean; preview?: (n: number) => readonly Draft[]; positive?: boolean })
+  /** rise: liczba to wysokość; widok 3D pokazuje obrysy podniesione na nią i pozwala wskazać ją myszą nad punktem at. */
+  | (AskBase & { kind: 'number'; base?: Vec | null; angle?: boolean; preview?: (n: number) => readonly Draft[]; positive?: boolean; rise?: { at: Vec; outline: readonly Draft[] } })
   | (AskBase & { kind: 'select' })
   | (AskBase & { kind: 'pick'; accept?: (e: Entity) => boolean; hint?: (e: Entity, p: Vec) => readonly Draft[] })
-  | (AskBase & { kind: 'text' });
+  | (AskBase & { kind: 'text' })
+  /** Komenda czeka na silnik 3D, a nie na użytkownika. */
+  | (AskBase & { kind: 'wait'; task: Task });
+
+/** Zadanie w toku. Po cancel() wynik już nikogo nie interesuje. */
+export interface Task { readonly done: Promise<JobResult>; cancel(): void }
 
 export type Answer =
   | { t: 'point'; p: Vec }
@@ -21,7 +28,9 @@ export type Answer =
   | { t: 'key'; key: string }
   | { t: 'text'; s: string }
   | { t: 'pick'; e: Entity; p: Vec }
-  | { t: 'enter' };
+  | { t: 'enter' }
+  | { t: 'done'; result: JobResult }
+  | { t: 'failed'; message: string };
 
 export type Script = Generator<Ask, void, Answer>;
 
@@ -38,6 +47,8 @@ export interface CommandContext {
   redraw(): void;
   /** Akcje wykonywane przez interfejs: otwieranie plików, okna. */
   ui(action: string): void;
+  /** Zleca pracę silnikowi 3D. */
+  solve(job: Job): Task;
 }
 
 export interface CommandDef {
@@ -84,6 +95,9 @@ export interface Host {
   print(message: string): void;
   redraw(): void;
   ui(action: string): void;
+  solve?(job: Job): Task;
+  /** Silnik 3D odmówił; komunikat jest już w historii. */
+  failed?(message: string): void;
   /** Wywoływane przed startem komendy, zanim otworzy transakcję. */
   starting?(): void;
   /** Wywoływane po każdej zmianie stanu: nowe pytanie, koniec komendy. */
@@ -130,6 +144,7 @@ export class CommandManager {
       print: (m) => this.host.print(m),
       redraw: () => this.host.redraw(),
       ui: (a) => this.host.ui(a),
+      solve: (job) => { if (!this.host.solve) throw new Error('silnik 3D jest niedostępny'); return this.host.solve(job); },
     };
     const frame: Frame = { def, script: def.run(ctx), ask: { kind: 'text', prompt: '' }, tx, ctx };
     if (!def.transparent) this.last = def.name;
@@ -155,6 +170,20 @@ export class CommandManager {
       this.frames = this.frames.filter((f) => f !== frame);
     } else {
       frame.ask = step.value;
+      if (step.value.kind === 'wait') {
+        const ask = step.value;
+        // Po Esc albo starcie innej komendy wynik nie może już wpaść do rysunku.
+        const live = () => this.frames.includes(frame) && frame.ask === ask;
+        ask.task.done.then(
+          (result) => { if (live()) this.advance(frame, { t: 'done', result }); },
+          (e: unknown) => {
+            if (!live()) return;
+            const message = e instanceof Error ? e.message : String(e);
+            this.advance(frame, { t: 'failed', message });
+            this.host.failed?.(message);
+          },
+        );
+      }
       // Wcześniejsze zaznaczenie wystarcza za odpowiedź na „wybierz obiekty”.
       if (step.value.kind === 'select' && !answer && this.editableSelection().length) { this.advance(frame, { t: 'enter' }); return; }
     }
@@ -174,7 +203,7 @@ export class CommandManager {
 
   answer(a: Answer): void {
     const f = this.top;
-    if (!f) return;
+    if (!f || f.ask.kind === 'wait') return;
     if (a.t === 'enter' && f.ask.kind === 'select') this.editableSelection();
     this.advance(f, a);
   }
@@ -184,6 +213,7 @@ export class CommandManager {
     const f = this.top;
     if (!f) return;
     this.frames.pop();
+    if (f.ask.kind === 'wait') f.ask.task.cancel();
     try { f.script.return(); } catch { /* sprzątanie komendy nie może zablokować Esc */ }
     if (f.def.keepOnCancel) f.tx?.commit(); else f.tx?.rollback();
     this.host.changed();
@@ -203,6 +233,7 @@ export class CommandManager {
     }
     if (text.startsWith("'") && this.find(text.slice(1))?.transparent) { this.run(text); return; }
     const ask = f.ask;
+    if (ask.kind === 'wait') { this.host.print('Trwa liczenie. Esc je przerywa'); return; }
     if (!text) { this.answer({ t: 'enter' }); return; }
     if (ask.kind === 'text') {
       const kw = ask.keywords?.find((k) => k.key.toUpperCase() === text.toUpperCase());

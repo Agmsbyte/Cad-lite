@@ -20,7 +20,7 @@ export async function saveFile(name: string, data: string | Uint8Array): Promise
     const d = await downloads;
     if (!d) return 'Zapis plików jest niedostępny w tym widoku';
     // Host przyjmuje tylko znane rozszerzenia, więc DXF idzie w archiwum ZIP, a rysunek jako JSON.
-    const out = name.endsWith('.dxf') ? { filename: name.replace(/\.dxf$/, '.zip'), data: new Blob([zip(name, bytes) as BlobPart]) }
+    const out = /\.(dxf|step|stl)$/.test(name) ? { filename: name.replace(/\.\w+$/, '.zip'), data: new Blob([zip(name, bytes) as BlobPart]) }
       : { filename: name.endsWith(EXTENSION) ? `${name}.json` : name, data: new Blob([bytes as BlobPart]) };
     try { await d.save(out); return `Zapisano ${out.filename}`; } catch (e) {
       return REASONS[(e as { code?: string }).code ?? ''] ?? 'Nie udało się zapisać pliku';

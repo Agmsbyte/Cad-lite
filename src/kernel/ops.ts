@@ -1,9 +1,9 @@
 import type { OpenCascadeInstance as OC, TopoDS_Edge, TopoDS_Face, TopoDS_Shape, TopoDS_Wire } from 'replicad-opencascadejs';
 import type { Shape } from '../document/types';
-import { type Curve, type Path, flatten, isFull, pathCurves, pointAt, reversed, signedArea } from '../geometry/curves';
+import { type Arc, type Curve, arc, flatten, isFull, pathCurves, pointAt, reversed, signedArea } from '../geometry/curves';
 import { type Mat3D, isSimilarity3 } from '../geometry/mat3d';
-import { type Vec, cross, dist, sub } from '../geometry/vec';
-import { type Job, type JobResult, KernelError, type Placed, type Profile } from './protocol';
+import { type Vec, TAU, cross, dist, sub } from '../geometry/vec';
+import { type Job, type JobResult, KernelError, type Loop, type Placed, type Profile, isOval } from './protocol';
 
 /** Obiekty silnika żyją poza pamięcią JavaScriptu i trzeba je zwolnić ręcznie. */
 class Scope {
@@ -88,11 +88,21 @@ class Runner {
   }
 
   /** Pętla o zadanym kierunku: zewnętrzna przeciwnie do ruchu wskazówek, otwór zgodnie. */
-  private wire(path: Path, ccw: boolean): TopoDS_Wire {
+  private wire(path: Loop, ccw: boolean): TopoDS_Wire {
     const { oc, s } = this;
+    if (isOval(path)) {
+      const [a, b] = [Math.hypot(path.major.x, path.major.y), Math.hypot(path.major.x, path.major.y) * path.ratio];
+      if (!(b > 1e-9)) throw new KernelError('Elipsa nie ma pola');
+      const axes = s.use(new oc.gp_Ax2(this.point(path.c.x, path.c.y, 0), s.use(new oc.gp_Dir(0, 0, ccw ? 1 : -1)), s.use(new oc.gp_Dir(path.major.x, path.major.y, 0))));
+      const edge = s.use(s.use(new oc.BRepBuilderAPI_MakeEdge(s.use(new oc.gp_Elips(axes, a, b)))).Edge());
+      return s.use(s.use(new oc.BRepBuilderAPI_MakeWire(edge)).Wire());
+    }
     let curves = pathCurves({ ...path, closed: true }).filter((c) => (c.t === 'seg' ? dist(c.a, c.b) : Math.abs(c.sweep) * c.r) > 1e-9);
     const area = signedArea(curves);
     if (curves.length < 1 || !(Math.abs(area) > 1e-12)) throw new KernelError('Obrys nie ma pola albo przecina się sam ze sobą. Wskaż zamknięty kształt');
+    // Okrąg złożony z łuków dałby otwór z niepotrzebnymi krawędziami w pionie.
+    const [first] = curves;
+    if (first?.t === 'arc' && curves.every((c) => c.t === 'arc' && dist(c.c, first.c) < 1e-9 * first.r && Math.abs(c.r - first.r) < 1e-9 * first.r) && Math.abs(Math.abs(curves.reduce((x, c) => x + (c as Arc).sweep, 0)) - TAU) < 1e-9) curves = [arc(first.c, first.r, first.a0, Math.sign(area) * TAU)];
     if (area > 0 !== ccw) curves = curves.map(reversed).reverse();
     const w = s.use(new oc.BRepBuilderAPI_MakeWire());
     for (const c of curves) w.Add(this.edge(c));
@@ -269,11 +279,19 @@ function positive(...sizes: number[]): void {
   if (sizes.some((x) => !(x > 1e-9))) throw new KernelError('Wymiar musi być większy od zera');
 }
 
+function loopPoints(l: Loop): Vec[] {
+  if (!isOval(l)) return pathCurves({ ...l, closed: true }).flatMap((c) => flatten(c, 0.001 * dist(pointAt(c, 0), pointAt(c, 0.5)) + 1e-9));
+  return Array.from({ length: 180 }, (_, i) => {
+    const [x, y] = [Math.cos((i * Math.PI) / 90), Math.sin((i * Math.PI) / 90) * l.ratio];
+    return { x: l.c.x + l.major.x * x - l.major.y * y, y: l.c.y + l.major.y * x + l.major.x * y };
+  });
+}
+
 /** Oś może dotykać obrysu, ale nie może przez niego przechodzić. */
 function checkAxis(p: Profile, a: Vec, b: Vec): void {
   const u = sub(b, a);
   let [lo, hi] = [0, 0];
-  for (const c of pathCurves({ ...p.outer, closed: true })) for (const q of flatten(c, 0.01 * dist(pointAt(c, 0), pointAt(c, 0.5)) + 1e-9)) {
+  for (const q of loopPoints(p.outer)) {
     const d = cross(u, sub(q, a)) / dist(a, b);
     lo = Math.min(lo, d);
     hi = Math.max(hi, d);

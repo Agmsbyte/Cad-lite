@@ -1,7 +1,8 @@
 import { type PVertex, curvesToPath, seg } from '../geometry/curves';
 import { type Vec, DEG, add, angleOf, cross, dist, mul, norm, perp, sub } from '../geometry/vec';
 import { textWidth } from '../document/strokeFont';
-import type { Draft, HatchLine } from '../document/types';
+import type { Draft, HatchLine, Shape } from '../document/types';
+import type { Vec3 } from '../geometry/mat3d';
 
 /** Składanie obiektów, które w DXF są listą powtarzających się kodów, a w programie zwykłą geometrią. */
 
@@ -161,6 +162,53 @@ export function faceEdges(pts: readonly Vec[], faces: readonly (readonly number[
     });
   }
   return out;
+}
+
+/** Ściany siatki M × N, z numerami wierzchołków od 1. */
+export function gridFaces(m: number, n: number, closedM: boolean, closedN: boolean): number[][] {
+  const out: number[][] = [];
+  if (m < 2 || n < 2 || m * n > 100000) return out;
+  for (let i = 0; i < (closedM ? m : m - 1); i++) for (let j = 0; j < (closedN ? n : n - 1); j++) {
+    const [p, q] = [(i + 1) % m, (j + 1) % n];
+    out.push([i * n + j + 1, p * n + j + 1, p * n + q + 1, i * n + q + 1]);
+  }
+  return out;
+}
+
+/**
+ * Siatka ze ścian, osobna dla każdej spójnej grupy. Ujemny numer oznacza niewidoczną krawędź, jak w faceEdges.
+ * Grupa leżąca w całości na z = 0 to zwykły rysunek, a nie bryła; numery jej ścian wracają w floor.
+ */
+export function meshShapes(pts: readonly Vec3[], faces: readonly (readonly number[])[]): { shapes: Shape[]; floor: number[] } {
+  const size = pts.reduce((m, p) => Math.max(m, Math.abs(p.x), Math.abs(p.y), Math.abs(p.z)), 1e-9);
+  // Punkty o tych samych współrzędnych to jeden wierzchołek, inaczej ściany 3DFACE nigdy by się nie stykały.
+  const ids = new Map<string, number>();
+  const same = pts.map((p, i) => { const k = `${p.x},${p.y},${p.z}`; if (!ids.has(k)) ids.set(k, i); return ids.get(k)!; });
+  const parent = pts.map((_, i) => i);
+  const root = (i: number): number => { while (parent[i] !== i) i = parent[i] = parent[parent[i]!]!; return i; };
+  const good = faces.map((f, id) => ({ id, f: f.filter((k) => k !== 0 && pts[Math.abs(k) - 1]) })).filter((x) => x.f.length > 2);
+  for (const { f } of good) for (const k of f) parent[root(same[Math.abs(k) - 1]!)] = root(same[Math.abs(f[0]!) - 1]!);
+  const groups = new Map<number, { pos: number[]; idx: number[]; edges: number[][]; seen: Set<string>; ids: number[] }>();
+  for (const { f, id } of good) {
+    const loop = f.map((k) => ({ i: same[Math.abs(k) - 1]!, shown: k > 0 }));
+    const g0 = root(loop[0]!.i);
+    let g = groups.get(g0);
+    if (!g) groups.set(g0, g = { pos: [], idx: [], edges: [], seen: new Set(), ids: [] });
+    g.ids.push(id);
+    const base = g.pos.length / 3;
+    for (const { i } of loop) g.pos.push(pts[i]!.x, pts[i]!.y, pts[i]!.z);
+    for (let k = 1; k < loop.length - 1; k++) if (new Set([loop[0]!.i, loop[k]!.i, loop[k + 1]!.i]).size === 3) g.idx.push(base, base + k, base + k + 1);
+    loop.forEach(({ i, shown }, k) => {
+      const j = loop[(k + 1) % loop.length]!.i;
+      const key = i < j ? `${i}/${j}` : `${j}/${i}`;
+      if (!shown || i === j || g!.seen.has(key)) return;
+      g!.seen.add(key);
+      g!.edges.push([pts[i]!.x, pts[i]!.y, pts[i]!.z, pts[j]!.x, pts[j]!.y, pts[j]!.z]);
+    });
+  }
+  const flat = (g: { pos: number[]; idx: number[] }) => !g.idx.length || g.pos.every((x, i) => i % 3 !== 2 || Math.abs(x) <= size * 1e-9);
+  const all = [...groups.values()];
+  return { shapes: all.filter((g) => !flat(g)).map(({ pos, idx, edges }) => ({ pos, idx, edges })), floor: all.filter(flat).flatMap((g) => g.ids) };
 }
 
 /** Łamana z punktów rzutu; używana, gdy płaszczyzna obiektu jest widziana z boku. */

@@ -3,8 +3,12 @@ import type { Mat3D } from '../geometry/mat3d';
 import type { Shape } from '../document/types';
 import type { Vec } from '../geometry/vec';
 
+/** Pełna elipsa: środek, dłuższa półoś i stosunek półosi (najwyżej 1). */
+export interface Oval { readonly c: Vec; readonly major: Vec; readonly ratio: number }
+export type Loop = Path | Oval;
+export const isOval = (l: Loop): l is Oval => 'ratio' in l;
 /** Zamknięty obrys z otworami, na płaszczyźnie rysunku. */
-export interface Profile { readonly outer: Path; readonly holes: readonly Path[] }
+export interface Profile { readonly outer: Loop; readonly holes: readonly Loop[] }
 /** Dokładny kształt razem z położeniem w rysunku. */
 export interface Placed { readonly brep: string; readonly m: Mat3D }
 

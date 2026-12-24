@@ -1,5 +1,6 @@
 import { type Curve, type Path, type PVertex, arc, curvesToPath, flatten, seg } from '../geometry/curves';
 import { type Mat, apply, compose, det, scaling, translation } from '../geometry/mat';
+import { I3, type Vec3 } from '../geometry/mat3d';
 import { clipSegment } from '../geometry/clip';
 import { emptyBox, inflate, isEmpty, union } from '../geometry/bbox';
 import { dimLabel, formatNumber } from '../document/dimension';
@@ -11,7 +12,7 @@ import {
 } from '../document/types';
 import { HATCHES, LINETYPES, WEIGHTS } from '../render/patterns';
 import { aciToColor } from './aci';
-import { type Tag, arrowhead, faceEdges, flatDraft, hatchPattern, meshGrid, multileader, multiline, objectAxes, toNum, wrapText } from './dxfParts';
+import { type Tag, arrowhead, faceEdges, flatDraft, gridFaces, hatchPattern, meshGrid, meshShapes, multileader, multiline, objectAxes, toNum, wrapText } from './dxfParts';
 import { APP, FRAME_MARK, NO_PLOT, OLD_APP } from './dxfWrite';
 import { Drawing } from '../document/document';
 import { layoutFrame } from '../document/layout';
@@ -53,6 +54,7 @@ class Rec {
   num(code: number, def = 0): number { const s = this.str(code); return s === undefined ? def : toNum(s, def); }
   has(code: number): boolean { return this.tags.some((t) => t.code === code); }
   pt(code: number): Vec { return { x: this.num(code), y: this.num(code + 10) }; }
+  pt3(code: number): Vec3 { return { ...this.pt(code), z: this.num(code + 20) }; }
   all(code: number): number[] { return this.tags.filter((t) => t.code === code).map((t) => toNum(t.value, 0)); }
 }
 
@@ -173,6 +175,7 @@ class Reader {
     for (const e of everything) if (!this.layers.has(e.layer)) this.layers.set(e.layer, { ...DEFAULT_LAYER, name: e.layer });
     if (settings.currentLayer !== NO_PLOT && !everything.some((e) => e.layer === NO_PLOT)) this.layers.delete(NO_PLOT);
     if (this.unlinked) this.notes.add(`Kreskowania (${this.unlinked}) wczytano bez powiązania z obrysem. Nie zmienią się razem z nim`);
+    if (['3DSOLID', 'BODY', 'SURFACE', 'REGION'].some((k) => this.skipped.has(k))) this.notes.add('Bryły 3DSOLID mają w DXF zamknięty format. Zapisz je w swoim programie jako STEP i otwórz ten plik');
     if (this.skipped.size) this.notes.add(`Pominięto nieobsługiwane obiekty: ${[...this.skipped].map(([k, n]) => `${k} (${n})`).join(', ')}`);
     // Pliki niosą całe biblioteki typów linii; zostają tylko użyte.
     const lines = new Set([...everything.map((e) => e.linetype), ...[...this.layers.values()].map((l) => l.linetype)]);
@@ -324,6 +327,8 @@ class Reader {
   private readEntities(end: string, onPaper = false): Entity[] {
     const out: Entity[] = [];
     let target = out;
+    // Model z tysięcy ścian 3DFACE to kilka brył, więc ściany czekają na siebie i łączą się wspólnymi krawędziami.
+    const walls = new Map<string, { look: ReturnType<Reader['common']>; target: Entity[]; recs: Rec[] }>();
     for (let r = this.rec(); r; r = this.rec()) {
       if (r.type === end) break;
       if (r.type === 'ENDSEC' || r.type === 'EOF' || r.type === 'BLOCK') { this.peeked = { code: 0, value: r.type }; break; }
@@ -335,6 +340,13 @@ class Reader {
         target = this.paper.get('*PAPER_SPACE') ?? [];
         this.paper.set('*PAPER_SPACE', target);
       } else target = out;
+      if (r.type === '3DFACE') {
+        const look = this.common(r);
+        const key = JSON.stringify([look, target === out]);
+        const wall = walls.get(key);
+        if (wall) wall.recs.push(r); else walls.set(key, { look, target, recs: [r] });
+        continue;
+      }
       if (r.type === 'POLYLINE') drafts = this.oldPolyline(r);
       else if (r.type === 'VIEWPORT') drafts = paper ? this.viewport(r) : [];
       else drafts = this.convert(r);
@@ -342,7 +354,7 @@ class Reader {
       const common = this.common(r);
       const axes = this.axesOf(r);
       for (let d of drafts) {
-        if (axes && d.type !== 'viewport') {
+        if (axes && d.type !== 'viewport' && d.type !== 'solid') {
           const placed = this.project(d, r, axes);
           if (!placed) continue;
           d = placed;
@@ -360,6 +372,10 @@ class Reader {
         }
         else this.skipped.set(`${r.type} z błędnymi danymi`, (this.skipped.get(`${r.type} z błędnymi danymi`) ?? 0) + 1);
       }
+    }
+    for (const { look, target: to, recs } of walls.values()) for (const d of faceDrafts(recs)) {
+      const e = { ...d, ...look, id: this.id++ } as Entity;
+      if (isEntity(e)) to.push(e);
     }
     return out;
   }
@@ -539,13 +555,7 @@ class Reader {
         const pts = [r.pt(10), r.pt(11), ...(r.has(13) ? [r.pt(13)] : []), r.pt(12)];
         return [{ type: 'hatch', loops: [{ pts, closed: true }], pattern: 'SOLID', scale: 1, angle: 0 }];
       }
-      case '3DFACE': {
-        const hide = r.num(70);
-        const pts = [r.pt(10), r.pt(11), r.pt(12), r.has(13) ? r.pt(13) : r.pt(12)];
-        const clean = pts.filter((p, i) => dist(p, pts[(i + 1) % 4]!) > 1e-9);
-        if (clean.length < 2) return [];
-        return hide ? faceEdges(pts, [[1, 2, 3, 4].map((k, i) => (hide & (1 << i) ? -k : k))]) : [{ type: 'polyline', pts: clean, closed: true }];
-      }
+      case 'MESH': return solidDrafts(...subdivision(r.tags));
       case 'LEADER': {
         const pts = vertices(r.tags).map(({ x, y }) => ({ x, y }));
         if (pts.length < 2) return [];
@@ -567,6 +577,7 @@ class Reader {
 
   private oldPolyline(r: Rec): Draft[] {
     const pts: PVertex[] = [];
+    const deep: Vec3[] = [];
     const faces: number[][] = [];
     const flags = r.num(70);
     for (let t = this.rec(); t; t = this.rec()) {
@@ -575,10 +586,16 @@ class Reader {
       const kind = t.num(70);
       if (flags & 64 && !(kind & 64)) { faces.push([t.num(71), t.num(72), t.num(73), t.num(74)]); continue; }
       // Punkty sterujące krzywej lub siatki wygładzonej (16) nie leżą na niej.
+      if (!(kind & 16)) deep.push(t.pt3(10));
       if (!(kind & 16)) pts.push({ ...t.pt(10), ...(t.num(42) && { bulge: t.num(42) }), ...wideOf(t.num(40, r.num(40)), t.num(41, r.num(41))) });
     }
-    if (flags & 64) return faceEdges(pts, faces);
-    if (flags & 16) return flags & 4 ? meshGrid(pts, r.num(73), r.num(74), !!(flags & 1), !!(flags & 32)) : meshGrid(pts, r.num(71), r.num(72), !!(flags & 1), !!(flags & 32));
+    if (flags & 64) return solidDrafts(deep, faces);
+    if (flags & 16) {
+      // Siatka wygładzona (4) ma własną gęstość w kodach 73 i 74.
+      const [m, n, a, b] = [r.num(flags & 4 ? 73 : 71), r.num(flags & 4 ? 74 : 72), !!(flags & 1), !!(flags & 32)];
+      const list = deep.length >= m * n ? gridFaces(m, n, a, b) : [];
+      return solidDrafts(deep, list).some((d) => d.type === 'solid') ? solidDrafts(deep, list) : meshGrid(pts, m, n, a, b);
+    }
     return pts.length > 1 ? [{ type: 'polyline', pts, closed: !!(flags & 1) }] : [];
   }
 
@@ -883,6 +900,36 @@ export function evalSpline(degree: number, knots: readonly number[], ctrl: reado
     for (let i = s ? 1 : 0; i <= per; i++) out.push(at(k, a + ((b - a) * i) / per));
   });
   return out;
+}
+
+/** Siatka jako bryły; ściany leżące na płaszczyźnie rysunku zamienia na linie flat. */
+function solidDrafts(pts: readonly Vec3[], faces: readonly (readonly number[])[], flat: (faces: number[]) => Draft[] = (list) => faceEdges(pts, list.map((i) => faces[i]!))): Draft[] {
+  const { shapes, floor } = meshShapes(pts, faces);
+  return [...shapes.map((shape): Draft => ({ type: 'solid', shape, m: I3 })), ...(floor.length ? flat(floor) : [])];
+}
+
+/** Ściany 3DFACE z jednej warstwy. Kod 70 ukrywa wybrane krawędzie. */
+function faceDrafts(recs: readonly Rec[]): Draft[] {
+  const pts = recs.flatMap((r) => [r.pt3(10), r.pt3(11), r.pt3(12), r.has(13) ? r.pt3(13) : r.pt3(12)]);
+  const faces = recs.map((r, i) => [1, 2, 3, 4].map((k, j) => (r.num(70) & (1 << j) ? -1 : 1) * (i * 4 + k)));
+  return solidDrafts(pts, faces, (list) => list.flatMap((i): Draft[] => {
+    const own = pts.slice(i * 4, i * 4 + 4).map(({ x, y }) => ({ x, y }));
+    const clean = own.filter((p, j) => dist(p, own[(j + 1) % 4]!) > 1e-9);
+    if (clean.length < 2) return [];
+    return recs[i]!.num(70) ? faceEdges(own, [faces[i]!.map((k) => Math.sign(k) * (Math.abs(k) - i * 4))]) : [{ type: 'polyline', pts: clean, closed: true }];
+  }));
+}
+
+/** Obiekt MESH: 92 = liczba wierzchołków, 93 = długość listy ścian, w której każda zaczyna się od liczby swoich rogów. */
+function subdivision(tags: readonly Tag[]): [Vec3[], number[][]] {
+  const pts: Vec3[] = [];
+  let i = tags.findIndex((t) => t.code === 92) + 1;
+  for (; i > 0 && i < tags.length && tags[i]!.code !== 93; i++) if (tags[i]!.code === 10) pts.push({ x: toNum(tags[i]!.value, 0), y: toNum(tags[i + 1]?.value ?? '', 0), z: toNum(tags[i + 2]?.value ?? '', 0) });
+  const list: number[] = [];
+  for (i++; i > 0 && i < tags.length && tags[i]!.code === 90; i++) list.push(toNum(tags[i]!.value, 0));
+  const faces: number[][] = [];
+  for (let k = 0; k < list.length; k += list[k]! + 1) { if (!(list[k]! > 0)) break; faces.push(list.slice(k + 1, k + 1 + list[k]!).map((n) => n + 1)); }
+  return [pts, faces];
 }
 
 /** Uchwyty obiektów obrysu: po każdej pętli kod 97 podaje ich liczbę, a kody 330 same uchwyty. */

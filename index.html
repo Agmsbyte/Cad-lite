@@ -20,9 +20,11 @@
 <main>
   <canvas id="gl"></canvas>
   <canvas id="overlay" tabindex="0" aria-label="Obszar rysunku"></canvas>
+  <div id="space" hidden><canvas id="gl3d"></canvas><canvas id="over3d" tabindex="0" aria-label="Widok 3D"></canvas></div>
   <div id="view-tools" role="toolbar" aria-label="Widok"></div>
   <div id="block-bar" class="bar" role="region" aria-label="Edycja bloku" hidden></div>
   <div id="view-bar" class="bar" role="region" aria-label="Widok w rzucie" hidden></div>
+  <div id="space-bar" class="bar" role="toolbar" aria-label="Widok 3D" hidden></div>
   <div id="cursor-note" hidden></div>
   <div id="toast" role="status" aria-live="polite" hidden></div>
 </main>
@@ -43,7 +45,7 @@
 <dialog id="plot" aria-labelledby="plot-title"></dialog>
 <dialog id="help" aria-labelledby="help-title"></dialog>
 <dialog id="confirm" aria-labelledby="confirm-title"></dialog>
-<input id="file-input" type="file" accept=".cadlite,.kreska,.json,.dxf" hidden>
+<input id="file-input" type="file" accept=".cadlite,.kreska,.json,.dxf,.step,.stp" hidden>
 <script type="module" src="/src/main.ts"></script>
 </body>
 </html>

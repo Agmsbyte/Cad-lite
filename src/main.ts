@@ -7,8 +7,15 @@ import { MODIFY, VIEW } from './commands/modify';
 import { blockProblem, endBlockEdit } from './document/blockEdit';
 import { Drawing } from './document/document';
 import { emptyDrawing, sampleDrawing } from './document/sample';
-import { type DrawingData, EXTENSION, parse, save } from './io/native';
+import { type DrawingData, EXTENSION, parse, save, snapshot } from './io/native';
 import { readDxf } from './io/dxfRead';
+import { writeStl } from './io/stl';
+import { SOLIDS, SPACE } from './commands/solids';
+import { placedSolids } from './document/space';
+import { UNIT_MM } from './document/types';
+import { I3 } from './geometry/mat3d';
+import { kernelReady, solve } from './kernel/client';
+import { SpaceView } from './ui/view3d';
 import { writeDxf } from './io/dxfWrite';
 import { DEG, type Vec } from './geometry/vec';
 import { CommandManager, Selection } from './interaction/command';
@@ -41,6 +48,8 @@ const cad = new CommandManager({
   ui: (a) => actions[a]?.(),
   starting: () => canvas.endAdjust(true),
   changed: () => changed(),
+  solve,
+  failed: (m) => toast(m),
 }, COMMANDS);
 
 const modes: Modes = {
@@ -49,8 +58,10 @@ const modes: Modes = {
 };
 loadPrefs();
 
-const line = new CommandLine(cad, () => canvas.cursor, () => escape());
+const line = new CommandLine(cad, () => (space.visible ? space.cursor : canvas.cursor), () => escape());
 const canvas = new CanvasView(doc, view, selection, cad, modes);
+const space = new SpaceView(doc, selection, cad, modes, () => canvas.modelTheme, (m) => toast(m));
+canvas.onTheme = () => space.refresh();
 const panel = new Panel(doc, view, selection, cad, (m) => toast(m), {
   settle: () => canvas.endAdjust(true),
   adjust: (id) => canvas.beginAdjust(id),
@@ -59,13 +70,18 @@ const panel = new Panel(doc, view, selection, cad, (m) => toast(m), {
   removeSheet, copySheet,
 });
 
+const LOADING = 'Wczytuję silnik 3D. Za pierwszym razem to ok. 7 MB';
+let loading = false;
 let previous: string | null = null;
 function changed(): void {
   line.update();
   canvas.retrack();
+  space.retrack();
   const name = cad.active?.name ?? null;
+  const waiting = cad.ask?.kind === 'wait';
+  if (waiting && !kernelReady()) { toast(LOADING); loading = true; } else if (!waiting && loading) { loading = false; $('toast').hidden = true; }
   // Zakończona komenda edycyjna zwalnia zaznaczenie, żeby następna nie zaczęła działać na starych obiektach.
-  if (previous && !name && MODIFY.some((c) => c.name === previous) && previous !== 'PASTECLIP') selection.clear();
+  if (previous && !name && [...MODIFY, ...SOLIDS].some((c) => c.name === previous) && previous !== 'PASTECLIP') selection.clear();
   previous = name;
   for (const b of document.querySelectorAll<HTMLElement>('#tools button')) b.setAttribute('aria-pressed', String(b.dataset['cmd'] === name));
   updateUndo();
@@ -97,9 +113,11 @@ function show(data: DrawingData, name: string): void {
   fileName.value = name;
   savedAt = doc.revision;
   fit();
+  space.reset();
 }
 
 function fit(): void {
+  if (space.visible) space.fit();
   const b = doc.extents();
   if (b) view.fit(b, doc.layout ? 0.04 : undefined); else { view.center = { x: 210, y: 148 }; view.scale = Math.min(view.width / 420, view.height / 297) * 0.9; }
   canvas.redraw();
@@ -107,7 +125,8 @@ function fit(): void {
 
 async function open(file: File): Promise<void> {
   try {
-    const name = file.name.replace(/(\.(cadlite|kreska|json|dxf))+$/i, '');
+    const name = file.name.replace(/(\.(cadlite|kreska|json|dxf|step|stp))+$/i, '');
+    if (/\.(step|stp)$/i.test(file.name)) { await openStep(await file.text(), name); return; }
     if (/\.dxf$/i.test(file.name)) {
       const data = readDxf(await file.arrayBuffer());
       show(data, name);
@@ -118,6 +137,54 @@ async function open(file: File): Promise<void> {
   } catch (e) {
     toast(e instanceof Error ? e.message : 'Nie udało się wczytać pliku');
   }
+}
+
+/** STEP otwiera się jako nowy rysunek w milimetrach, od razu w widoku 3D. */
+async function openStep(text: string, name: string): Promise<void> {
+  if (!kernelReady()) toast(LOADING);
+  const { shapes = [] } = await solve({ op: 'stepIn', text, fromMm: 1 }).done;
+  emptyDrawing(doc);
+  doc.transact('STEP', (tx) => { for (const shape of shapes) tx.add({ type: 'solid', shape, m: I3 }); });
+  show({ ...snapshot(doc) }, name);
+  if (space.open()) spaceButton.setAttribute('aria-pressed', 'true');
+  space.fit();
+  toast(`Wczytano bryły: ${shapes.length}`);
+}
+
+/** Zaznaczone bryły, a bez zaznaczenia wszystkie widoczne. */
+function solidsToSave() {
+  const chosen = placedSolids(doc, (e) => selection.ids.has(e.id));
+  return (chosen.length ? chosen : placedSolids(doc, (e) => doc.isVisible(e))).map((s) => s.solid);
+}
+
+async function saveStep(): Promise<void> {
+  const all = solidsToSave();
+  const exact = all.filter((e) => e.shape.brep);
+  if (!exact.length) { toast(all.length ? 'Te bryły są samą siatką. STEP wymaga dokładnego kształtu, zapisz je jako STL' : 'Rysunek nie ma brył'); return; }
+  if (!kernelReady()) toast(LOADING);
+  try {
+    const { text = '' } = await solve({ op: 'stepOut', a: exact.map((e) => ({ brep: e.shape.brep!, m: e.m })), toMm: UNIT_MM[doc.modelSettings.units] }).done;
+    const m = await saveFile(`${title()}.step`, text);
+    toast(exact.length < all.length ? `${m}. Pominięto siatki: ${all.length - exact.length}` : m);
+  } catch (e) { toast(e instanceof Error ? e.message : 'Nie udało się zapisać pliku STEP'); }
+}
+
+async function saveStl(): Promise<void> {
+  const all = solidsToSave();
+  if (!all.length) { toast('Rysunek nie ma brył'); return; }
+  toast(await saveFile(`${title()}.stl`, writeStl(all, UNIT_MM[doc.modelSettings.units])));
+}
+
+/** Przełącza widok 3D. Arkusze są płaskie, więc najpierw przechodzi do modelu. */
+function toggleSpace(): void {
+  if (space.visible) space.close();
+  else {
+    canvas.endAdjust(true);
+    if (doc.layout) { settleBlock(() => { selection.clear(); doc.activate(MODEL); toggleSpace(); }); return; }
+    space.open();
+  }
+  spaceButton.setAttribute('aria-pressed', String(space.visible));
+  canvas.redraw();
 }
 
 /** Kończy edycję bloku. Zwraca false, gdy bloku nie da się zapisać. */
@@ -173,9 +240,12 @@ const actions: Record<string, () => void | Promise<void>> = {
   new: () => guard(() => { cad.cancel(); selection.clear(); places.clear(); emptyDrawing(doc); fileName.value = 'Bez nazwy'; savedAt = doc.revision; fit(); }),
   open: () => guard(() => $('file-input').click()),
   save: () => settleBlock(() => void saveDrawing()),
-  dxf: () => settleBlock(async () => toast(await saveFile(`${title()}.dxf`, writeDxf(doc)))),
+  dxf: () => settleBlock(async () => { const m = await saveFile(`${title()}.dxf`, writeDxf(doc)); toast(placedSolids(doc).length ? `${m}. Bryły są w nim siatkami; dokładny kształt zapisuje STEP` : m); }),
   plot: () => settleBlock(() => (doc.layout ? openSheetPlot(doc, title(), toast) : openPlot(doc, view, title(), toast))),
   sheet: () => newSheet(),
+  space: () => toggleSpace(),
+  step: () => settleBlock(() => void saveStep()),
+  stl: () => settleBlock(() => void saveStl()),
   layers: () => { document.body.classList.remove('no-panel'); savePrefs(); $('layers').scrollIntoView({ block: 'start' }); },
   help: () => openHelp(),
   sample: () => guard(() => { cad.cancel(); selection.clear(); places.clear(); sampleDrawing(doc); fileName.value = 'Kołnierz'; savedAt = doc.revision; fit(); }),
@@ -191,7 +261,7 @@ function openHelp(): void {
       table('Jak podawać punkty', [['10,20', 'współrzędne X,Y'], ['@30,0', 'przesunięcie od ostatniego punktu'], ['@50<45', 'długość i kąt'], ['50', 'długość w kierunku kursora'], ['Enter, spacja', 'zatwierdza albo powtarza ostatnią komendę'], ['Esc', 'przerywa'], ["'ZOOM", 'uruchamia widok w trakcie innej komendy']]),
       table('Mysz i dotyk', [['Kółko', 'powiększa w miejscu kursora'], ['Środkowy przycisk', 'przesuwa kartkę'], ['Prawy przycisk', 'działa jak Enter'], ['Okno w prawo', 'zaznacza obiekty w całości w środku'], ['Okno w lewo', 'zaznacza także przecięte'], ['Dwuklik', 'otwiera blok, tekst albo widok w rzucie'], ['Dwa palce', 'przesuwają i powiększają']]),
       table('Klawisze', [['F3', 'przyciąganie do obiektów'], ['F7', 'siatka'], ['F8', 'ortho'], ['F9', 'skok do siatki'], ['F10', 'śledzenie biegunowe'], ['Ctrl+Z, Ctrl+Y', 'cofnij, ponów'], ['Ctrl+C, Ctrl+V', 'kopiuj, wklej'], ['Ctrl+A', 'zaznacz wszystko'], ['Delete', 'usuń zaznaczone']]),
-      table('Rysowanie', list(DRAW)), table('Zmiany', list(MODIFY)), table('Widok i pliki', list(VIEW))),
+      table('Rysowanie', list(DRAW)), table('Zmiany', list(MODIFY)), table('Bryły 3D', list(SOLIDS)), table('Widok i pliki', list([...VIEW, ...SPACE]))),
     h('div', { class: 'foot' },
       h('button', { type: 'button', class: 'btn', onclick: () => { box.close(); void actions['sample']!(); } }, 'Otwórz rysunek przykładowy'),
       h('button', { type: 'button', class: 'btn main', onclick: () => box.close() }, 'Zamknij')));
@@ -214,6 +284,7 @@ const places = new Map<number, { center: Vec; scale: number }>();
 doc.onActivate((to, from) => {
   places.set(from, { center: view.center, scale: view.scale });
   view.forget();
+  if (to !== MODEL && space.visible) { space.close(); spaceButton.setAttribute('aria-pressed', 'false'); }
   const p = places.get(to);
   if (p) { view.center = p.center; view.scale = p.scale; } else fit();
 });
@@ -299,6 +370,7 @@ const GROUPS: [string, string[]][] = [
   ['Rysuj', ['LINE', 'PLINE', 'CIRCLE', 'ARC', 'RECTANG', 'POLYGON', 'ELLIPSE', 'POINT', 'HATCH', 'TEXT']],
   ['Wymiaruj', ['DIMLINEAR', 'DIMALIGNED', 'DIMRADIUS', 'DIMDIAMETER', 'DIMANGULAR']],
   ['Zmień', ['MOVE', 'COPY', 'ROTATE', 'SCALE', 'MIRROR', 'TRIM', 'EXTEND', 'OFFSET', 'FILLET', 'CHAMFER', 'ARRAY', 'JOIN', 'EXPLODE', 'ERASE']],
+  ['Bryły', ['EXTRUDE', 'REVOLVE', 'BOX', 'CYLINDER', 'SPHERE', 'UNION', 'SUBTRACT', 'INTERSECT', 'MOVEZ', 'ROTATE3D']],
   ['Bloki', ['BLOCK', 'INSERT', 'BEDIT']],
   ['Arkusz', ['MVIEW']],
   ['Zmierz', ['DIST', 'AREA']],
@@ -309,12 +381,14 @@ $('tools').append(...GROUPS.flatMap(([name, list]) => [h('h2', {}, name), h('div
 }))]));
 
 const viewButton = (glyph: string, label: string, fn: (b: HTMLElement) => void) => { const b: HTMLButtonElement = h('button', { type: 'button', title: label, 'aria-label': label, onclick: () => fn(b) }, icon(ICONS[glyph]!)); return b; };
+const spaceButton = h('button', { type: 'button', class: 'text', title: 'Widok 3D', 'aria-label': 'Widok 3D', 'aria-pressed': 'false', onclick: () => run('3D') }, '3D');
 $('view-tools').append(
   viewButton('layers', 'Panel warstw i właściwości', () => { document.body.classList.toggle('no-panel'); savePrefs(); }),
   viewButton('fit', 'Pokaż cały rysunek', fit),
-  viewButton('plus', 'Powiększ', () => canvas.zoom(1.5)),
-  viewButton('minus', 'Pomniejsz', () => canvas.zoom(1 / 1.5)),
-  viewButton('hand', 'Przesuwanie kartki', (b) => { canvas.hand = !canvas.hand; b.setAttribute('aria-pressed', String(canvas.hand)); $('overlay').classList.toggle('pan', canvas.hand); }),
+  spaceButton,
+  viewButton('plus', 'Powiększ', () => (space.visible ? space : canvas).zoom(1.5)),
+  viewButton('minus', 'Pomniejsz', () => (space.visible ? space : canvas).zoom(1 / 1.5)),
+  viewButton('hand', 'Przesuwanie kartki', (b) => { canvas.hand = space.hand = !canvas.hand; b.setAttribute('aria-pressed', String(canvas.hand)); $('overlay').classList.toggle('pan', canvas.hand); }),
   viewButton('help', 'Komendy i skróty', openHelp));
 
 type Flag = 'grid' | 'snapGrid' | 'ortho' | 'polar' | 'osnap' | 'weights';
@@ -336,6 +410,7 @@ for (const [f, label, key] of FLAGS) flagButtons.set(f, h('button', { type: 'but
 const snapMore = h('button', { type: 'button', 'aria-label': 'Wybór punktów przyciągania', title: 'Które punkty przyciągają', onclick: () => snapMenu() }, '▾');
 $('status').append(coords, flagButtons.get('osnap')!, snapMore, ...FLAGS.slice(1).map(([f]) => flagButtons.get(f)!), layerNote);
 canvas.onCursor = (p: Vec) => { coords.textContent = `${formatNumber(p.x, 3)}, ${formatNumber(p.y, 3)}`; };
+space.onCursor = canvas.onCursor;
 canvas.onEdit = (e) => {
   if (e.type === 'insert') { cad.run('BEDIT'); return; }
   document.body.classList.remove('no-panel'); if (e.type === 'text' || e.type === 'dim') panel.focusText();

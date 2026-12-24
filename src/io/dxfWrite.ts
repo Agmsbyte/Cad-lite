@@ -1,4 +1,5 @@
 import type { Path } from '../geometry/curves';
+import { type Vec3, apply3 } from '../geometry/mat3d';
 import { type Vec, DEG, TAU, add, dist, len, mul, normAngle, perp, polar, sub } from '../geometry/vec';
 import { isEmpty } from '../geometry/bbox';
 import { dimShape, dimValue } from '../document/dimension';
@@ -7,7 +8,7 @@ import { type Context, explode } from '../document/entity';
 import { interiorPoint, loopSources } from '../document/hatch';
 import { layoutFrame, viewportFactor } from '../document/layout';
 import { LINE_SPACING } from '../document/strokeFont';
-import { type BlockDef, DEFAULT_LAYER, type DimEnt, type Entity, type HatchEnt, type Layout, MODEL, type Units, paperMm, paperUnit } from '../document/types';
+import { type BlockDef, DEFAULT_LAYER, type DimEnt, type Entity, type HatchEnt, type Layout, MODEL, type Units, paperMm, paperUnit, type Shape, type SolidEnt } from '../document/types';
 import { HATCHES, LINETYPES } from '../render/patterns';
 import { colorToAci } from './aci';
 
@@ -318,10 +319,42 @@ class Writer {
     if (cls) this.g(100, cls);
   }
 
+  /** Bryła jako siatka wielościenna; numery wierzchołków są tam 16-bitowe, więc duża siatka dzieli się na części. */
+  private mesh(e: SolidEnt, owner: string): void {
+    const { pos, idx } = e.shape;
+    const shown = visibleEdges(e.shape);
+    const key = (i: number) => `${pos[i * 3]},${pos[i * 3 + 1]},${pos[i * 3 + 2]}`;
+    for (let from = 0; from < idx.length;) {
+      const ids = new Map<string, number>();
+      const pts: Vec3[] = [];
+      const faces: number[][] = [];
+      for (; from < idx.length && pts.length < 32000 && faces.length < 32000; from += 3) {
+        const tri = [idx[from]!, idx[from + 1]!, idx[from + 2]!];
+        const numbers = tri.map((i) => {
+          const k = key(i);
+          if (!ids.has(k)) { pts.push(apply3(e.m, pos[i * 3]!, pos[i * 3 + 1]!, pos[i * 3 + 2]!)); ids.set(k, pts.length); }
+          return ids.get(k)!;
+        });
+        if (new Set(numbers).size === 3) faces.push(numbers.map((n, j) => (shown(tri[j]!, tri[(j + 1) % 3]!) ? n : -n)));
+      }
+      const handle = this.known.get(e.id) ?? this.handle();
+      this.known.set(e.id, handle);
+      this.common('POLYLINE', e, owner, 'AcDbPolyFaceMesh');
+      // Następna część potrzebuje własnego uchwytu.
+      this.known.delete(e.id);
+      this.g(66, 1); this.pt(10, { x: 0, y: 0 }); this.g(70, 64); this.g(71, pts.length); this.g(72, faces.length);
+      const part = (type: string) => { this.g(0, type); this.g(5, this.handle()); this.g(330, handle); this.g(100, 'AcDbEntity'); if (this.onPaper) this.g(67, 1); this.g(8, tableName(e.layer)); };
+      for (const p of pts) { part('VERTEX'); this.g(100, 'AcDbVertex'); this.g(100, 'AcDbPolyFaceMeshVertex'); this.real(10, p.x); this.real(20, p.y); this.real(30, p.z); this.g(70, 192); }
+      for (const f of faces) { part('VERTEX'); this.g(100, 'AcDbFaceRecord'); this.pt(10, { x: 0, y: 0 }); this.g(70, 128); f.forEach((n, i) => this.g(71 + i, n)); }
+      part('SEQEND');
+    }
+  }
+
   private entity(e: Entity, owner: string, space = MODEL): void {
     switch (e.type) {
       // Rzuty zapisuje sheet(); poza arkuszem nie mają znaczenia.
       case 'viewport': return;
+      case 'solid': this.mesh(e, owner); return;
       case 'line': this.common('LINE', e, owner, 'AcDbLine'); this.pt(10, e.a); this.pt(11, e.b); return;
       case 'point': this.common('POINT', e, owner, 'AcDbPoint'); this.pt(10, e.p); return;
       case 'circle': this.common('CIRCLE', e, owner, 'AcDbCircle'); this.pt(10, e.c); this.real(40, e.r); return;
@@ -499,3 +532,32 @@ const symbols = (s: string): string => s.replace(/Ø|⌀/g, '%%c').replace(/°/g
 /** Nazwa warstwy lub bloku bez znaków, których AutoCAD nie przyjmuje; gwiazdka na początku oznacza blok anonimowy. */
 const tableName = (s: string): string => encode((s.startsWith('*') ? '*' : '') + (s.replace(/^\*/, '').replace(/[<>/\\":;?*|=`,]/g, '_') || '_'));
 const encode = (s: string): string => s.replace(/[\r\n]+/g, ' ').replace(/[^\x20-\x7e]/g, (c) => `\\U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}`);
+
+/** Które boki trójkątów są krawędziami bryły? Reszta to podział ściany i w innym programie tylko by przeszkadzała. */
+function visibleEdges({ brep, pos, idx, edges }: Shape): (a: number, b: number) => boolean {
+  const at = (i: number) => `${pos[i * 3]},${pos[i * 3 + 1]},${pos[i * 3 + 2]}`;
+  const pair = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
+  if (!brep) {
+    const known = new Set(edges.flatMap((e) => Array.from({ length: e.length / 3 - 1 }, (_, i) => pair(e.slice(i * 3, i * 3 + 3).join(), e.slice(i * 3 + 3, i * 3 + 6).join()))));
+    return (a, b) => known.has(pair(at(a), at(b)));
+  }
+  // Ściany z silnika mają osobne wierzchołki, więc bok użyty raz leży na brzegu ściany. Szew walca ma po obu stronach ten sam kierunek.
+  const normal = (i: number) => {
+    const [p, q, r] = [0, 1, 2].map((k) => idx[i + k]! * 3) as [number, number, number];
+    const [u, w] = [[0, 1, 2].map((k) => pos[q + k]! - pos[p + k]!), [0, 1, 2].map((k) => pos[r + k]! - pos[p + k]!)] as [number[], number[]];
+    const n = [u[1]! * w[2]! - u[2]! * w[1]!, u[2]! * w[0]! - u[0]! * w[2]!, u[0]! * w[1]! - u[1]! * w[0]!];
+    const l = Math.hypot(...n) || 1;
+    return n.map((x) => x / l);
+  };
+  const uses = new Map<string, number>();
+  const sides = new Map<string, number[][]>();
+  const own = (a: number, b: number) => `${Math.min(a, b)}/${Math.max(a, b)}`;
+  const each = (f: (a: number, b: number, tri: number) => void) => { for (let i = 0; i < idx.length; i += 3) for (let k = 0; k < 3; k++) f(idx[i + k]!, idx[i + ((k + 1) % 3)]!, i); };
+  each((a, b) => uses.set(own(a, b), (uses.get(own(a, b)) ?? 0) + 1));
+  each((a, b, i) => { if (uses.get(own(a, b)) !== 1) return; const k = pair(at(a), at(b)); const l = sides.get(k); if (l) l.push(normal(i)); else sides.set(k, [normal(i)]); });
+  return (a, b) => {
+    if (uses.get(own(a, b)) !== 1) return false;
+    const [n, o] = sides.get(pair(at(a), at(b))) ?? [];
+    return !n || !o || n[0]! * o[0]! + n[1]! * o[1]! + n[2]! * o[2]! < 0.95;
+  };
+}

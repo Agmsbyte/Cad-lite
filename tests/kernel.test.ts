@@ -35,6 +35,7 @@ describe('bryły z obrysu', () => {
     const want = 100000 - 2000 * Math.PI;
     const s = make({ op: 'extrude', profiles: [profile(rect(0, 0, 100, 50), disc(30, 25, 10))], height: 20 });
     near(volume(at(s)), want);
+    expect(s.edges).toHaveLength(14);
     const back = { ...rect(0, 0, 100, 50), pts: [...rect(0, 0, 100, 50).pts].reverse() };
     const down = make({ op: 'extrude', profiles: [profile(back, disc(30, 25, 10))], height: -20 });
     near(volume(at(down)), want);

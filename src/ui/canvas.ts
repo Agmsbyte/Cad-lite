@@ -31,6 +31,8 @@ export class CanvasView {
   private modelColors!: Colors;
   /** Kartka jest biała w obu motywach, bo ma wyglądać jak wydruk. */
   private paperColors!: Colors;
+  get modelTheme(): Theme & { snap: string } { return this.modelColors; }
+  onTheme: () => void = () => {};
   private get colors(): Colors { return this.doc.layout ? this.paperColors : this.modelColors; }
   /** Ustawianie widoku w rzucie: live to rzut w trakcie zmian, jeszcze niezapisany. */
   private adjust: { start: ViewportEnt; live: ViewportEnt; wheel: number } | null = null;
@@ -73,7 +75,7 @@ export class CanvasView {
     });
     sel.onChange(() => { this.renderer?.setSelection(sel.ids); this.redraw(); });
     new ResizeObserver(() => this.resize()).observe(this.top.parentElement!);
-    const themed = () => { this.readColors(); this.renderer?.setTheme(this.colors); this.redraw(); };
+    const themed = () => { this.readColors(); this.renderer?.setTheme(this.colors); this.redraw(); this.onTheme(); };
     matchMedia('(prefers-color-scheme: dark)').addEventListener('change', themed);
     new MutationObserver(themed).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
     this.bind();

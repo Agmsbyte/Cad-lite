@@ -52,6 +52,9 @@ main { grid-area: main; position: relative; overflow: hidden; background: var(--
 main canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; outline: none; }
 #overlay { cursor: none; user-select: none; -webkit-user-select: none; }
 #overlay.pan { cursor: grab; }
+#space { position: absolute; inset: 0; }
+#over3d { cursor: crosshair; user-select: none; -webkit-user-select: none; }
+#view-tools .text { font-weight: 600; }
 #view-tools { position: absolute; right: 10px; top: 10px; display: grid; gap: 1px; background: var(--rule); border: 1px solid var(--rule); border-radius: 7px; overflow: hidden; }
 #view-tools button { width: 38px; height: 38px; display: grid; place-items: center; background: var(--panel); border-radius: 0; }
 #view-tools button:hover { background: var(--panel-2); }
@@ -172,7 +175,9 @@ dialog .foot .btn { min-height: 38px; padding: 0 16px; }
   #history { height: 44px; padding-top: 3px; }
   #command-input { font-size: 16px; }
   #status output { display: none; }
-  #view-tools button:nth-child(n+3):nth-child(-n+5) { display: none; }
+  #view-tools button:nth-child(n+4):nth-child(-n+6) { display: none; }
+  #space-bar > div, #space-bar .main { display: none; }
+  #space-bar { justify-content: center; }
   #plot .body { grid-template-columns: minmax(0, 1fr); }
   #plot .preview { order: -1; }
   #enter, #escape { height: 40px; }
