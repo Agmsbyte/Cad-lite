@@ -464,7 +464,9 @@ addEventListener('keydown', (e) => {
   if (document.querySelector('dialog[open]')) return;
   const target = e.target as HTMLElement;
   const inCommand = target.id === 'command-input';
-  const inField = !inCommand && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName);
+  // Pole wyboru, lista i kolor nie mają tekstu, więc Ctrl+Z ma w nich cofać zmianę rysunku.
+  const wordless = target.tagName === 'SELECT' || /^(checkbox|color)$/.test((target as HTMLInputElement).type ?? '');
+  const inField = !inCommand && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName) && !(wordless && (e.ctrlKey || e.metaKey));
   const flag = FLAGS.find(([, , k]) => k && k === e.key);
   if (flag) { e.preventDefault(); toggle(flag[0]); return; }
   if (e.key === 'F1') { e.preventDefault(); openHelp(); return; }
