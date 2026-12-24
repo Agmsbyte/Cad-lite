@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "license": "MIT",
-  "description": "Edytor CAD 2D w przeglądarce",
+  "description": "Edytor CAD 2D z bryłami 3D w przeglądarce",
   "type": "module",
   "scripts": {
     "dev": "vite",

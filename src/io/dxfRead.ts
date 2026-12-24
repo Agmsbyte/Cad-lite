@@ -80,6 +80,8 @@ class Reader {
   private readonly byHandle = new Map<string, EntityId>();
   private readonly hatchFrom = new Map<EntityId, string[]>();
   private unlinked = 0;
+  /** Obiekty z wysokością (kod 39): w AutoCAD-zie to pionowe ściany. */
+  private raised = 0;
   /** Numer okna z pliku; 0, gdy arkusza nigdy nie otwarto i program nie nadał numerów. */
   private readonly windowIds = new Map<Entity, number>();
   /** Linie konstrukcyjne: na razie krótki odcinek wyznaczający kierunek. */
@@ -174,6 +176,7 @@ class Reader {
     const everything = [...drawn, ...[...this.blocks.values()].flatMap((b) => b.entities)];
     for (const e of everything) if (!this.layers.has(e.layer)) this.layers.set(e.layer, { ...DEFAULT_LAYER, name: e.layer });
     if (settings.currentLayer !== NO_PLOT && !everything.some((e) => e.layer === NO_PLOT)) this.layers.delete(NO_PLOT);
+    if (this.raised) this.notes.add(`Obiekty z wysokością (${this.raised}) wczytano płasko. Zamknięte obrysy zamieni w bryły komenda EXTRUDE`);
     if (this.unlinked) this.notes.add(`Kreskowania (${this.unlinked}) wczytano bez powiązania z obrysem. Nie zmienią się razem z nim`);
     if (['3DSOLID', 'BODY', 'SURFACE', 'REGION'].some((k) => this.skipped.has(k))) this.notes.add('Bryły 3DSOLID mają w DXF zamknięty format. Zapisz je w swoim programie jako STEP i otwórz ten plik');
     if (this.skipped.size) this.notes.add(`Pominięto nieobsługiwane obiekty: ${[...this.skipped].map(([k, n]) => `${k} (${n})`).join(', ')}`);
@@ -352,6 +355,7 @@ class Reader {
       else drafts = this.convert(r);
       if (!drafts) { this.skipped.set(r.type, (this.skipped.get(r.type) ?? 0) + 1); continue; }
       const common = this.common(r);
+      if (Math.abs(r.num(39)) > 1e-9 && ['LINE', 'CIRCLE', 'ARC', 'LWPOLYLINE', 'POLYLINE'].includes(r.type)) this.raised++;
       const axes = this.axesOf(r);
       for (let d of drafts) {
         if (axes && d.type !== 'viewport' && d.type !== 'solid') {

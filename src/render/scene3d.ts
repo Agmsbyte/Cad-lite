@@ -113,7 +113,7 @@ export class Scene3D {
       line: (ax, ay, bx, by, s) => { seg.push(ax - origin.x, ay - origin.y, 0, bx - origin.x, by - origin.y, 0); segColor.push(ink(s.color)); },
       fill: (xy, idx, s, faint) => { if (faint) return; for (const i of idx) { tri.push(xy[i * 2]! - origin.x, xy[i * 2 + 1]! - origin.y); triColor.push(ink(s.color)); } },
     };
-    for (const e of doc.entities.values()) if (e.type !== 'solid' && !skip.has(e.id) && doc.isVisible(e)) display(e as Entity, doc, { px: size / 1500 }, sink);
+    for (const e of doc.entities.values()) if (e.type !== 'solid' && !skip.has(e.id) && doc.isVisible(e)) display(e as Entity, doc, { px: size / 1500, flat: true }, sink);
     this.flat = this.upload(origin, seg, segColor, tri, triColor);
   }
 
@@ -167,10 +167,12 @@ export class Scene3D {
       this.drawLines(this.flat.lines, this.flat.segments, m, dpr, 1.3, 2e-5, null);
     }
     const edge = rgb(theme.fg);
+    // Siatka z obcego pliku ma linię przy każdym trójkącie; w pełnej czerni zlałyby się w plamę.
+    const soft = edge.map((x, i) => x * 0.35 + rgb('#8d877f')[i]! * 0.65) as [number, number, number];
     for (const s of solids) {
       const model = this.model(s.solid.shape);
       const lit = look.selected.has(s.owner) || s.owner === look.hover;
-      this.drawLines(model.edges, model.segments, view(cam, s.solid.m, model.center, range), dpr, lit ? 2 : 1.3, 4e-5, lit ? rgb(theme.select) : edge);
+      this.drawLines(model.edges, model.segments, view(cam, s.solid.m, model.center, range), dpr, lit && s.solid.shape.brep ? 2 : s.solid.shape.brep ? 1.3 : 1, 4e-5, lit ? rgb(theme.select) : s.solid.shape.brep ? edge : soft);
     }
     gl.bindVertexArray(null);
   }

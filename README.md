@@ -1,6 +1,7 @@
 # Cad-lite
 
 Edytor CAD 2D w przeglądarce: rysowanie, warstwy, wymiary, kreskowanie, bloki, linia komend, DXF i wydruk PDF w skali.
+Z rysunku powstają też dokładne bryły 3D, które można oglądać, składać i zapisać jako STEP lub STL.
 TypeScript, własny renderer WebGL2, bez frameworka.
 
 ## Uruchomienie
@@ -11,6 +12,8 @@ npm run dev
 ```
 
 `npm run build` tworzy jeden plik `dist/index.html`, który działa po dwukrotnym kliknięciu, bez serwera i instalacji.
+Obok leży silnik brył (`occt.js` i `occt.wasm`, 23 MB, ok. 7 MB po kompresji). Wczytuje się przy pierwszej operacji 3D
+i wymaga otwarcia programu ze strony internetowej, bo przeglądarka nie pozwala na to plikom z dysku.
 `npm test` uruchamia testy.
 
 ## Co działa
@@ -21,9 +24,10 @@ npm run dev
 | Zmiany | przesuń, kopiuj, obróć, skaluj, lustro, utnij, wydłuż, odsuń, zaokrąglij, fazuj, szyk, połącz, rozbij, usuń, uchwyty |
 | Opis | wymiar liniowy, dopasowany, promienia, średnicy, kąta; kreskowanie z wyspami, skojarzone z obrysem; skala opisu |
 | Struktura | warstwy (kolor, typ, grubość, widoczność, blokada, druk), bloki z edycją w miejscu, właściwości |
+| Bryły 3D | widok 3D, wyciągnięcie i obrót obrysu, prostopadłościan, walec, kula, suma, różnica, część wspólna, przesuwanie w pionie i obrót w przestrzeni |
 | Arkusze | kartki A4–A0 z ramką i tabelką, rzuty w różnych skalach, warstwy osobno w każdym rzucie, rysowanie na papierze |
 | Precyzja | przyciąganie do 9 rodzajów punktów, ortho, śledzenie biegunowe, siatka, współrzędne z klawiatury |
-| Pliki | własny format `.cadlite` z numerem wersji, DXF z arkuszami (zapis R2004, odczyt od R12 do R2018), PDF w skali, także wielostronicowy |
+| Pliki | własny format `.cadlite` z numerem wersji, DXF z arkuszami (zapis R2004, odczyt od R12 do R2018), PDF w skali, także wielostronicowy, STEP w obie strony, STL |
 
 Pełna lista komend i skrótów jest w programie pod F1.
 
@@ -35,7 +39,8 @@ src/document      obiekty, warstwy, bloki, transakcje i undo, wymiary, czcionka 
 src/interaction   komendy jako maszyny stanów, przyciąganie, wybór, uchwyty, kamera
 src/commands      LINE, CIRCLE, MOVE, TRIM…
 src/render        obiekty → odcinki i trójkąty, WebGL2, wzory linii i kreskowania
-src/io            format własny, DXF, PDF
+src/kernel        Open CASCADE w osobnym wątku: obrysy wchodzą, kształty wychodzą
+src/io            format własny, DXF, PDF, STL
 src/ui            płótno, panele, linia komend, okna
 ```
 
@@ -48,6 +53,9 @@ Zasady, których warto pilnować:
 - Ekran, podgląd, PDF i DXF korzystają z tych samych funkcji `display` i `dimShape`, więc pokazują to samo.
 - Kreskowanie pamięta obiekty obrysu (`assoc`). `Transaction.commit` przelicza je w tej samej transakcji (`src/document/hatch.ts`), więc cofają się razem z obrysem. Kopie tworzy `copyEntities`, bo przepina powiązania.
 - Edycja bloku (`src/document/blockEdit.ts`) jest częścią stanu rysunku, więc cofanie przechodzi przez jej początek i koniec.
+- Bryła (`solid`) trzyma dokładny kształt, gotową siatkę i macierz położenia. Wyświetlanie, przesuwanie, cofanie i zapis nie potrzebują silnika. Kopie dzielą jeden kształt.
+- Komenda czeka na silnik przez `yield { kind: 'wait' }`. Esc porzuca wynik, a błąd silnika zostawia rysunek bez zmian.
+- `scripts/occt.ts` podmienia w loaderze silnika dwa miejsca, które składały kod w locie. Gdy nowa wersja pakietu nie pasuje, budowanie się zatrzymuje.
 - Zmiana struktury pliku podnosi `VERSION` w `src/io/native.ts` i dodaje migrację.
 
 ## Kontrola DXF niezależnym programem
@@ -63,11 +71,15 @@ python scripts/check_dxf.py out/kontrola.dxf out/arkusz.png Kontrola
 
 ## Ograniczenia
 
-- Brak DWG, 3D, więzów, xref i skryptów.
+- Brak DWG, więzów, xref i skryptów.
+- W 3D nie ma jeszcze zaokrągleń i faz, rysowania na dowolnej ścianie, historii operacji ani rzutów z ukrytymi liniami. Na arkuszu bryła jest obrysem widzianym z góry.
+- Do DXF bryły trafiają jako siatki. Dokładny kształt zachowują STEP i `.cadlite`. Siatki z DXF można oglądać i przesuwać, ale nie składać.
+- STEP wczytuje kształty bez nazw i kolorów. Zapis sprawdzono odczytem w Open CASCADE, a nie w innych programach.
+- Wstawienia bloków leżą na wysokości 0, także gdy w DXF są uniesione.
 - Wymiary i wzory linii mają w każdym rzucie tę samą wielkość na papierze. DXF tego nie zapisze: w innych programach wymiary mają wielkość z modelu.
 - Wymiary wstawia się w modelu, nie na arkuszu. Rzuty są prostokątne i nieobrócone.
 - DXF sprawdzono na 3191 publicznych plikach (LibreDWG, LibreCAD, QCAD, ezdxf i inne) i w `ezdxf`, a nie w samym AutoCAD-zie.
-- Import pomija obrazy, bryły 3D, regiony, maski (WIPEOUT), tolerancje geometryczne i obiekty nakładek. Program wypisuje, co pominął. Binarnego DXF nie czyta.
+- Import pomija obrazy, bryły ACIS (3DSOLID), regiony, maski (WIPEOUT), tolerancje geometryczne i obiekty nakładek. Program wypisuje, co pominął. Binarnego DXF nie czyta.
 - Linie konstrukcyjne (XLINE, RAY) po wczytaniu mają długość rysunku, a multilinie, tabele i odnośniki są zwykłymi obiektami.
 - Gdy wymiar w pliku ma inny zapis niż w programie (stopy i cale, tolerancje), zostaje tekst z pliku i nie zmienia się razem z geometrią.
 - Splajny z DXF zamieniają się na polilinie.
@@ -80,4 +92,5 @@ python scripts/check_dxf.py out/kontrola.dxf out/arkusz.png Kontrola
 ## Licencja
 
 [MIT](LICENSE). Program korzysta z bibliotek `rbush` (MIT), `earcut` (ISC) i `quickselect` (ISC).
+Silnik brył to Open CASCADE Technology w wydaniu `replicad-opencascadejs` (LGPL 2.1 z wyjątkiem Open CASCADE). Leży w osobnych plikach, które można podmienić; `occt-LICENSE.txt` zawiera jego licencję i opis zmian.
 Kształty liter: Hershey Simplex, A. V. Hershey, U.S. National Bureau of Standards.

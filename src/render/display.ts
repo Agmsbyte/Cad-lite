@@ -24,6 +24,8 @@ export interface DisplayOptions {
   px: number;
   /** Bez uproszczeń dla małych obiektów (druk). */
   exact?: boolean;
+  /** Bez brył, także tych w blokach: widok 3D rysuje je osobno, w przestrzeni. */
+  flat?: boolean;
 }
 
 export interface DisplayContext extends Context {
@@ -101,7 +103,7 @@ export function display(e: Entity, ctx: DisplayContext, opt: DisplayOptions, sin
       q.forEach((p, i) => { const n = q[(i + 1) % 4]!; sink.line(p.x, p.y, n.x, n.y, look); });
       return false;
     }
-    case 'solid': for (const c of topCurves(e)) stroke(flatten(c, tol)); return true;
+    case 'solid': if (!opt.flat) for (const c of topCurves(e)) stroke(flatten(c, tol)); return true;
     case 'hatch': drawHatch(e, opt, sink, style, plain); return true;
     case 'insert': {
       const def = ctx.blocks.get(e.block);

@@ -85,14 +85,15 @@ export class SpaceView {
   /** Po wczytaniu innego rysunku widok zaczyna od nowa. */
   reset(): void { this.entered = false; if (this.visible) { this.sync(); this.entered = true; this.cam.look('iso'); this.fit(); } }
 
+  private get barBelow(): boolean { return matchMedia('(max-width: 640px)').matches; }
+
   fit(): void {
     this.sync();
     const bar = $('space-bar');
     // Na telefonie pasek jest na dole, więc obraz przesuwa się w górę.
-    const low = matchMedia('(max-width: 640px)').matches;
     const room = bar.offsetHeight + 16;
     this.cam.fit(this.box, room);
-    if (low) this.cam.pan(0, -room);
+    if (this.barBelow) this.cam.pan(0, -room);
     this.refresh();
   }
   zoom(k: number): void { this.cam.zoomAt({ x: this.cam.width / 2, y: this.cam.height / 2 }, k); this.refresh(); }
@@ -152,7 +153,7 @@ export class SpaceView {
     const hovered = this.hover === null || this.sel.ids.has(this.hover) ? undefined : this.doc.entities.get(this.hover);
     if (flat(hovered)) this.sketch([hovered], 0, theme.select, 3);
     if (this.screen) this.paintAsk(theme);
-    this.paintAxes(theme);
+    this.paintAxes();
   }
 
   private paintAsk(theme: Theme & { snap: string }): void {
@@ -203,7 +204,7 @@ export class SpaceView {
   /** Obiekty płaskie na wysokości z, narysowane na wierzchu. */
   private sketch(list: readonly Entity[], z: number, color: string, width: number): void {
     const sink: Sink = { line: (ax, ay, bx, by) => this.stroke([{ x: ax, y: ay, z }, { x: bx, y: by, z }], color, width), fill: () => {} };
-    for (const e of list) display(e, this.doc, { px: 1 / this.cam.scale }, sink);
+    for (const e of list) display(e, this.doc, { px: 1 / this.cam.scale, flat: true }, sink);
   }
 
   private stroke(pts: readonly Vec3[], color: string, width: number): void {
@@ -215,10 +216,10 @@ export class SpaceView {
     g.stroke();
   }
 
-  private paintAxes(theme: Theme): void {
+  private paintAxes(): void {
     const { g, cam } = this;
     const { right, up } = cam.axes();
-    const [ox, oy] = [46, cam.height - 46];
+    const [ox, oy] = [46, cam.height - 46 - (this.barBelow ? $('space-bar').offsetHeight + 12 : 0)];
     g.font = '600 13px Barlow, sans-serif';
     g.textAlign = 'center';
     g.textBaseline = 'middle';
@@ -231,7 +232,6 @@ export class SpaceView {
     }
     g.textAlign = 'start';
     g.textBaseline = 'alphabetic';
-    void theme;
   }
 
   private asEntities(list: readonly Draft[]): Entity[] {

@@ -12,6 +12,7 @@ import { pickAt, pickBox } from '../src/interaction/pick';
 import { findSnap } from '../src/interaction/snap';
 import { View } from '../src/interaction/view';
 import { parse, save, snapshot } from '../src/io/native';
+import { display } from '../src/render/display';
 import { boxShape, cylinderShape } from './shapes';
 
 let doc: Drawing;
@@ -96,6 +97,12 @@ describe('edycja', () => {
     sel.replace([[...doc.entities.values()][1]!.id]);
     type('X');
     expect(box3(solids()[0]!)).toMatchObject({ minX: 100, maxZ: 30 });
+  });
+  it('widok 3D pomija bryły z bloku w rysunku płaskim, bo rysuje je osobno', () => {
+    doc.transact('b', (tx) => { tx.setBlock({ name: 'Mieszany', base: v(0, 0), entities: [as(box()), { ...as({ type: 'line', a: v(0, 0), b: v(9, 9) }), id: 2 } as unknown as Entity] }); tx.add({ type: 'insert', block: 'Mieszany', p: v(0, 0), sx: 1, sy: 1, rot: 0 }); });
+    const count = (flat: boolean) => { let n = 0; for (const e of doc.entities.values()) display(e, doc, { px: 0.1, flat }, { line: () => { n++; }, fill: () => {} }); return n; };
+    expect(count(false)).toBe(5);
+    expect(count(true)).toBe(1);
   });
   it('objętość z siatki zgadza się bez danych z silnika', () => {
     expect(meshSize(boxShape(10, 20, 30))).toEqual({ volume: 6000, area: 2200 });

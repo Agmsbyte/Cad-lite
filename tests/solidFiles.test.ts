@@ -110,6 +110,11 @@ describe('DXF: import siatek', () => {
     expect(placed).toHaveLength(1);
     expect(box3(placed[0]!.solid)).toMatchObject({ minX: 100, maxX: 102, maxZ: 4 });
   });
+  it('linia z wysokością zostaje linią, a program o tym mówi', () => {
+    const { all, notes } = load(dxf('0', 'LINE', '8', '0', '39', 3, '10', 0, '20', 0, '11', 1, '21', 1));
+    expect(all.map((e) => e.type)).toEqual(['line']);
+    expect(notes!.join()).toMatch(/wysokością \(1\)/);
+  });
   it('bryła ACIS jest pominięta z podpowiedzią o STEP', () => {
     const { all, notes } = load(dxf('0', '3DSOLID', '8', '0', '1', 'xyz', '0', 'LINE', '8', '0', '10', 0, '20', 0, '11', 1, '21', 1));
     expect(all).toHaveLength(1);
