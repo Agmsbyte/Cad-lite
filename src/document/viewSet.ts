@@ -3,8 +3,7 @@ import { type Vec, dot, mul, sub, v } from '../geometry/vec';
 import type { Drawing, Transaction } from './document';
 import { type Rect, addLayout, paperArea, standardScale } from './layout';
 import { type Frame, LOOKS, type LookName, dot3, frameOf, project, sectionFrame, unproject } from './looks';
-import { viewMatrix } from './projection';
-import { apply, inverse } from '../geometry/mat';
+import { turnBreaks } from './breaks';
 import type { Box3 } from './solid';
 import { type Draft, type EntityId, type Layout, UNIT_MM, type ViewEnt } from './types';
 
@@ -84,7 +83,7 @@ export function sectionName(doc: Drawing): string {
 export function sectionDraft(doc: Drawing, parent: ViewEnt, q: Vec, n: Vec, at: Vec, name: string): (Draft & { type: 'view' }) | null {
   const f = frameOf(parent);
   const own = sectionFrame(f, n);
-  const through = unproject(f, apply(inverse(viewMatrix(parent, UNIT_MM[doc.modelSettings.units])), q));
+  const through = unproject(f, doc.views.map(parent).toPlane(q));
   const box = doc.views.box(parent.sources);
   if (!box) return null;
   const level = dot3(through, own.back);
@@ -93,14 +92,17 @@ export function sectionDraft(doc: Drawing, parent: ViewEnt, q: Vec, n: Vec, at: 
   if (!(Math.min(...depths) < -slack && Math.max(...depths) > slack)) return null;
   const along = (a: Vec3, b: Vec3) => Math.abs(dot3(a, b)) > 1 - 1e-6;
   const p = along(own.right, f.right) ? v(parent.p.x, at.y) : along(own.up, f.up) ? v(at.x, parent.p.y) : at;
-  return { ...viewDraft('front', p, parent.o, parent.scale, parent.sources), hidden: false, section: { ...own, name, through, parent: parent.id } };
+  // Przekrój wzdłuż przerwanego rzutu przerywa się w tych samych miejscach, więc stoi z nim w jednej linii.
+  const breaks = turnBreaks(f, own, parent.breaks ?? []);
+  return { ...viewDraft('front', p, parent.o, parent.scale, parent.sources), hidden: false, section: { ...own, name, through, parent: parent.id }, ...(breaks.length && { breaks, ...(parent.tear && { tear: parent.tear }) }) };
 }
 
 /** Ten sam przekrój oglądany z drugiej strony. */
 export function flipSection(doc: Drawing, e: ViewEnt): ViewEnt | null {
   const parent = doc.views.parent(e);
   if (!parent || !e.section) return null;
-  return { ...e, section: { ...e.section, ...sectionFrame(frameOf(parent), project(frameOf(parent), e.section.back)) } };
+  const own = sectionFrame(frameOf(parent), project(frameOf(parent), e.section.back));
+  return { ...e, section: { ...e.section, ...own }, ...(e.breaks && { breaks: turnBreaks(e.section, own, e.breaks) }) };
 }
 
 /** Po której stronie linii przez a i b leży punkt: wektor jednostkowy prostopadły do linii, skierowany do niego. */
@@ -109,4 +111,9 @@ export function sideOf(a: Vec, b: Vec, p: Vec): Vec {
   const l = Math.hypot(d.x, d.y) || 1;
   const n = v(-d.y / l, d.x / l);
   return dot(sub(p, a), n) < 0 ? mul(n, -1) : n;
+}
+
+/** Rzuty ustawione z podanym w jednej linii wzdłuż osi arkusza; mają wspólny punkt odniesienia, bryły i skalę. */
+export function inAxis(doc: Drawing, e: ViewEnt, axis: 'x' | 'y'): ViewEnt[] {
+  return viewsOf(doc, doc.active).filter((x) => x.id !== e.id && (x.section || x.look !== 'iso') && !x.detail && doc.isEditable(x) && x.scale === e.scale && Math.abs(x.p[axis] - e.p[axis]) < 1e-6 && JSON.stringify([x.sources, x.o]) === JSON.stringify([e.sources, e.o]));
 }

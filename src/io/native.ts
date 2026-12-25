@@ -9,9 +9,9 @@ import type { Drawing } from '../document/document';
 export const MAGIC = 'cad-lite';
 /** Program nazywał się wcześniej Kreska; jego pliki mają tę samą budowę i nadal się otwierają. */
 const OLD_MAGIC = 'kreska';
-export const VERSION = 11;
+export const VERSION = 12;
 /** Rysunek bez nowszych obiektów zapisuje się w starszej wersji, żeby otwierał się też w starszym programie. */
-const [FLAT_VERSION, SOLID_VERSION, VIEW_VERSION, PICTURE_VERSION, NOTE_VERSION, PARTS_VERSION, FINISH_VERSION, FRAME_VERSION, DETAIL_VERSION] = [2, 3, 4, 5, 6, 7, 8, 9, 10];
+const [FLAT_VERSION, SOLID_VERSION, VIEW_VERSION, PICTURE_VERSION, NOTE_VERSION, PARTS_VERSION, FINISH_VERSION, FRAME_VERSION, DETAIL_VERSION, HOLE_VERSION] = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
 export const EXTENSION = '.cadlite';
 
 export interface DrawingData { settings: Settings; layers: Layer[]; blocks: BlockDef[]; entities: Entity[]; layouts: Sheet[]; linetypes: Linetype[]; projections?: [EntityId, Projection, true?][] }
@@ -39,6 +39,8 @@ const migrations: Record<number, (raw: Raw) => Raw> = {
   9: (raw) => raw,
   // Wersja 11 dodała otwory i gwinty.
   10: (raw) => raw,
+  // Wersja 12 dodała widoki przerwane.
+  11: (raw) => raw,
 };
 
 export function snapshot(doc: Drawing): DrawingData {
@@ -77,7 +79,7 @@ export function save(doc: Drawing): string {
   };
   const any = (test: (e: Entity) => boolean) => [data.entities, ...data.blocks.map((b) => b.entities), ...(data.layouts ?? []).map((l) => l.entities)].some((l) => l.some(test));
   const has = (type: Entity['type']) => any((e) => e.type === type);
-  const version = [...shapes.keys()].some((s) => s.features) || any((e) => e.type === 'leader' && !!e.hole) ? VERSION : any((e) => e.type === 'view' && !!e.detail) ? DETAIL_VERSION : any((e) => e.type === 'leader' && (e.look === 'frame' || e.look === 'datum')) ? FRAME_VERSION : any((e) => (e.type === 'dim' && !!e.tol) || (e.type === 'leader' && e.look === 'finish')) ? FINISH_VERSION : has('parts') ? PARTS_VERSION : has('leader') ? NOTE_VERSION : pictures.size ? PICTURE_VERSION : data.projections ? VIEW_VERSION : shapes.size ? SOLID_VERSION : FLAT_VERSION;
+  const version = any((e) => (e.type === 'view' && !!e.breaks) || (e.type === 'dim' && !!e.skip)) ? VERSION : [...shapes.keys()].some((s) => s.features) || any((e) => e.type === 'leader' && !!e.hole) ? HOLE_VERSION : any((e) => e.type === 'view' && !!e.detail) ? DETAIL_VERSION : any((e) => e.type === 'leader' && (e.look === 'frame' || e.look === 'datum')) ? FRAME_VERSION : any((e) => (e.type === 'dim' && !!e.tol) || (e.type === 'leader' && e.look === 'finish')) ? FINISH_VERSION : has('parts') ? PARTS_VERSION : has('leader') ? NOTE_VERSION : pictures.size ? PICTURE_VERSION : data.projections ? VIEW_VERSION : shapes.size ? SOLID_VERSION : FLAT_VERSION;
   return JSON.stringify({
     format: MAGIC, version, ...(shapes.size || pictures.size ? packed : data),
     ...(shapes.size && { shapes: [...shapes.keys()] }), ...(pictures.size && { pictures: [...pictures.keys()] }),
@@ -182,7 +184,8 @@ const SHAPE: Record<Entity['type'], (e: Raw) => boolean> = {
     && Array.isArray(e['cols']) && e['cols'].length > 2 && e['cols'].every((c: Raw) => !!c && typeof c['title'] === 'string' && num(c['w']) && (c['w'] as number) > 3 && (c['ha'] === undefined || c['ha'] === 'center'))
     && Array.isArray(e['rows']) && e['rows'].every((r: unknown) => Array.isArray(r) && r.length === (e['cols'] as unknown[]).length && r.every((c) => typeof c === 'string')),
   view: (e) => isVec(e['p']) && isVec(e['o']) && num((e['o'] as Raw)['z']) && num(e['scale']) && (e['scale'] as number) > 0 && Object.hasOwn(LOOKS, e['look'] as string)
-    && (e['sources'] === null || (Array.isArray(e['sources']) && e['sources'].every(num))) && typeof e['hidden'] === 'boolean' && typeof e['axes'] === 'boolean' && (e['section'] === undefined || isSection(e['section'])) && (e['detail'] === undefined || isDetail(e['detail'])),
+    && (e['sources'] === null || (Array.isArray(e['sources']) && e['sources'].every(num))) && typeof e['hidden'] === 'boolean' && typeof e['axes'] === 'boolean' && (e['section'] === undefined || isSection(e['section'])) && (e['detail'] === undefined || isDetail(e['detail'])) && (e['tear'] === undefined || e['tear'] === 'zigzag')
+    && (e['breaks'] === undefined || (Array.isArray(e['breaks']) && e['breaks'].every((z: Raw) => !!z && ['x', 'y'].includes(z['axis'] as string) && num(z['a']) && num(z['b']) && (z['a'] as number) < (z['b'] as number)))),
   solid: (e) => !!e['shape'] && typeof e['shape'] === 'object' && Array.isArray(e['m']) && e['m'].length === 12 && e['m'].every(num),
   line: (e) => isVec(e['a']) && isVec(e['b']),
   polyline: isPath,
@@ -193,7 +196,7 @@ const SHAPE: Record<Entity['type'], (e: Raw) => boolean> = {
   text: (e) => isVec(e['p']) && typeof e['text'] === 'string' && num(e['h']) && num(e['rot']),
   hatch: (e) => (e['assoc'] === undefined || (Array.isArray(e['assoc']) && (e['assoc'] as unknown[]).every(num))) && Array.isArray(e['loops']) && (e['loops'] as unknown[]).every(isPath) && num(e['scale']) && num(e['angle']) && typeof e['pattern'] === 'string'
     && (e['lines'] === undefined || (Array.isArray(e['lines']) && (e['lines'] as Raw[]).every((l) => ['angle', 'x', 'y', 'dx', 'dy'].every((k) => num(l?.[k])) && (l['dy'] as number) > 0 && Array.isArray(l['dashes']) && (l['dashes'] as unknown[]).every(num)))),
-  dim: (e) => (e['tol'] === undefined || isTol(e['tol'])) && isVec(e['a']) && isVec(e['b']) && isVec(e['at']) && ['linear', 'aligned', 'radius', 'diameter', 'angular'].includes(e['kind'] as string)
+  dim: (e) => (e['skip'] === undefined || isVec(e['skip'])) && (e['tol'] === undefined || isTol(e['tol'])) && isVec(e['a']) && isVec(e['b']) && isVec(e['at']) && ['linear', 'aligned', 'radius', 'diameter', 'angular'].includes(e['kind'] as string)
     && (e['links'] === undefined || (!!e['links'] && typeof e['links'] === 'object' && Object.entries(e['links']).every(([k, id]) => ['a', 'b', 'c'].includes(k) && num(id)))),
   insert: (e) => isVec(e['p']) && typeof e['block'] === 'string' && num(e['sx']) && num(e['sy']) && num(e['rot']),
   viewport: (e) => isVec(e['p']) && isVec(e['center']) && ['w', 'h', 'scale'].every((k) => num(e[k]) && (e[k] as number) > 0) && Array.isArray(e['hidden']) && typeof e['border'] === 'boolean',

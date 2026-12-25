@@ -1,14 +1,15 @@
 import { type BBox, boxOf, isEmpty, union } from '../geometry/bbox';
 import { curveTouchesBox } from '../geometry/clip';
 import type { Curve } from '../geometry/curves';
-import { type Mat, apply, compose, inverse, translation } from '../geometry/mat';
-import type { Vec } from '../geometry/vec';
+import { translation } from '../geometry/mat';
+import { type Vec, dist } from '../geometry/vec';
 import type { Drawing, EntityChange, Transaction } from './document';
 import { type Context, boundsOf, curvesOf, transform } from './entity';
 import { isMark } from './finish';
 import { SCALES, TITLE_H, scaleLabel } from './layout';
-import { type ViewLines, viewMatrix } from './projection';
-import { type Entity, type EntityId, type Layout, UNIT_MM, type ViewEnt } from './types';
+import type { ViewLines, ViewMap } from './projection';
+import { carryAngle, withSkip } from './dimLinks';
+import { type Entity, type EntityId, type Layout, type ViewEnt } from './types';
 
 /**
  * Rozsuwanie rzutów na arkuszu. Rzut stanowi jedną całość ze swoimi wymiarami i dopiskami. Rzuty stojące w jednej osi
@@ -39,7 +40,9 @@ interface Item {
 const inLine = (e: ViewEnt): boolean => e.look !== 'iso' && !e.detail;
 
 /** Stan sprzed zmiany: pozwala odróżnić nową kolizję od układu, który ktoś celowo ustawił. */
-export interface Before { layout?: Layout; /** Zmiana skali rzutów, za którą powiązane opisy pójdą dopiero przy zatwierdzaniu. */ pending?: ReadonlyMap<EntityId, Mat>; lines?: ReadonlyMap<EntityId, ViewLines>; entities?: ReadonlyMap<EntityId, Entity | undefined> }
+/** Dokąd przechodzą punkty papieru, gdy zmienia się skala albo przerwania rzutu. */
+interface Carry { readonly to: (p: Vec) => Vec; readonly k: number; readonly torn: ViewMap['torn'] }
+export interface Before { layout?: Layout; /** Zmiana skali rzutów, za którą powiązane opisy pójdą dopiero przy zatwierdzaniu. */ pending?: ReadonlyMap<EntityId, Carry>; lines?: ReadonlyMap<EntityId, ViewLines>; entities?: ReadonlyMap<EntityId, Entity | undefined> }
 
 const width = (b: BBox): number => b.maxX - b.minX;
 const height = (b: BBox): number => b.maxY - b.minY;
@@ -50,7 +53,7 @@ const moved = (b: BBox, d: Vec): BBox => ({ minX: b.minX + d.x, minY: b.minY + d
 /** Pole wewnątrz ramki albo kartka z małym marginesem. */
 const areaOf = (l: Layout): BBox => (l.frame ? { minX: 20, minY: 10, maxX: l.width - 10, maxY: l.height - 10 } : { minX: 5, minY: 5, maxX: l.width - 5, maxY: l.height - 5 });
 
-function itemsOf(doc: Drawing, layout: Layout, was: Before = {}, pending?: ReadonlyMap<EntityId, Mat>): Item[] {
+function itemsOf(doc: Drawing, layout: Layout, was: Before = {}, pending?: ReadonlyMap<EntityId, Carry>): Item[] {
   const ctx = doc.contextOf(layout.id);
   const own = [...doc.entitiesOf(layout.id).values()];
   const list = was.entities
@@ -71,7 +74,7 @@ function itemsOf(doc: Drawing, layout: Layout, was: Before = {}, pending?: Reado
     const links = (e.type === 'dim' || e.type === 'leader') && e.links ? Object.values(e.links) as EntityId[] : [];
     let host = links.map((id) => byId.get(id)).find(Boolean);
     const map = host && pending?.get(host.view.id);
-    if (map) box = boxOf([{ x: box.minX, y: box.minY }, { x: box.maxX, y: box.maxY }].map((p) => apply(map, p)));
+    if (map) box = boxOf([{ x: box.minX, y: box.minY }, { x: box.maxX, y: box.maxY }].map((p) => map.to(p)));
     // Znak zbiorczy dotyczy całego arkusza, więc nie jedzie z rzutem, na który trafił.
     const fixed = e.type === 'parts' || e.type === 'viewport' || (isMark(e) && !!e.finish.all);
     if (!host && !fixed && doc.isEditable(e)) {
@@ -294,23 +297,25 @@ function shift(tx: Transaction, items: readonly Item[], at: readonly Vec[]): voi
  * Opisy bez zaczepienia po zmianie skali rzutu: punkty zmierzone na bryle idą za nią, a odległość opisu od obrysu
  * i jego wielkość zostają. Wymiar nadal pokazuje tę samą wartość.
  */
-function rescaled(e: Entity, m: Mat, body: BBox, ctx: Context): Entity {
-  const k = Math.hypot(m.a, m.b);
+function rescaled(e: Entity, m: Carry, body: BBox, ctx: Context): Entity {
+  const { k } = m;
   const beside = (p: Vec): Vec => {
     const on = { x: Math.min(Math.max(p.x, body.minX), body.maxX), y: Math.min(Math.max(p.y, body.minY), body.maxY) };
-    const q = apply(m, on);
+    const q = m.to(on);
     return { x: q.x + p.x - on.x, y: q.y + p.y - on.y };
   };
   const by = (from: Vec, to: Vec) => transform(e, translation({ x: to.x - from.x, y: to.y - from.y }));
-  if (e.type === 'dim') return { ...e, a: apply(m, e.a), b: apply(m, e.b), at: beside(e.at), ...(e.c && { c: apply(m, e.c) }), factor: (e.factor ?? 1) / k };
-  if (e.type === 'leader' && e.tips[0]) return by(e.tips[0], apply(m, e.tips[0]));
+  // Rozsunięte części przesuwają wierzchołek kąta, więc sam kąt trzeba złożyć od nowa.
+  if (e.type === 'dim' && e.kind === 'angular' && e.c) { const next = carryAngle(e, m.to, m.torn); if (dist(next.c!, m.to(e.c)) > 1e-6) return next; }
+  if (e.type === 'dim') return withSkip({ ...e, a: m.to(e.a), b: m.to(e.b), at: beside(e.at), ...(e.c && { c: m.to(e.c) }), factor: (e.factor ?? 1) / k }, m);
+  if (e.type === 'leader' && e.tips[0]) return by(e.tips[0], m.to(e.tips[0]));
   const b = boundsOf(e, ctx);
   const c = { x: (b.minX + b.maxX) / 2, y: (b.minY + b.maxY) / 2 };
   return by(c, beside(c));
 }
 
 /** Przekształcenie, któremu ulega rzut między dwoma stanami na papierze. */
-const between = (doc: Drawing, a: ViewEnt, b: ViewEnt): Mat => { const mm = UNIT_MM[doc.modelSettings.units]; return compose(viewMatrix(b, mm), inverse(viewMatrix(a, mm))); };
+const between = (doc: Drawing, a: ViewEnt, b: ViewEnt): Carry => { const [from, to] = [doc.views.map(a), doc.views.map(b)]; return { to: (p) => to.toPaper(from.toPlane(p)), k: to.k / from.k, torn: to.torn }; };
 
 /** Zmniejsza skalę rzutów do pierwszej znormalizowanej, przy której wszystko się mieści. Zwraca ją albo null. */
 export function shrink(doc: Drawing, tx: Transaction, layout: Layout): number | null {
@@ -329,7 +334,7 @@ export function shrink(doc: Drawing, tx: Transaction, layout: Layout): number | 
       // Bryła maleje względem punktu rzutu, a opisy wokół niej zachowują swoją wielkość.
       const view = { ...it.view, scale: own };
       const m = between(doc, it.view, view);
-      const b = boxOf([{ x: body.minX, y: body.minY }, { x: body.maxX, y: body.maxY }].map((p) => apply(m, p)));
+      const b = boxOf([{ x: body.minX, y: body.minY }, { x: body.maxX, y: body.maxY }].map((p) => m.to(p)));
       return { ...it, view, core: b, notes: it.notes.map((e) => rescaled(e, m, body, ctx)), box: { minX: b.minX - (body.minX - it.box.minX), minY: b.minY - (body.minY - it.box.minY), maxX: b.maxX + (it.box.maxX - body.maxX), maxY: b.maxY + (it.box.maxY - body.maxY) } };
     });
     for (const gap of GAPS.slice(0, 2)) {
@@ -363,7 +368,7 @@ export function refreshArrangement(doc: Drawing, tx: Transaction, changes: reado
     const room = (e: Entity | undefined) => (e && (e.type === 'parts' || (isMark(e) && e.finish.dock)) ? boundsOf(e, ctx) : null);
     const grown = changes.filter((c) => {
       if (c.space !== layout.id || !c.after) return false;
-      if (c.after.type === 'view') return c.before?.type === 'view' && c.before.scale !== c.after.scale;
+      if (c.after.type === 'view') return c.before?.type === 'view' && (c.before.scale !== c.after.scale || c.before.breaks !== c.after.breaks);
       const [a, b] = [room(c.before), room(c.after)];
       return !!b && (!a || width(b) > width(a) + SLACK || height(b) > height(a) + SLACK);
     });

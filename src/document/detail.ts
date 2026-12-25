@@ -4,8 +4,8 @@ import { type Vec, angleOf, dist, mul, normAngle, sub } from '../geometry/vec';
 import type { Drawing, EntityChange, Transaction } from './document';
 import { SCALES } from './layout';
 import { frameOf, project, unproject } from './looks';
-import { type ViewLines, type ViewState, viewFactor, viewMatrix } from './projection';
-import { type Entity, UNIT_MM, type ViewEnt } from './types';
+import { type ViewLines, type ViewState, viewMatrix } from './projection';
+import type { Entity, ViewEnt } from './types';
 
 /**
  * Szczegół to rzut, który pokazuje koło wycięte z innego rzutu w większej skali. Ma te same linie co rzut macierzysty,
@@ -19,14 +19,14 @@ export const wholeLines = (l: ViewLines): readonly Curve[] => l.whole ?? [...l.v
 export function detailCircle(doc: Drawing, e: ViewEnt): { c: Vec; r: number } | null {
   const on = e.detail && doc.views.parent(e);
   if (!on) return null;
-  const mm = UNIT_MM[doc.modelSettings.units];
-  return { c: apply(viewMatrix(on, mm), project(frameOf(on), e.o)), r: e.detail!.r * viewFactor(on, mm) };
+  const m = doc.views.map(on);
+  return { c: m.toPaper(project(frameOf(on), e.o)), r: e.detail!.r * m.k };
 }
 
 /** Szczegół ze środkiem w innym miejscu rzutu macierzystego. */
 export function centred(doc: Drawing, e: ViewEnt, at: Vec): ViewEnt {
   const on = doc.views.parent(e);
-  return on ? { ...e, o: unproject(frameOf(on), apply(inverse(viewMatrix(on, UNIT_MM[doc.modelSettings.units])), at)) } : e;
+  return on ? { ...e, o: unproject(frameOf(on), doc.views.map(on).toPlane(at)) } : e;
 }
 
 /** Skala szczegółu: znormalizowana, co najmniej dwa razy większa, taka, żeby koło miało na papierze ok. 4 cm. */

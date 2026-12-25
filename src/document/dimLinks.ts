@@ -1,6 +1,6 @@
 import { boxOf } from '../geometry/bbox';
-import { type Arc, type Curve, closestPoint, distanceTo, isFull } from '../geometry/curves';
-import { IDENTITY, type Mat, apply, compose, inverse } from '../geometry/mat';
+import { type Arc, type Curve, closestPoint, distanceTo, endOf, isFull, startOf } from '../geometry/curves';
+import { IDENTITY, apply } from '../geometry/mat';
 import { type Vec, add, angleOf, cross, dist, dot, mul, norm, perp, polar, sub, v } from '../geometry/vec';
 import { dependsOn } from './blockEdit';
 import type { Drawing, EntityChange, Transaction } from './document';
@@ -10,7 +10,7 @@ import { type HoleMoves, holeMoves } from './holeMoves';
 import { holesOf } from './holeNotes';
 import { LOOKS, frameOf } from './looks';
 import { type SnapHit, fixedPoints, pointsOf } from './points';
-import { type ViewState, viewMatrix } from './projection';
+import { FLAT, type ViewMap, type ViewState } from './projection';
 import { type BlockDef, type DimEnt, type DimLinks, type Entity, type EntityId, MODEL, type ViewEnt } from './types';
 
 type Slot = keyof DimLinks;
@@ -92,6 +92,64 @@ export function traceArc(before: readonly Curve[], after: readonly Curve[], poin
 
 // ── Przestawienie wymiaru ───────────────────────────────────────────────────
 
+/** Schowana długość między punktami wymiaru na widoku przerwanym. Bez niej wymiar pokazywałby odległość na papierze. */
+export function skipOf(a: Vec, b: Vec, { torn }: Pick<ViewMap, 'torn'>): Vec | null {
+  if (!torn) return null;
+  const real = sub(torn.mend(b), torn.mend(a));
+  const d = sub(real, sub(b, a));
+  return Math.hypot(d.x, d.y) > 1e-9 ? d : null;
+}
+export function withSkip(d: DimEnt, map: Pick<ViewMap, 'torn'>): DimEnt {
+  const skip = d.kind === 'linear' || d.kind === 'aligned' ? skipOf(d.a, d.b, map) : null;
+  if (!skip && !d.skip) return d;
+  if (skip && d.skip && dist(skip, d.skip) < 1e-9) return d;
+  const { skip: _, ...rest } = d;
+  return skip ? { ...rest, skip } : rest;
+}
+
+/**
+ * Kąt, którego ramiona się przesunęły. Na widoku przerwanym części zsuwają się o różne odległości, więc ramię skośne przez przerwę
+ * zmieniłoby kierunek, a wierzchołek spoza bryły jest w innym miejscu. Kierunek ramion zostaje prawdziwy.
+ * edges to krawędzie po zmianie bryły; ramię bierze kierunek tej, na której teraz stoi.
+ */
+function meeting(d: DimEnt, to: Points, torn: ViewMap['torn'], edges: readonly Curve[] = []): Points {
+  if (d.kind !== 'angular' || !d.c || !to.a || !to.b) return to;
+  if (to.c) {
+    if (!torn) return to;
+    const [c, flat] = [to.c, torn.mend(to.c)];
+    // Ramię kończy się tam, gdzie jego krawędź znika w przerwaniu.
+    const straight = (p: Vec): Vec => {
+      const w = sub(torn.mend(p), flat);
+      const [len, u] = [Math.hypot(w.x, w.y), norm(w)];
+      if (len < 1e-9 || Math.abs(cross(sub(p, c), u)) < 1e-9 * Math.max(1, len)) return p;
+      let [t0, t1] = [0, len];
+      for (let i = 0; i < 48; i++) { const t = (t0 + t1) / 2; if (dist(torn.mend(add(c, mul(u, t))), add(flat, mul(u, t))) < 1e-7) t0 = t; else t1 = t; }
+      return add(c, mul(u, Math.max(t0, 1e-3)));
+    };
+    return { a: straight(to.a), b: straight(to.b), c };
+  }
+  const leg = (p: Vec, was: Vec): Vec => {
+    const near = edges.filter((c) => c.t === 'seg' && distanceTo(c, p) < 1e-4).map((c) => norm(sub(endOf(c), startOf(c))));
+    const best = near.reduce<Vec | null>((m, u) => (m && Math.abs(dot(m, norm(was))) >= Math.abs(dot(u, norm(was))) ? m : u), null);
+    return best ? mul(best, Math.sign(dot(best, was)) || 1) : was;
+  };
+  const [a, b] = [leg(to.a, sub(d.a, d.c)), leg(to.b, sub(d.b, d.c))];
+  const c = crossing(to.a, add(to.a, a), to.b, add(to.b, b));
+  return c ? { ...to, c } : to;
+}
+/** Kąt bez powiązań na rzucie, którego punkty przenosi to. */
+export const carryAngle = (d: DimEnt, to: (p: Vec) => Vec, torn: ViewMap['torn']): DimEnt => placed(d, meeting(d, { a: to(d.a), b: to(d.b) }, torn));
+
+/** Punkt na krawędzi, która po zmianie bryły ma inne końce: zostaje w tej samej części jej długości. */
+function alongEdge(c0: readonly Curve[], h0: readonly SnapHit[], h1: readonly SnapHit[], p: Vec, u: Vec): Vec | null {
+  for (const e of c0) {
+    if (e.t !== 'seg' || distanceTo(e, p) > near(p) * 10 || Math.abs(cross(norm(sub(e.b, e.a)), norm(u))) > 1e-6) continue;
+    const [a, b] = [trace(h0, h1, e.a, null), trace(h0, h1, e.b, null)];
+    if (a && b) return add(a, mul(sub(b, a), dist(e.a, p) / dist(e.a, e.b)));
+  }
+  return null;
+}
+
 /** Koniec strzałki wymiaru promienia: na istniejącym fragmencie okręgu, jak najbliżej tekstu. */
 export function roundTip(c: Vec, r: number, curve: Arc | null, at: Vec): Vec {
   const u = norm(sub(at, c));
@@ -169,6 +227,14 @@ export function linksFor(doc: Drawing, d: Pick<DimEnt, 'kind' | 'a' | 'b' | 'c'>
   const shared = pickBest(found[0]!.list.filter((e) => found.every((f) => f.list.some((o) => o.id === e.id))));
   const links = Object.fromEntries(found.flatMap(({ k, list }) => { const e = shared ?? pickBest(list); return e ? [[k, e.id]] : []; })) as DimLinks;
   if (d.kind !== 'angular') return links;
+  if (space !== MODEL) {
+    // Ramię kąta na rzucie może się kończyć w środku krawędzi, na przykład tam, gdzie ucina ją przerwanie.
+    const on = (p: Vec) => doc.search({ minX: p.x - near(p), minY: p.y - near(p), maxX: p.x + near(p), maxY: p.y + near(p) }, space)
+      .filter((e): e is ViewEnt => e.type === 'view' && doc.isVisible(e) && [...doc.views.lines(e).visible, ...doc.views.lines(e).hidden].some((c) => c.t === 'seg' && distanceTo(c, p) <= near(p) * 10));
+    const second = new Set(on(d.b).map((e) => e.id));
+    const view = pickBest(on(d.a).filter((e) => second.has(e.id)));
+    if (view) return { a: view.id, b: view.id, ...(links.c === view.id && { c: view.id }) };
+  }
   // Kąt między dwiema liniami nie potrzebuje wierzchołka, bo wynika z ich przecięcia.
   const lines = [links.a, links.b].every((id) => id !== undefined && doc.entitiesOf(space).get(id)?.type === 'line') && links.a !== links.b;
   return lines ? { a: links.a!, b: links.b! } : links.a !== undefined && links.b !== undefined && links.c !== undefined ? links : {};
@@ -182,9 +248,9 @@ export const linked = <T extends Pick<DimEnt, 'kind' | 'a' | 'b' | 'c'>>(doc: Dr
 // ── Zmiany w transakcji ─────────────────────────────────────────────────────
 
 /** Rzut przesunięty lub przeskalowany bez zmiany tego, co pokazuje, przenosi punkty dokładnie. */
-export function viewShift(old: ViewState, now: ViewState): Mat | null {
+export function viewShift(old: ViewState, now: ViewState): { to: (p: Vec) => Vec; k: number } | null {
   const same = old.from === now.from && JSON.stringify(frameOf(old.e)) === JSON.stringify(frameOf(now.e));
-  return same ? compose(viewMatrix(now.e, now.mm), inverse(viewMatrix(old.e, old.mm))) : null;
+  return same ? { to: (p) => now.map.toPaper(old.map.toPlane(p)), k: now.map.k / old.map.k } : null;
 }
 
 /**
@@ -251,15 +317,15 @@ export function refreshDims(doc: Drawing, tx: Transaction, changes: readonly Ent
         }
         const shift = old.type === 'view' && now.type === 'view' ? viewShift(doc.views.state(old), doc.views.state(now)) : null;
         if (shift) {
-          const q = apply(shift, p);
-          if (isRound(d)) next = placedRound(d, { t: 'arc', c: q, r: dist(apply(shift, d.b), q), a0: 0, sweep: 2 * Math.PI });
+          const q = shift.to(p);
+          if (isRound(d)) next = placedRound(d, { t: 'arc', c: q, r: dist(d.a, d.b) * shift.k, a0: 0, sweep: 2 * Math.PI });
           else to[k] = q;
           next = { ...next, factor: (now as ViewEnt).scale / doc.views.state(now as ViewEnt).mm };
           continue;
         }
         const [b0, b1] = [hits(old, true), hits(now, false)];
         // Otwory mają numery, więc nie trzeba szukać ich po położeniu.
-        const moves = old.type === 'solid' && now.type === 'solid' && old.shape !== now.shape ? holeMoves(holesOf(old), holesOf(now), LOOKS.top, IDENTITY, IDENTITY) : null;
+        const moves = old.type === 'solid' && now.type === 'solid' && old.shape !== now.shape ? holeMoves(holesOf(old), holesOf(now), LOOKS.top, FLAT, FLAT) : null;
         if (isRound(d)) {
           const [c0, c1] = [curvesOf(old, before), curvesOf(now, ctx)];
           const [a0, a1] = [arcsOf(c0), arcsOf(c1)];
@@ -278,13 +344,17 @@ export function refreshDims(doc: Drawing, tx: Transaction, changes: readonly Ent
         const q = hole !== undefined ? hole : i >= 0 ? b1[i]!.p : trace(b0, b1, p, direction(d));
         if (q) to[k] = q; else { delete links[k]; gone = true; }
       }
-      if (d.kind === 'angular' && !gone && links.c === undefined) {
+      // Kąt na rzucie: ramiona leżą na jego krawędziach, a zmianę bryły obsługuje followView.
+      const onView = links.a !== undefined && links.a === links.b && entities.get(links.a)?.type === 'view';
+      if (d.kind === 'angular' && !gone && links.c === undefined && !onView) {
         const [p, q] = [entities.get(links.a ?? -1), entities.get(links.b ?? -1)];
         const c = p?.type === 'line' && q?.type === 'line' ? crossing(p.a, p.b, q.a, q.b) : null;
         if (c) to.c = c; else { delete links.a; delete links.b; gone = true; }
       }
       if (gone) lost++;
-      if (Object.keys(to).length) next = placed(next, to);
+      const under = [links.a, links.b].map((id) => (id === undefined ? undefined : entities.get(id))).find((e): e is ViewEnt => e?.type === 'view');
+      if (Object.keys(to).length) next = placed(next, meeting(d, to, under ? doc.views.map(under).torn : null));
+      if (under) next = withSkip(next, doc.views.map(under));
       const sameLinks = JSON.stringify(links) === JSON.stringify(d.links);
       if (next !== d || !sameLinks) tx.replace(sameLinks ? next : withLinks(next, links));
     }
@@ -298,12 +368,15 @@ export function refreshDims(doc: Drawing, tx: Transaction, changes: readonly Ent
 export function followView(d: DimEnt, view: EntityId, old: ViewState, now: ViewState, holes: HoleMoves | null = null): { dim: DimEnt; lost: boolean } {
   const factor = now.e.scale / now.mm;
   const shift = viewShift(old, now);
+  // Szukanie po położeniu działa na rzucie bez przerwań, bo ich brzegi nie są krawędziami bryły.
   const flat = (s: ViewState) => s.lines.whole ?? [...s.lines.visible, ...s.lines.hidden];
+  const [mend, tear] = [(p: Vec) => old.map.torn?.mend(p) ?? p, (p: Vec) => now.map.torn?.tear(p) ?? p];
   const [c0, c1] = [flat(old), flat(now)];
   const [h0, h1] = [pointsOf(c0), pointsOf(c1)];
   if (isRound(d)) {
     const hole = shift ? undefined : holes?.circle(d.a, dist(d.a, d.b));
-    const arc: Arc | null = hole !== undefined ? hole && ring(hole) : shift ? { t: 'arc', c: apply(shift, d.a), r: dist(apply(shift, d.a), apply(shift, d.b)), a0: 0, sweep: 2 * Math.PI } : traceArc(c0, c1, [h0, h1], d.a, dist(d.a, d.b));
+    const found = hole !== undefined || shift ? null : traceArc(c0, c1, [h0, h1], mend(d.a), dist(d.a, d.b));
+    const arc: Arc | null = hole !== undefined ? hole && ring(hole) : shift ? ring({ c: shift.to(d.a), r: dist(d.a, d.b) * shift.k }) : found && { ...found, c: tear(found.c) };
     return arc ? { dim: tidyDim(d, { ...placedRound(d, arc), factor }), lost: false } : { dim: d, lost: true };
   }
   const to: Points = {};
@@ -311,14 +384,16 @@ export function followView(d: DimEnt, view: EntityId, old: ViewState, now: ViewS
   for (const k of Object.keys(d.links!) as Slot[]) {
     if (d.links![k] !== view) continue;
     const hole = shift ? undefined : holes?.point(d[k]!);
-    const q = shift ? apply(shift, d[k]!) : hole !== undefined ? hole : trace(h0, h1, d[k]!, direction(d));
+    const found = hole !== undefined || shift ? null : trace(h0, h1, mend(d[k]!), direction(d));
+    const slid = found || shift || hole !== undefined || d.kind !== 'angular' || k === 'c' || !d.c ? null : alongEdge(c0, h0, h1, mend(d[k]!), sub(d[k]!, d.c));
+    const q = shift ? shift.to(d[k]!) : hole !== undefined ? hole : found ? tear(found) : slid && tear(slid);
     if (q) to[k] = q; else lost = true;
   }
-  return lost || !Object.keys(to).length ? { dim: d, lost } : { dim: tidyDim(d, { ...placed(d, to), factor }), lost: false };
+  return lost || !Object.keys(to).length ? { dim: d, lost } : { dim: tidyDim(d, withSkip({ ...placed(d, meeting(d, to, now.map.torn, shift ? [] : [...now.lines.visible, ...now.lines.hidden])), factor }, now.map)), lost: false };
 }
 
 /** Bez zmiany położenia zostaje ten sam obiekt, żeby nic nie odświeżało się na próżno. */
 function tidyDim(d: DimEnt, next: DimEnt): DimEnt {
   const still = (['a', 'b', 'c', 'at'] as const).every((k) => { const [p, q] = [d[k], next[k]]; return !p || !q || dist(p, q) < 1e-9; });
-  return still && d.factor === next.factor ? d : next;
+  return still && d.factor === next.factor && dist(d.skip ?? v(0, 0), next.skip ?? v(0, 0)) < 1e-9 ? d : next;
 }

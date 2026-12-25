@@ -37,6 +37,8 @@ export function fixedPoints(e: Entity, ctx: Context, depth = 0): SnapHit[] {
     case 'solid': case 'view': {
       const l = e.type === 'view' ? ctx.views?.lines(e) : null;
       // Ucięcia na okręgu szczegółu nie są końcami krawędzi, więc wymiar do nich kłamałby.
+      // Na widoku przerwanym liczą się prawdziwe końce i środki krawędzi, a nie miejsca ucięcia.
+      if (l?.torn && l.whole) { const { torn } = l; return l.whole.length > 3000 ? [] : pointsOf([...l.whole]).filter((h) => !torn.hides(h.p)).map((h) => ({ ...h, p: torn.tear(h.p) })); }
       if (e.type === 'view' && l?.whole) { const r = (l.body.maxX - l.body.minX) / 2; return l.whole.length > 3000 ? [] : pointsOf([...l.whole]).filter((h) => dist(h.p, e.p) < r * (1 - 1e-6)); }
       const curves = e.type === 'solid' ? topCurves(e) : l ? [...l.visible, ...l.hidden] : [];
       if (curves.length > 3000) return [];

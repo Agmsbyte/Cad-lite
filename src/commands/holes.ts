@@ -2,13 +2,12 @@ import { describeHole, moveFeature } from '../document/features';
 import { holeUnder } from '../document/holeNotes';
 import { type Frame, LOOKS, dot3, frameOf, unproject } from '../document/looks';
 import { firstHit } from '../document/pierce';
-import { viewFactor, viewMatrix } from '../document/projection';
+import { FLAT, type ViewMap } from '../document/projection';
 import { type ThreadSize, SCREWS, coreOf, threadsFor } from '../document/screws';
 import { box3 } from '../document/solid';
 import { placedSolids } from '../document/space';
 import { type Draft, type Entity, type Feature, MODEL, type SolidEnt, UNIT_MM } from '../document/types';
 import { viewUnder, viewsOf } from '../document/viewSet';
-import { apply, inverse } from '../geometry/mat';
 import { type Vec3, scale3 } from '../geometry/mat3d';
 import { type Vec, add, dist, v } from '../geometry/vec';
 import { type Answer, type Ask, type CommandContext, type CommandDef, type Script, askNumber, askPoint, askText, needPoint } from '../interaction/command';
@@ -29,14 +28,13 @@ interface Aim { solid: SolidEnt; p: Vec3; dir: Vec3 }
 /** Bryła pod wskazanym punktem i kierunek wiercenia: w modelu z góry, na rzucie w głąb od patrzącego. Napis = dlaczego się nie da. */
 function aim(ctx: CommandContext, at: Vec): Aim | string {
   const { doc } = ctx;
-  const mm = UNIT_MM[doc.modelSettings.units];
   let frame: Frame = LOOKS.top;
   let flat = at;
   let sources: readonly number[] | null = null;
   if (doc.layout) {
     const view = viewUnder(doc, [at]);
     if (!view || view.detail || view.section || view.look === 'iso') return 'Otwór wskazuje się na zwykłym rzucie: z przodu, z góry albo z boku';
-    [frame, flat, sources] = [frameOf(view), apply(inverse(viewMatrix(view, mm)), at), view.sources];
+    [frame, flat, sources] = [frameOf(view), doc.views.map(view).toPlane(at), view.sources];
   }
   const { back } = frame;
   const base = unproject(frame, flat);
@@ -64,13 +62,13 @@ function pairOf(s: string): Vec | null {
   return m && v(Number(m[1]!.replace(',', '.')), Number(m[2]!.replace(',', '.')));
 }
 
-/** Punkt podany odległością od innego; factor mówi, ile jednostek zakładki ma jednostka modelu. */
-export function* offsetFrom(ctx: CommandContext, factor: (p: Vec) => number): Generator<Ask, Vec | null, Answer> {
+/** Punkt podany odległością od innego; map to przejście między modelem a zakładką w tym miejscu. */
+export function* offsetFrom(ctx: CommandContext, map: (p: Vec) => ViewMap): Generator<Ask, Vec | null, Answer> {
   const from = yield* needPoint('Punkt, od którego mierzysz');
   const d = pairOf((yield* askText('Odległość w prawo i w górę, np. 15,10')) ?? '');
   if (!d) { ctx.print('Podaj dwie liczby, np. 15,10 albo 12,5; 8'); return null; }
-  const k = factor(from);
-  return add(from, v(d.x * k, d.y * k));
+  const m = map(from);
+  return m.toPaper(add(m.toPlane(from), d));
 }
 
 function* holes(ctx: CommandContext): Script {
@@ -81,17 +79,17 @@ function* holes(ctx: CommandContext): Script {
   held = null;
   if (doc.layout) { if (!viewsOf(doc, doc.active).length) { ctx.print('Na tym arkuszu nie ma rzutów brył. Wierć w modelu albo wstaw rzuty'); return; } } else ctx.ui('flat');
   const label = describeHole({ ...ORIGIN, ...spec }, mm, doc.modelSettings.comma ? ',' : '.');
-  /** Ile jednostek bieżącej zakładki ma jednostka modelu w tym miejscu. */
-  const factor = (p: Vec) => { const view = doc.layout ? viewUnder(doc, [p]) : null; return view ? viewFactor(view, mm) : 1; };
+  /** Przejście między modelem a bieżącą zakładką w tym miejscu. */
+  const map = (p: Vec): ViewMap => { const view = doc.layout ? viewUnder(doc, [p]) : null; return view ? doc.views.map(view) : FLAT; };
   const wide = Math.max(spec.d, spec.thread?.d ?? 0, spec.head?.d ?? 0) / 2;
-  const ring = (p: Vec): Draft[] => { const k = factor(p); return [...new Set([spec.d / 2, wide])].map((r) => ({ type: 'circle', c: p, r: r * k })); };
+  const ring = (p: Vec): Draft[] => { const { k } = map(p); return [...new Set([spec.d / 2, wide])].map((r) => ({ type: 'circle', c: p, r: r * k })); };
   const spots: { at: Vec; aim: Aim }[] = [];
   for (;;) {
     const p = yield* askPoint(`Środek otworu ${label}${spots.length ? `, wskazano ${spots.length}` : ''}`, { preview: (q) => [...spots.flatMap((s) => ring(s.at)), ...ring(q)], keywords: [{ key: 'O', label: 'Odległość od punktu' }] });
     if (p === null) break;
     let at: Vec;
     if (typeof p === 'string') {
-      const to = yield* offsetFrom(ctx, factor);
+      const to = yield* offsetFrom(ctx, map);
       if (!to) continue;
       at = to;
     } else at = p;

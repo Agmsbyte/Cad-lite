@@ -1,7 +1,7 @@
-import { type BBox, boxOf } from '../geometry/bbox';
+import { type BBox, boxOf, emptyBox, union } from '../geometry/bbox';
 import { insideLoops } from '../geometry/clip';
-import { type Curve, closestPoint, distanceTo, endOf, flattenPath, isFull, paramOf, pointAt, startOf, tangentAt } from '../geometry/curves';
-import { IDENTITY, type Mat, apply, applyDir, compose, inverse } from '../geometry/mat';
+import { type Curve, closestPoint, curveBox, distanceTo, endOf, flattenPath, isFull, paramOf, pointAt, startOf, tangentAt } from '../geometry/curves';
+import { type Mat, apply, applyDir, compose, inverse } from '../geometry/mat';
 import { type Vec, add, angleOf, cross, dist, dot, lerp, normAngle, polar, sub } from '../geometry/vec';
 import { dependsOn } from './blockEdit';
 import { partsNear } from './blockIndex';
@@ -15,7 +15,7 @@ import { type HoleMoves, holeMoves } from './holeMoves';
 import { holeUnder, holesOf, nextHole } from './holeNotes';
 import { LOOKS } from './looks';
 import { type SnapHit, fixedPoints, pointsOf } from './points';
-import type { ViewState } from './projection';
+import { FLAT, type ViewState } from './projection';
 import { type BlockDef, type Entity, type EntityId, type LeaderEnt, MODEL } from './types';
 
 // ── Wiązanie ────────────────────────────────────────────────────────────────
@@ -221,13 +221,13 @@ export function refreshLeaders(doc: Drawing, tx: Transaction, changes: readonly 
         let q: Vec | null;
         const shift = old.type === 'view' && now.type === 'view' ? viewShift(doc.views.state(old), doc.views.state(now)) : null;
         const same = old.type === 'insert' && now.type === 'insert' && old.block === now.block ? ctx.blocks.get(now.block) : undefined;
-        if (shift) q = apply(shift, p);
+        if (shift) q = shift.to(p);
         else if (old.type === 'insert' && now.type === 'insert' && same && oldBlocks.get(old.block) === same && old.sx && old.sy) { const m = compose(insertMatrix(now, same.base), inverse(insertMatrix(old, same.base))); if (k === 0) map = m; q = apply(m, p); }
         else {
           const look = (x: Entity, c: Context): Look => ({ hits: fixedPoints(x, c), curves: curvesOf(x, c), box: boundsOf(x, c) });
           const [a, b] = [look(old, before), look(now, ctx)];
           const ordered = now.type !== 'view';
-          const hole = old.type === 'solid' && now.type === 'solid' && old.shape !== now.shape ? holeMoves(holesOf(old), holesOf(now), LOOKS.top, IDENTITY, IDENTITY)?.point(p) : undefined;
+          const hole = old.type === 'solid' && now.type === 'solid' && old.shape !== now.shape ? holeMoves(holesOf(old), holesOf(now), LOOKS.top, FLAT, FLAT)?.point(p) : undefined;
           q = hole !== undefined ? hole : follow(a, b, p, ordered);
           // Opis usuniętego otworu przechodzi na najbliższy taki sam.
           if (hole === null && e.hole) { const h = nextHole(doc, e, null); if (h) { heir0 = h; q = p; } }
@@ -253,7 +253,9 @@ export function refreshLeaders(doc: Drawing, tx: Transaction, changes: readonly 
 /** Odnośnik po przeliczeniu rzutu; lost = wskazanego miejsca już nie ma i strzałka stoi tam, gdzie stała. */
 export function followLeader(e: LeaderEnt, view: EntityId, old: ViewState, now: ViewState, holes: HoleMoves | null = null, heir: () => Vec | null = () => null): { dim: LeaderEnt; lost: boolean } {
   const shift = viewShift(old, now);
-  const look = ({ lines }: ViewState): Look => { const curves = lines.whole ?? [...lines.visible, ...lines.hidden]; return { hits: pointsOf(curves), curves, box: lines.body ?? boxOf([]) }; };
+  // Na widoku przerwanym szukamy w rzucie bez przerwań i dopiero wynik zsuwamy.
+  const look = ({ lines }: ViewState): Look => { const curves = lines.whole ?? [...lines.visible, ...lines.hidden]; return { hits: pointsOf(curves), curves, box: lines.torn ? curves.reduce((b, c) => union(b, curveBox(c)), emptyBox()) : lines.body ?? boxOf([]) }; };
+  const [mend, tear] = [(p: Vec) => old.map.torn?.mend(p) ?? p, (p: Vec) => now.map.torn?.tear(p) ?? p];
   const [a, b] = shift ? [null, null] : [look(old), look(now)];
   const to = new Map<number, Vec>();
   let edge: Vec | null = null;
@@ -264,9 +266,10 @@ export function followLeader(e: LeaderEnt, view: EntityId, old: ViewState, now: 
     const hole = shift ? undefined : holes?.point(p);
     // Opis usuniętego otworu przechodzi na najbliższy taki sam; półka z tekstem zostaje.
     if (hole === null && e.hole) { const tip = heir(); if (tip) return { dim: { ...e, tips: [tip] }, lost: false }; }
-    const q = shift ? apply(shift, p) : hole !== undefined ? hole : follow(a!, b!, p, false);
+    const found = shift || hole !== undefined ? null : follow(a!, b!, mend(p), false);
+    const q = shift ? shift.to(p) : hole !== undefined ? hole : found && tear(found);
     if (q) to.set(Number(key), q); else lost = true;
-    if (q && b && key === '0' && normalOf(e) !== undefined) edge = directionAt(b.curves, q, near(q) * 10);
+    if (q && b && key === '0' && normalOf(e) !== undefined) edge = directionAt(b.curves, now.map.torn?.mend(q) ?? q, near(q) * 10);
   }
   return { dim: to.size && !lost ? turned(placed(e, to), edge, null) : e, lost };
 }

@@ -13,7 +13,7 @@ import { frameOf } from './looks';
 import { refreshDocked } from './finishDock';
 import { refreshParts } from './parts';
 import { refreshArrangement } from './arrange';
-import { Projections, viewMatrix, type ViewState, type ViewLines } from './projection';
+import { Projections, type ViewState, type ViewLines } from './projection';
 import {
   type BlockDef, DEFAULT_LAYER, DEFAULT_SETTINGS, type Draft, type Entity, type EntityId, type Layer, type Layout, type Linetype, MODEL, type Settings, type Sheet, paperMm,
 type Projection, type DimEnt, type LeaderEnt, type ViewEnt } from './types';
@@ -311,7 +311,7 @@ export class Drawing {
         if (!was.lines.has(e.id)) was.lines.set(e.id, old.lines);
         this.grown.set(s, was);
       }
-      const holes = old.from !== now.from ? holeMoves(old.from.holes, now.from.holes, frameOf(e), viewMatrix(old.e, old.mm), viewMatrix(now.e, now.mm)) : null;
+      const holes = old.from !== now.from ? holeMoves(old.from.holes, now.from.holes, frameOf(e), old.map, now.map) : null;
       for (const id of [...(this.at(s).links.get(e.id) ?? [])]) {
         const d = this.at(s).entities.get(id);
         if (d?.type !== 'dim' && d?.type !== 'leader') continue;

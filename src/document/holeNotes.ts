@@ -1,9 +1,8 @@
-import { type Mat, IDENTITY, apply, inverse } from '../geometry/mat';
 import { type Vec, add, dist, dot, mul, norm, perp, sub } from '../geometry/vec';
 import type { Drawing } from './document';
 import { along, describeHole, moveFeature, withIds } from './features';
 import { type Frame, LOOKS, dot3, frameOf, project } from './looks';
-import { viewFactor, viewMatrix } from './projection';
+import { FLAT, type ViewMap } from './projection';
 import { placedSolids } from './space';
 import { type Draft, type EntityId, type Feature, type HoleAt, type LeaderEnt, type SolidEnt, UNIT_MM, type ViewEnt } from './types';
 
@@ -41,22 +40,21 @@ function placeOf(f: Feature, frame: Frame, p: Vec, slack: number): (Place & { on
 }
 
 /** Płaszczyzna, na której szukamy otworów: rzut na arkuszu albo model widziany z góry. */
-function planeOf(doc: Drawing, view: ViewEnt | null): { list: readonly HoleAt[]; frame: Frame; m: Mat; k: number } {
-  if (!view) return { list: placedSolids(doc, (e) => doc.isVisible(e)).flatMap((s) => holesOf(s.solid, s.owner)), frame: LOOKS.top, m: IDENTITY, k: 1 };
-  const mm = UNIT_MM[doc.modelSettings.units];
-  return { list: doc.views.features(view), frame: frameOf(view), m: viewMatrix(view, mm), k: viewFactor(view, mm) };
+function planeOf(doc: Drawing, view: ViewEnt | null): { list: readonly HoleAt[]; frame: Frame; m: ViewMap } {
+  if (!view) return { list: placedSolids(doc, (e) => doc.isVisible(e)).flatMap((s) => holesOf(s.solid, s.owner)), frame: LOOKS.top, m: FLAT };
+  return { list: doc.views.features(view), frame: frameOf(view), m: doc.views.map(view) };
 }
 
 /** Otwór wskazany na arkuszu (na rzucie) albo w modelu widzianym z góry, z opisem i liczbą takich samych w tej bryle. */
 export function holeUnder(doc: Drawing, at: Vec, view: ViewEnt | null, reach: number): HoleSeen | null {
   const mm = UNIT_MM[doc.modelSettings.units];
   const say = (f: Feature) => describeHole(f, mm, doc.modelSettings.comma ? ',' : '.');
-  const { list, frame, m, k } = planeOf(doc, view);
-  const p = apply(inverse(m), at);
+  const { list, frame, m } = planeOf(doc, view);
+  const p = m.toPlane(at);
   let best: { h: HoleAt; place: Place } | null = null;
   for (const h of list) {
     if (h.f.kind === 'stud' && !h.f.thread) continue;
-    const place = placeOf(h.f, frame, p, reach / k);
+    const place = placeOf(h.f, frame, p, reach / m.k);
     if (place?.on && (!best || place.score < best.place.score)) best = { h, place };
   }
   if (!best) return null;
@@ -65,8 +63,8 @@ export function holeUnder(doc: Drawing, at: Vec, view: ViewEnt | null, reach: nu
   // Otwór na wylot jest taki sam z obu stron, a nieprzelotowy liczy się osobno dla każdej.
   const same = list.filter((x) => x.f !== f && x.owner === owner && x.f.kind === f.kind && say(x.f) === text && (f.depth === null ? Math.abs(dot3(x.f.dir, f.dir)) : dot3(x.f.dir, f.dir)) > 1 - 1e-6);
   return {
-    text: same.length ? `${same.length + 1}× ${text}` : text, owner, f, ids: [f, ...same.map((x) => x.f)].map((x) => x.id!), tip: (to) => apply(m, tip(apply(inverse(m), to))),
-    mark: ['c' in outline ? { type: 'circle', c: apply(m, outline.c), r: outline.r * k } : { type: 'polyline', closed: true, pts: outline.map((q) => apply(m, q)) }],
+    text: same.length ? `${same.length + 1}× ${text}` : text, owner, f, ids: [f, ...same.map((x) => x.f)].map((x) => x.id!), tip: (to) => m.toPaper(tip(m.toPlane(to))),
+    mark: ['c' in outline ? { type: 'circle', c: m.toPaper(outline.c), r: outline.r * m.k } : { type: 'polyline', closed: true, pts: outline.map((q) => m.toPaper(q)) }],
   };
 }
 
@@ -74,7 +72,7 @@ export function holeUnder(doc: Drawing, at: Vec, view: ViewEnt | null, reach: nu
 export function nextHole(doc: Drawing, e: LeaderEnt, view: ViewEnt | null): Vec | null {
   const mm = UNIT_MM[doc.modelSettings.units];
   const { list, frame, m } = planeOf(doc, view);
-  const [p, to] = [apply(inverse(m), e.tips[0]!), apply(inverse(m), e.at)];
+  const [p, to] = [m.toPlane(e.tips[0]!), m.toPlane(e.at)];
   const text = e.text.replace(/^\d+× /, '');
   let best: { d: number; tip: Vec } | null = null;
   for (const { f } of list) {
@@ -83,5 +81,5 @@ export function nextHole(doc: Drawing, e: LeaderEnt, view: ViewEnt | null): Vec 
     const d = dist(p, project(frame, f.at));
     if (place && (!best || d < best.d)) best = { d, tip: place.tip(to) };
   }
-  return best && apply(m, best.tip);
+  return best && m.toPaper(best.tip);
 }

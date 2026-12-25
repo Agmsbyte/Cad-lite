@@ -1,7 +1,8 @@
 import { type BBox, emptyBox, inflate, union } from '../geometry/bbox';
 import { type Curve, type Seg, arc, curveBox, lengthOf, seg } from '../geometry/curves';
 import { clipCurve, clipLoops } from '../geometry/disc';
-import { type Mat, apply, compose, scaling, translation } from '../geometry/mat';
+import { type Mat, apply, compose, inverse, scaling, translation } from '../geometry/mat';
+import { type BreakMap, breakMap, tearing, working } from './breaks';
 import { isSimilarity3 } from '../geometry/mat3d';
 import { chains } from '../geometry/tidy';
 import { type Vec, add, dot, len, mul, norm, perp, sub, v } from '../geometry/vec';
@@ -13,7 +14,7 @@ import { textWidth } from './strokeFont';
 import { type PlacedSolid, placedSolids } from './space';
 import type { Placed } from '../kernel/protocol';
 import { moveFeature, withIds } from './features';
-import { type Draft, type EntityId, type HoleAt, type Projection, type Shape, UNIT_MM, type ViewEnt } from './types';
+import { type Draft, type EntityId, type HoleAt, type Projection, type Shape, UNIT_MM, type ViewBreak, type ViewEnt } from './types';
 
 /** Linie rzutu na papierze, w milimetrach. */
 export interface ViewLines {
@@ -22,8 +23,10 @@ export interface ViewLines {
   readonly marks: readonly Curve[];
   /** Sam rzut oraz rzut razem z oznaczeniami i podpisem. */
   readonly body: BBox; readonly box: BBox;
-  /** Linie szczegółu przed przycięciem do koła. */
+  /** Linie szczegółu przed przycięciem do koła albo widoku przerwanego przed ucięciem, na papierze bez przerwań. */
   readonly whole?: readonly Curve[];
+  /** Tylko na widoku przerwanym. */
+  readonly torn?: BreakMap;
 }
 
 /** Wygląd oznaczenia przekroju w milimetrach papieru, według ISO 128. */
@@ -38,13 +41,13 @@ const NONE: readonly ViewEnt[] = [];
  * Pamięć gotowych linii rzutów. Kluczem jest to, co widać (kształty, położenia i kierunek), a nie sam rzut,
  * dlatego cofnięcie zmiany bryły od razu trafia w policzone wcześniej linie.
  */
-export interface ViewState { readonly e: ViewEnt; readonly from: Projection | null; readonly mm: number; readonly lines: ViewLines }
+export interface ViewState { readonly e: ViewEnt; readonly from: Projection | null; readonly mm: number; readonly lines: ViewLines; readonly map: ViewMap }
 
 export class Projections {
   private readonly known = new Map<string, Projection>();
   /** Ostatnie pokazane linie; zostają na ekranie, dopóki silnik nie policzy nowych. */
   private readonly shown = new Map<EntityId, Projection>();
-  private readonly made = new WeakMap<ViewEnt, { from: Projection | null; mm: number; tag: string; cutters: readonly ViewEnt[]; lines: ViewLines; drafts: Draft[] }>();
+  private readonly made = new WeakMap<ViewEnt, { from: Projection | null; mm: number; tag: string; cutters: readonly ViewEnt[]; lines: ViewLines; drafts: Draft[]; map: ViewMap }>();
   private family: Map<EntityId, ViewEnt[]> | null = null;
   private readonly shapes = new WeakMap<Shape, number>();
   private count = 0;
@@ -131,13 +134,18 @@ export class Projections {
     const tag = e.detail ? `${e.detail.name} (${scaleText(e.scale)})` : e.section ? `${e.section.name}–${e.section.name}${parent && parent.scale !== e.scale ? ` (${scaleText(e.scale)})` : ''}` : '';
     const old = this.made.get(e);
     if (old && old.from === from && old.mm === mm && old.tag === tag && old.cutters.length === cutters.length && old.cutters.every((c, i) => c === cutters[i])) return old;
-    const made = { from, mm, tag, cutters, ...assemble(e, from, mm, tag, cutters) };
+    const map = viewMap(e, mm, from);
+    const made = { from, mm, tag, cutters, map, ...assemble(e, from, mm, tag, cutters, map) };
     this.made.set(e, made);
     return made;
   }
   lines(e: ViewEnt): ViewLines { return this.build(e).lines; }
   /** Rzut razem z tym, z czego powstał; pozwala porównać go z poprzednim. */
-  state(e: ViewEnt): ViewState { const { from, mm, lines } = this.build(e); return { e, from, mm, lines }; }
+  state(e: ViewEnt): ViewState { const { from, mm, lines, map } = this.build(e); return { e, from, mm, lines, map }; }
+  /** Zasięg widocznych linii na płaszczyźnie rzutu; null, gdy silnik jeszcze ich nie policzył. */
+  extent(e: ViewEnt): BBox | null { const { from } = this.build(e); return from?.visible.length ? extentOf(from) : null; }
+  /** Przejście między płaszczyzną rzutu a papierem, razem z przerwaniami. */
+  map(e: ViewEnt): ViewMap { return this.build(e).map; }
   /** Linie z pliku, które przestały być aktualne: widać je do czasu przeliczenia. */
   showOld(id: EntityId, p: Projection): void { this.shown.set(id, p); }
   /** Rzut jako zwykłe obiekty papieru: tak samo na ekranie, w PDF, w DXF i po rozbiciu. */
@@ -164,7 +172,26 @@ export function viewMatrix(e: ViewEnt, mm: number): Mat {
   return compose(translation(sub(e.p, mul(project(frameOf(e), e.o), k))), scaling(k));
 }
 
-function assemble(e: ViewEnt, from: Projection | null, mm: number, tag: string, cutters: readonly ViewEnt[]): { lines: ViewLines; drafts: Draft[] } {
+/** Przejście między płaszczyzną rzutu (jednostki modelu) a papierem (mm). */
+export interface ViewMap { readonly k: number; toPaper(q: Vec): Vec; toPlane(p: Vec): Vec; /** Przerwania, które mają teraz sens; null na zwykłym rzucie. */ readonly torn: BreakMap | null; readonly breaks: readonly ViewBreak[] }
+/** Model widziany z góry: żadnego przejścia. */
+export const FLAT: ViewMap = { k: 1, toPaper: (q) => q, toPlane: (p) => p, torn: null, breaks: [] };
+
+const extents = new WeakMap<Projection, BBox>();
+const extentOf = (from: Projection): BBox => { let b = extents.get(from); if (!b) extents.set(from, b = from.visible.reduce((x, c) => union(x, curveBox(c)), emptyBox())); return b; };
+
+export function viewMap(e: ViewEnt, mm: number, from: Projection | null): ViewMap {
+  const m = viewMatrix(e, mm);
+  const back = inverse(m);
+  const k = viewFactor(e, mm);
+  const breaks = e.breaks && from && !e.detail ? working(e.breaks, extentOf(from), k) : [];
+  if (!breaks.length) return { k, toPaper: (q) => apply(m, q), toPlane: (p) => apply(back, p), torn: null, breaks };
+  const at = (axis: 'x' | 'y', s: number) => apply(m, { x: s, y: s })[axis];
+  const torn = breakMap(breaks.map((z) => ({ axis: z.axis, a: at(z.axis, z.a), b: at(z.axis, z.b) })));
+  return { k, toPaper: (q) => torn.tear(apply(m, q)), toPlane: (p) => apply(back, torn.mend(p)), torn, breaks };
+}
+
+function assemble(e: ViewEnt, from: Projection | null, mm: number, tag: string, cutters: readonly ViewEnt[], map: ViewMap): { lines: ViewLines; drafts: Draft[] } {
   const text = (p: Vec, s: string, h: number, va: 'base' | 'middle' = 'middle'): Draft => ({ type: 'text', p, text: s, h, rot: 0, ha: 'center', va });
   if (!from || (!from.visible.length && !from.hidden.length)) {
     const box = viewPlaceholder(e.p).reduce((b, c) => union(b, curveBox(c)), emptyBox());
@@ -172,7 +199,6 @@ function assemble(e: ViewEnt, from: Projection | null, mm: number, tag: string, 
   }
   const m = viewMatrix(e, mm);
   const R = e.detail ? e.detail.r * viewFactor(e, mm) : 0;
-  const cut = (list: readonly Curve[]) => (R ? list.flatMap((c) => clipCurve(c, e.p, R)) : list);
   const move = (list: readonly Curve[]) => list.flatMap((c) => transformCurve(c, m, 0.01));
   const longer = (c: Curve): Curve => {
     if (c.t !== 'seg' || !(lengthOf(c) > 0)) return c;
@@ -180,10 +206,16 @@ function assemble(e: ViewEnt, from: Projection | null, mm: number, tag: string, 
     return seg(sub(c.a, u), add(c.b, u));
   };
   const [all, dashed] = [move(from.visible), e.hidden ? move(from.hidden) : []];
+  const { torn } = map;
+  const tear = torn && tearing(torn, all, e.tear ?? 'wave');
+  const cut = (list: readonly Curve[]) => (R ? list.flatMap((c) => clipCurve(c, e.p, R)) : tear ? tear.curves(list) : list);
   const [visible, hidden] = [cut(all), cut(dashed)];
   // Gwint jest cienki, ale przyciąga i wymiaruje się jak każda krawędź.
   const [thin, buried] = [cut(move(from.threads?.visible ?? [])), e.hidden ? cut(move(from.threads?.hidden ?? [])) : []];
-  const axes = e.axes ? cut(move(from.axes).map(longer)) : [];
+  // Oś wzdłuż przerwania przechodzi przez nie bez przerywania, tak jak każe norma.
+  const along = (c: Curve): boolean => !!torn && c.t === 'seg' && ((Math.abs(c.a.y - c.b.y) < 1e-6 && torn.zones.x.length > 0 && !torn.zones.y.some((z) => c.a.y > z.a && c.a.y < z.b)) || (Math.abs(c.a.x - c.b.x) < 1e-6 && torn.zones.y.length > 0 && !torn.zones.x.some((z) => c.a.x > z.a && c.a.x < z.b)));
+  const centers = e.axes ? move(from.axes).map(longer) : [];
+  const axes = [...cut(centers.filter((c) => !along(c))), ...centers.filter(along).map((c) => (c.t === 'seg' ? seg(torn!.tear(c.a), torn!.tear(c.b)) : c))];
   const rim = R ? arc(e.p, R, 0, 2 * Math.PI) : null;
   const boxed = (b: BBox, list: readonly Curve[]) => list.reduce((x, c) => union(x, curveBox(c)), b);
   const body = rim ? curveBox(rim) : boxed(emptyBox(), visible);
@@ -197,7 +229,7 @@ function assemble(e: ViewEnt, from: Projection | null, mm: number, tag: string, 
   const drafts: Draft[] = [
     ...(from.cuts ?? []).flatMap((c): Draft[] => {
       const loops = c.loops.map((l) => ({ closed: true, pts: l.pts.map((p) => ({ ...apply(m, p), ...(p.bulge && { bulge: p.bulge }) })) }));
-      const seen = R ? clipLoops(loops, e.p, R) : loops;
+      const seen = R ? clipLoops(loops, e.p, R) : tear ? tear.loops(loops) : loops;
       return seen.length ? [{ type: 'hatch', pattern: 'ANSI31', scale: 1, angle: c.part % 2 ? Math.PI / 2 : 0, weight: 0.18, loops: seen }] : [];
     }),
     ...axes.map((c): Draft => ({ ...curveToDraft(c), linetype: 'CENTER', weight: 0.18 })),
@@ -205,12 +237,13 @@ function assemble(e: ViewEnt, from: Projection | null, mm: number, tag: string, 
     ...joined(thin).map((d): Draft => ({ ...d, weight: 0.18 })),
     ...joined(visible),
     ...(rim ? [{ ...curveToDraft(rim), weight: 0.25 }] : []),
+    ...(tear?.edges ?? []).flatMap((l) => chains(l, 0.01)).map((p): Draft => ({ type: 'polyline', ...p, weight: 0.18 })),
   ];
 
   let box = boxed(boxed(body, hidden), axes);
-  const marks: Curve[] = rim ? [rim] : [];
+  const marks: Curve[] = [...(rim ? [rim] : []), ...(tear?.edges.flat() ?? [])];
   for (const c of cutters) {
-    const mark = c.detail ? detailMark(e, c, mm, body) : sectionMark(e, c, mm, body);
+    const mark = c.detail ? detailMark(e, c, map, body) : sectionMark(e, c, map, body);
     if (!mark) continue;
     marks.push(...mark.curves);
     drafts.push(...mark.drafts);
@@ -222,13 +255,18 @@ function assemble(e: ViewEnt, from: Projection | null, mm: number, tag: string, 
     const w = (textWidth(tag) * MARK.letter) / 2;
     box = union(box, { minX: at.x - w, maxX: at.x + w, minY: at.y, maxY: at.y + MARK.letter * 1.2 });
   }
-  return { lines: { visible: [...visible, ...thin], hidden: [...hidden, ...buried], axes, marks, body, box, ...(rim && { whole: [...all, ...dashed, ...move(from.threads?.visible ?? [])] }) }, drafts };
+  return { lines: { visible: [...visible, ...thin], hidden: [...hidden, ...buried], axes, marks, body, box, ...((rim || torn) && { whole: [...all, ...dashed, ...move(from.threads?.visible ?? [])] }), ...(torn && { torn }) }, drafts };
 }
 
+/** Czy punkt płaszczyzny rzutu leży w schowanym fragmencie? */
+export const hiddenOn = (map: ViewMap, q: Vec): boolean => map.breaks.some((z) => q[z.axis] > z.a && q[z.axis] < z.b);
+
 /** Szczegół na rzucie: cienkie kółko i litera po zewnętrznej stronie. */
-function detailMark(on: ViewEnt, cut: ViewEnt, mm: number, body: BBox): { curves: Curve[]; drafts: Draft[] } {
-  const c = apply(viewMatrix(on, mm), project(frameOf(on), cut.o));
-  const r = cut.detail!.r * viewFactor(on, mm);
+function detailMark(on: ViewEnt, cut: ViewEnt, map: ViewMap, body: BBox): { curves: Curve[]; drafts: Draft[] } | null {
+  const at = project(frameOf(on), cut.o);
+  if (hiddenOn(map, at)) return null;
+  const c = map.toPaper(at);
+  const r = cut.detail!.r * map.k;
   const away = sub(c, v((body.minX + body.maxX) / 2, (body.minY + body.maxY) / 2));
   // Litera staje po skosie, w ćwiartce oddalonej od środka rzutu, żeby nie zasłaniała sąsiednich krawędzi.
   const u = mul(v(away.x < -0.5 ? -1 : 1, away.y < -0.5 ? -1 : 1), Math.SQRT1_2);
@@ -237,7 +275,7 @@ function detailMark(on: ViewEnt, cut: ViewEnt, mm: number, body: BBox): { curves
 }
 
 /** Linia przekroju na rzucie: cienka punktowa z grubymi końcami, strzałki w kierunku patrzenia i litery. */
-export function sectionMark(on: ViewEnt, cut: Pick<ViewEnt, 'section'>, mm: number, body: BBox): { curves: Curve[]; drafts: Draft[] } | null {
+export function sectionMark(on: ViewEnt, cut: Pick<ViewEnt, 'section'>, map: ViewMap, body: BBox): { curves: Curve[]; drafts: Draft[] } | null {
   const s = cut.section!;
   const f = frameOf(on);
   const toward = project(f, s.back);
@@ -245,7 +283,10 @@ export function sectionMark(on: ViewEnt, cut: Pick<ViewEnt, 'section'>, mm: numb
   if (len(toward) < 0.999) return null;
   const n = mul(toward, -1);
   const d = n.y > 0 || (n.y === 0 && n.x < 0) ? v(n.y, -n.x) : v(-n.y, n.x);
-  const q = apply(viewMatrix(on, mm), project(f, s.through));
+  // Płaszczyzna w schowanym fragmencie nie ma na rzucie swojego miejsca.
+  const at = project(f, s.through);
+  if (map.breaks.some((z) => (z.axis === 'x' ? Math.abs(n.x) > 0.999 : Math.abs(n.y) > 0.999) && at[z.axis] > z.a && at[z.axis] < z.b)) return null;
+  const q = map.toPaper(at);
   const reach = [v(body.minX, body.minY), v(body.maxX, body.minY), v(body.maxX, body.maxY), v(body.minX, body.maxY)].map((p) => dot(sub(p, q), d));
   const ends = [add(q, mul(d, Math.min(...reach) - MARK.over)), add(q, mul(d, Math.max(...reach) + MARK.over))] as const;
   const curves: Curve[] = [seg(ends[0], ends[1])];

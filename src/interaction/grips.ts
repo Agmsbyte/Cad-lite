@@ -3,6 +3,7 @@ import { arcCurve, imageCorners, transform, viewportCorners } from '../document/
 import { box3 } from '../document/solid';
 import { scaling, translation } from '../geometry/mat';
 import { arcFrom3, bulgeOf, pathCurves, pointAt } from '../geometry/curves';
+import { GAP } from '../document/breaks';
 import { centred, detailCircle } from '../document/detail';
 import type { Drawing } from '../document/document';
 import { isMark, settle, stands, undocked } from '../document/finish';
@@ -117,6 +118,21 @@ export function gripsOf(e: Entity, factor = 1, s?: Settings, doc?: Drawing): Gri
     ];
     case 'point': case 'text': case 'insert': return [shift(e.p)];
     case 'view': {
+      if (doc && e.breaks && !e.detail) {
+        const map = doc.views.map(e);
+        const { body } = doc.views.lines(e);
+        // Uchwyt na każdym brzegu przerwania; przeciągnięty chowa więcej albo mniej.
+        const paper = (axis: 'x' | 'y', s: number): Vec => { const q = map.toPaper({ x: s, y: s }); return axis === 'x' ? { x: q.x, y: (body.minY + body.maxY) / 2 } : { x: (body.minX + body.maxX) / 2, y: q.y }; };
+        return [shift(e.p), ...e.breaks.flatMap((z, i) => (!map.breaks.some((w) => w.axis === z.axis && w.a <= z.a && w.b >= z.b) ? [] : (['a', 'b'] as const).map((side): Grip => ({
+          p: paper(z.axis, z[side]), shape: 'point', noSnap: true,
+          move: (to) => {
+            const s = map.toPlane(to)[z.axis];
+            const least = (GAP * 1.5) / map.k;
+            const next = side === 'a' ? { ...z, a: Math.min(s, z.b - least) } : { ...z, b: Math.max(s, z.a + least) };
+            return { ...e, breaks: e.breaks!.map((w, k) => (k === i ? next : w)) };
+          },
+        }))))];
+      }
       const ring = doc && detailCircle(doc, e);
       if (!ring || !e.detail) return [shift(e.p)];
       // Środek i brzeg kółka na rzucie, z którego szczegół jest wycięty.

@@ -2,11 +2,10 @@ import type { Drawing } from '../document/document';
 import { describeHole, moveFeature, sameBore, withIds } from '../document/features';
 import { type HoleSeen, holeUnder } from '../document/holeNotes';
 import { LOOKS, dot3, frameOf, project, unproject } from '../document/looks';
-import { viewFactor, viewMatrix } from '../document/projection';
+import { FLAT } from '../document/projection';
 import { coreOf, threadsFor } from '../document/screws';
 import { type Draft, type EntityId, type Feature, MODEL, type SolidEnt, UNIT_MM } from '../document/types';
 import { viewUnder, viewsOf } from '../document/viewSet';
-import { IDENTITY, apply, inverse } from '../geometry/mat';
 import { invert3, scale3 } from '../geometry/mat3d';
 import type { Vec } from '../geometry/vec';
 import { type Answer, type Ask, type CommandContext, type CommandDef, type Script, askPoint } from '../interaction/command';
@@ -164,13 +163,13 @@ function* move(ctx: CommandContext): Script {
   if (!p) return;
   const { seen } = p;
   if (seen.f.kind === 'stud') { ctx.print('Gwintu na wałku nie da się przesunąć osobno. Zmień jego długość komendą EDYTUJOTWOR'); return; }
-  const mm = mmOf(doc);
   const view = doc.layout ? viewUnder(doc, [p.at]) : null;
-  const [m, k, frame] = view ? [viewMatrix(view, mm), viewFactor(view, mm), frameOf(view)] : [IDENTITY, 1, LOOKS.top];
-  const from = apply(m, project(frame, seen.f.at));
+  const [m, frame] = view ? [doc.views.map(view), frameOf(view)] : [FLAT, LOOKS.top];
+  const { k } = m;
+  const from = m.toPaper(project(frame, seen.f.at));
   /** Przesunięcie w przestrzeni: tylko w poprzek osi, bo wzdłuż niej otwór zaczyna się zawsze na powierzchni. */
   const shift = (q: Vec) => {
-    const [a, b] = [unproject(frame, apply(inverse(m), q)), unproject(frame, project(frame, seen.f.at))];
+    const [a, b] = [unproject(frame, m.toPlane(q)), unproject(frame, project(frame, seen.f.at))];
     const d = { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z };
     const along = dot3(d, seen.f.dir);
     return { x: d.x - seen.f.dir.x * along, y: d.y - seen.f.dir.y * along, z: d.z - seen.f.dir.z * along };
@@ -181,12 +180,12 @@ function* move(ctx: CommandContext): Script {
     const ids = all ? seen.ids : seen.ids.slice(0, 1);
     const ghost = (q: Vec): Draft[] => {
       const d = shift(q);
-      return (found(doc, { solid: seen.owner, ids })?.list ?? []).flatMap((f): Draft[] => (Math.abs(dot3(f.dir, frame.back)) > 1 - 1e-6 ? [{ type: 'circle', c: apply(m, project(frame, { x: f.at.x + d.x, y: f.at.y + d.y, z: f.at.z + d.z })), r: (Math.max(f.d, f.thread?.d ?? 0, f.head?.d ?? 0) / 2) * k }] : [{ type: 'line', a: apply(m, project(frame, { x: f.at.x + d.x, y: f.at.y + d.y, z: f.at.z + d.z })), b: q }]));
+      return (found(doc, { solid: seen.owner, ids })?.list ?? []).flatMap((f): Draft[] => (Math.abs(dot3(f.dir, frame.back)) > 1 - 1e-6 ? [{ type: 'circle', c: m.toPaper(project(frame, { x: f.at.x + d.x, y: f.at.y + d.y, z: f.at.z + d.z })), r: (Math.max(f.d, f.thread?.d ?? 0, f.head?.d ?? 0) / 2) * k }] : [{ type: 'line', a: m.toPaper(project(frame, { x: f.at.x + d.x, y: f.at.y + d.y, z: f.at.z + d.z })), b: q }]));
     };
     const a = yield* askPoint(`Nowe miejsce: ${times(ids.length, name)}`, { base: from, preview: ghost, keywords: [{ key: 'O', label: 'Odległość od punktu' }, ...(seen.ids.length > 1 ? [{ key: 'W', label: all ? 'Tylko ten' : `Wszystkie jednakowe (${seen.ids.length})` }] : [])] });
     if (a === null) return;
     if (a === 'W') { all = !all; continue; }
-    const to = typeof a === 'string' ? yield* offsetFrom(ctx, () => k) : a;
+    const to = typeof a === 'string' ? yield* offsetFrom(ctx, () => m) : a;
     if (!to) continue;
     const d = shift(to);
     const far = Math.hypot(d.x, d.y, d.z);

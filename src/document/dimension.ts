@@ -16,9 +16,12 @@ export function formatNumber(n: number, decimals: number): string {
 
 export function dimValue(e: DimEnt): number {
   const k = e.factor ?? 1;
-  if (e.kind === 'aligned' || e.kind === 'radius') return k * dist(e.a, e.b);
+  // Na widoku przerwanym liczy się też to, co schowane.
+  const b = e.skip ? add(e.b, e.skip) : e.b;
+  if (e.kind === 'aligned') return k * dist(e.a, b);
+  if (e.kind === 'radius') return k * dist(e.a, e.b);
   if (e.kind === 'diameter') return k * 2 * dist(e.a, e.b);
-  if (e.kind === 'linear') return k * Math.abs(dot(sub(e.b, e.a), polar(v(0, 0), e.angle ?? 0, 1)));
+  if (e.kind === 'linear') return k * Math.abs(dot(sub(b, e.a), polar(v(0, 0), e.angle ?? 0, 1)));
   return angularSpan(e).sweep / DEG;
 }
 

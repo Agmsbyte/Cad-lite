@@ -1,7 +1,7 @@
-import { type Mat, apply, inverse } from '../geometry/mat';
 import { type Vec, add, angleOf, dist, dot, mul, norm, perp, polar, sub } from '../geometry/vec';
 import { along } from './features';
 import { type Frame, dot3, project } from './looks';
+import type { ViewMap } from './projection';
 import type { Feature, HoleAt } from './types';
 
 /** Dokąd przeniosło się miejsce na otworze: undefined = to nie jest miejsce na otworze, null = tego otworu już nie ma. */
@@ -22,9 +22,9 @@ const lengthOf = (f: Feature): number => f.depth ?? Math.max(f.reach ?? 0, ...(f
 
 /**
  * Otwory mają numery, więc wiadomo dokładnie, dokąd przeszedł każdy z nich, i nie trzeba zgadywać po położeniu.
- * m0 i m1 przeprowadzają płaszczyznę rzutu na rysunek przed zmianą i po niej.
+ * from i to to przejścia między płaszczyzną rzutu a rysunkiem przed zmianą i po niej.
  */
-export function holeMoves(old: readonly HoleAt[] | undefined, now: readonly HoleAt[] = [], frame: Frame, m0: Mat, m1: Mat): HoleMoves | null {
+export function holeMoves(old: readonly HoleAt[] | undefined, now: readonly HoleAt[] = [], frame: Frame, from: Pick<ViewMap, 'k' | 'toPlane'>, to: Pick<ViewMap, 'k' | 'toPaper'>): HoleMoves | null {
   if (!old?.length) return null;
   const owners = new Set(now.map((h) => h.owner));
   const key = (h: HoleAt) => `${h.owner}/${h.f.id}`;
@@ -33,15 +33,14 @@ export function holeMoves(old: readonly HoleAt[] | undefined, now: readonly Hole
   // Kilka brył w jednym bloku może mieć te same numery; takich otworów nie da się rozróżnić.
   const known = old.filter((h) => h.f.id !== undefined && count.get(key(h)) === 1);
   const next = new Map(now.map((h) => [key(h), h.f]));
-  const back = inverse(m0);
-  const unit = Math.hypot(m0.a, m0.b);
+  const unit = from.k;
   const facing = (f: Feature) => Math.abs(dot3(f.dir, frame.back)) > 1 - 1e-6;
   const heir = (h: HoleAt): Feature | null | undefined => { const f = next.get(key(h)); return f ?? (owners.has(h.owner) || !now.length ? null : undefined); };
   const size = (f: Feature, k: Which) => radius(f, k) ?? f.d / 2;
 
   return {
     point(p) {
-      const q = apply(back, p);
+      const q = from.toPlane(p);
       const tol = 1e-5 * (1 + Math.hypot(q.x, q.y)) + 1e-6 / (unit || 1);
       for (const h of known) {
         const { f } = h;
@@ -70,12 +69,12 @@ export function holeMoves(old: readonly HoleAt[] | undefined, now: readonly Hole
         if (!place) continue;
         const n = heir(h);
         if (n === undefined) return undefined;
-        return n && apply(m1, place(n));
+        return n && to.toPaper(place(n));
       }
       return undefined;
     },
     circle(c, r) {
-      const q = apply(back, c);
+      const q = from.toPlane(c);
       const tol = 1e-5 * (1 + Math.hypot(q.x, q.y));
       for (const h of known) {
         if (!facing(h.f) || dist(project(frame, h.f.at), q) > tol) continue;
@@ -83,7 +82,7 @@ export function holeMoves(old: readonly HoleAt[] | undefined, now: readonly Hole
         if (!k) continue;
         const n = heir(h);
         if (n === undefined) return undefined;
-        return n && { c: apply(m1, project(frame, n.at)), r: size(n, k) * Math.hypot(m1.a, m1.b) };
+        return n && { c: to.toPaper(project(frame, n.at)), r: size(n, k) * to.k };
       }
       return undefined;
     },

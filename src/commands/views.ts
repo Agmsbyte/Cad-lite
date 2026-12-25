@@ -1,10 +1,12 @@
 import { SPREAD, arrange, shrink } from '../document/arrange';
 import { centred, detailScale } from '../document/detail';
-import { type LookName, LOOKS } from '../document/looks';
+import { GAP, setBreaks, turnBreaks, withBreak } from '../document/breaks';
+import { formatNumber } from '../document/dimension';
+import { type LookName, LOOKS, frameOf, project } from '../document/looks';
 import { paperArea, scaleLabel } from '../document/layout';
-import { sectionMark } from '../document/projection';
+import { hiddenOn, sectionMark } from '../document/projection';
 import { type Draft, type Entity, UNIT_MM, type ViewEnt } from '../document/types';
-import { boxMiddle, sectionDraft, sectionName, sideOf, viewDraft, viewSet, viewSize, viewUnder, viewsOf } from '../document/viewSet';
+import { boxMiddle, inAxis, sectionDraft, sectionName, sideOf, viewDraft, viewSet, viewSize, viewUnder, viewsOf } from '../document/viewSet';
 import { type Vec, add, dist, mul, norm, sub, v } from '../geometry/vec';
 import { type CommandContext, type CommandDef, type Script, askEntity, askNumber, askPoint, needPoint } from '../interaction/command';
 
@@ -46,7 +48,13 @@ function* viewBase(ctx: CommandContext): Script {
     if (p === 'S') { const n = yield* askNumber('Mianownik skali (2 = 1:2, 0,5 = 2:1)', { def: scale, positive: true }); if (typeof n === 'number') scale = n; continue; }
     if (p === 'K') { ctx.tx.addMany(viewSet(doc, area, null)); return; }
     if (typeof p === 'string') { look = KEYS.find(([key]) => key === p)?.[1] ?? look; continue; }
-    ctx.tx.add(viewDraft(look, near(p), o, scale, null));
+    const d = viewDraft(look, near(p), o, scale, null);
+    // Nowy rzut w osi przerwanego przerywa się w tych samych miejscach, bo inaczej nie stałby z nim równo.
+    const breaks = look === 'iso' ? [] : (['x', 'y'] as const).flatMap((axis) => {
+      const mate = viewsOf(doc, doc.active).find((e) => !e.detail && e.scale === scale && Math.abs(e.p[axis] - d.p[axis]) < 1e-6 && e.breaks?.some((z) => z.axis === axis));
+      return mate ? turnBreaks(frameOf(mate), LOOKS[look], mate.breaks!.filter((z) => z.axis === axis)) : [];
+    });
+    ctx.tx.add({ ...d, ...(breaks.length && { breaks }) });
   }
 }
 
@@ -87,7 +95,7 @@ function* sectionView(ctx: CommandContext): Script {
     if (!d) return [];
     const s = viewSize(d.section!, box);
     const [w, h] = [(s.w * mm) / d.scale / 2, (s.h * mm) / d.scale / 2];
-    return [{ type: 'polyline', closed: true, pts: [v(d.p.x - w, d.p.y - h), v(d.p.x + w, d.p.y - h), v(d.p.x + w, d.p.y + h), v(d.p.x - w, d.p.y + h)] }, ...(sectionMark(on, d, mm, body)?.drafts ?? [])];
+    return [{ type: 'polyline', closed: true, pts: [v(d.p.x - w, d.p.y - h), v(d.p.x + w, d.p.y - h), v(d.p.x + w, d.p.y + h), v(d.p.x - w, d.p.y + h)] }, ...(sectionMark(on, d, doc.views.map(on), body)?.drafts ?? [])];
   };
   for (;;) {
     const p: Vec | string | null = yield* askPoint(`Położenie przekroju ${name}–${name}`, { noSnap: true, preview, keywords: [{ key: 'O', label: 'Odwróć kierunek' }] });
@@ -135,6 +143,72 @@ function* detailView(ctx: CommandContext): Script {
   }
 }
 
+/** Widok przerwany: chowa fragment rzutu między dwoma wskazanymi miejscami i zsuwa to, co zostało. */
+function* breakView(ctx: CommandContext): Script {
+  const { doc, tx } = ctx;
+  const fits = (e: Entity): e is ViewEnt => e.type === 'view' && (!!e.section || e.look !== 'iso') && !e.detail;
+  if (!doc.layout || !viewsOf(doc, doc.active).some(fits)) { ctx.print('Przerywa się rzut brył na arkuszu. Wstaw go komendą RZUTY'); return; }
+  const chosen = ctx.selection.entities.filter(fits);
+  let view = chosen.length === 1 ? chosen[0]! : null;
+  while (!view) {
+    const hit = yield* askEntity('Rzut do przerwania', { accept: fits });
+    if (!hit || typeof hit === 'string') return;
+    if (fits(hit.e)) view = hit.e;
+  }
+  const e = view;
+  if (!doc.isEditable(e)) { ctx.print('Warstwa tego rzutu jest zablokowana'); return; }
+  const extent = doc.views.extent(e);
+  if (!extent) { ctx.print('Ten rzut nie ma jeszcze linii. Poczekaj, aż się przeliczy'); return; }
+  const { body } = doc.views.lines(e);
+  const map = doc.views.map(e);
+  let axis: 'x' | 'y' = body.maxX - body.minX >= body.maxY - body.minY ? 'x' : 'y';
+  let together = true;
+  const across = (p: Vec): Draft => (axis === 'x' ? { type: 'line', a: v(p.x, body.minY - 3), b: v(p.x, body.maxY + 3) } : { type: 'line', a: v(body.minX - 3, p.y), b: v(body.maxX + 3, p.y) });
+  for (;;) {
+    const mates = inAxis(doc, e, axis);
+    const a: Vec | string | null = yield* askPoint(`Początek fragmentu do schowania, ${axis === 'x' ? 'poziomo' : 'pionowo'}`, {
+      noSnap: true, preview: (q) => [across(q)],
+      keywords: [{ key: 'K', label: axis === 'x' ? 'Pionowo' : 'Poziomo' }, ...(mates.length ? [{ key: 'T', label: together ? 'Tylko ten rzut' : 'Razem z rzutami w osi' }] : []), ...(e.breaks ? [{ key: 'U', label: 'Usuń przerwania' }] : [])],
+    });
+    if (a === null) return;
+    if (a === 'K') { axis = axis === 'x' ? 'y' : 'x'; continue; }
+    if (a === 'T') { together = !together; continue; }
+    if (a === 'U') {
+      tx.replace(setBreaks(e, []));
+      if (together) for (const side of ['x', 'y'] as const) if (e.breaks!.some((z) => z.axis === side)) for (const x of inAxis(doc, e, side)) if (x.breaks) tx.replace(setBreaks(x, x.breaks.filter((z) => z.axis !== side)));
+      ctx.print('Rzut znów jest cały');
+      return;
+    }
+    if (typeof a === 'string') continue;
+    const b = yield* needPoint('Koniec fragmentu', { base: a, noSnap: true, preview: (q) => [across(a), across(q)] });
+    const [p, q] = [map.toPlane(a)[axis], map.toPlane(b)[axis]].sort((x, y) => x - y) as [number, number];
+    const [lo, hi] = axis === 'x' ? [extent.minX, extent.maxX] : [extent.minY, extent.maxY];
+    if (!(p > lo) || !(q < hi)) { ctx.print('Po obu stronach przerwania musi zostać kawałek rzutu'); continue; }
+    if ((q - p) * map.k < GAP * 1.5) { ctx.print('Ten fragment jest za krótki, żeby go chować'); continue; }
+    const zone = { axis, a: p, b: q };
+    const views = [e, ...(together ? mates : [])];
+    const lost: string[] = [];
+    let blind = 0;
+    for (const x of views) {
+      const own = turnBreaks(frameOf(e), frameOf(x), [zone])[0];
+      if (!own) continue;
+      const next = setBreaks(x, withBreak(x.breaks ?? [], own));
+      tx.replace(next);
+      const after = doc.views.map(next);
+      const before = doc.views.map(x);
+      for (const id of doc.dependantsOf(doc.active, x.id)) {
+        const d = doc.entities.get(id);
+        const points = d?.type === 'dim' ? [d.a, d.b] : d?.type === 'leader' ? d.tips : [];
+        if (points.some((w) => hiddenOn(after, before.toPlane(w)))) blind++;
+      }
+      for (const c of doc.views.cutters(x.id)) if (hiddenOn({ ...after, breaks: c.section ? after.breaks.filter((z) => Math.abs(project(frameOf(x), c.section!.back)[z.axis]) > 0.999) : after.breaks }, project(frameOf(x), c.section?.through ?? c.o))) lost.push(c.section ? `przekroju ${c.section.name}–${c.section.name}` : `szczegółu ${c.detail!.name}`);
+    }
+    const names = views.slice(1).map((x) => (x.section ? `przekrój ${x.section.name}–${x.section.name}` : LOOKS[x.look].label.toLowerCase()));
+    ctx.print([`Schowano ${formatNumber(q - p, 2).replace('.', ',')} ${doc.modelSettings.units}, a wymiary nadal pokazują prawdziwą długość`, ...(names.length ? [`Przerwano też: ${names.join(', ')}`] : []), ...(lost.length ? [`Oznaczenie ${lost.join(', ')} leży w schowanym fragmencie i go nie widać`] : []), ...(blind ? [`Wymiary i opisy, które wskazują schowane miejsce: ${blind}`] : [])].join('. '));
+    return;
+  }
+}
+
 /** Robi miejsce między rzutami, a gdy go brakuje, dobiera mniejszą skalę. */
 function* spreadViews(ctx: CommandContext): Script {
   const { doc, tx } = ctx;
@@ -150,5 +224,6 @@ export const VIEWS: readonly CommandDef[] = [
   { name: 'VIEWBASE', label: 'Rzuty brył', aliases: ['RZUTY', 'VB'], run: viewBase, keepOnCancel: true },
   { name: 'SECTIONVIEW', label: 'Przekrój', aliases: ['PRZEKROJ', 'PRZEKRÓJ', 'SEC'], run: sectionView },
   { name: 'DETAILVIEW', label: 'Szczegół w powiększeniu', aliases: ['SZCZEGOL', 'SZCZEGÓŁ', 'DET'], run: detailView },
+  { name: 'BREAKVIEW', label: 'Przerwij rzut', aliases: ['PRZERWIJ'], run: breakView },
   { name: 'ARRANGEVIEWS', label: 'Rozsuń rzuty', aliases: ['ROZSUN', 'ROZSUŃ'], run: spreadViews },
 ];

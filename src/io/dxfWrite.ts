@@ -2,7 +2,7 @@ import type { Path } from '../geometry/curves';
 import { type Vec3, apply3 } from '../geometry/mat3d';
 import { type Vec, DEG, TAU, add, dist, len, mul, normAngle, perp, polar, sub } from '../geometry/vec';
 import { boxOf, isEmpty } from '../geometry/bbox';
-import { STACK, dimShape, dimValue, nominal } from '../document/dimension';
+import { STACK, dimRuns, dimShape, dimValue, nominal } from '../document/dimension';
 import { tolRuns } from '../document/tolerance';
 import { isMark } from '../document/finish';
 import { isDatum, isFrame } from '../document/gtol';
@@ -634,6 +634,8 @@ class Writer {
 
   /** Pasowanie nie ma w DXF własnych pól, więc idzie za wartością wymiaru jako tekst, a odchyłki jako ułamek z daszkiem. */
   private dimText(e: DimEnt, settings: Settings): string {
+    // Inny program zmierzyłby na widoku przerwanym tylko to, co widać, więc dostaje gotowy opis zamiast pomiaru.
+    if (e.skip) return dimRuns(e, settings).map((r) => (typeof r === 'string' ? encode(symbols(r)) : `{\\H${STACK.size}x;\\S${[r.up, r.low].map((n) => (n === '0' ? ' 0' : n)).join('^')};}`)).join('');
     if (e.tol?.t !== 'fit') return encode(e.text ? symbols(e.text) : '');
     const [first, stack] = tolRuns(e.tol, nominal(e, settings), settings);
     const odd = typeof stack === 'object' ? `{\\H${STACK.size}x;\\S${[stack.up, stack.low].map((n) => (n === '0' ? ' 0' : n)).join('^')};})` : '';

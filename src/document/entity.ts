@@ -179,7 +179,7 @@ export function transform(e: Entity, m: Mat): Entity {
     }
     case 'dim': return {
       ...e, a: apply(m, e.a), b: apply(m, e.b), at: apply(m, e.at),
-      ...(e.c && { c: apply(m, e.c) }),
+      ...(e.c && { c: apply(m, e.c) }), ...(e.skip && { skip: applyDir(m, e.skip) }),
       ...(e.kind === 'linear' && { angle: angleOf(applyDir(m, v(Math.cos(e.angle ?? 0), Math.sin(e.angle ?? 0)))) }),
     };
     // Wykaz zostaje prosty, a przesunięty ręcznie przestaje się trzymać tabelki.

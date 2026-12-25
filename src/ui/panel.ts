@@ -6,6 +6,7 @@ import { linked } from '../document/dimLinks';
 import { finishText, isMark, stands, undocked } from '../document/finish';
 import { GEO, isDatum, isFrame, withNormal } from '../document/gtol';
 import { chooseHoles } from '../commands/holeEdit';
+import { setBreaks, turnBreaks } from '../document/breaks';
 import { describeHole, moveFeature, withIds } from '../document/features';
 import { linkedLeader } from '../document/leaderLinks';
 import { dockPoint } from '../document/parts';
@@ -293,10 +294,11 @@ export class Panel {
         ];
       }
       case 'view': return [
-        ...(e.detail ? this.detailFields(e, e.detail, put) : e.section ? this.sectionFields(e, put) : this.choice('w-look', 'Widok', e.look, Object.entries(LOOKS).map(([k, l]) => [k, l.label] as const), (look) => put({ ...e, look: look as typeof e.look }))),
+        ...(e.detail ? this.detailFields(e, e.detail, put) : e.section ? this.sectionFields(e, put) : this.choice('w-look', 'Widok', e.look, Object.entries(LOOKS).map(([k, l]) => [k, l.label] as const), (look) => { const next = { ...e, look: look as typeof e.look }; put(e.breaks ? setBreaks(next, look === 'iso' ? [] : turnBreaks(LOOKS[e.look], LOOKS[next.look], e.breaks)) : next); })),
         ...this.choice('w-scale', 'Skala', String(e.scale), scaleOptions(e.scale), (s) => put({ ...e, scale: Number(s) })),
         ...this.check('w-hidden', 'Niewidoczne', e.hidden, (hidden) => put({ ...e, hidden })),
         ...this.check('w-axes', 'Osie', e.axes, (axes) => put({ ...e, axes })),
+        ...(e.detail || (e.look === 'iso' && !e.section) ? [] : this.breakFields(e, put)),
         ...row('Bryły', e.sources ? `wybrane (${e.sources.length})` : 'wszystkie'),
         ...(this.doc.views.skipped(e) ? row('Pominięto', `siatki: ${this.doc.views.skipped(e)}`) : []),
       ];
@@ -320,6 +322,21 @@ export class Panel {
       }
       case 'point': return xy('p-p', 'Punkt', e.p, (p) => put({ ...e, p }));
     }
+  }
+
+  /** Schowane fragmenty rzutu. */
+  private breakFields(e: ViewEnt, put: (next: Entity) => void): Node[] {
+    const { units } = this.doc.modelSettings;
+    const working = this.doc.views.map(e).breaks;
+    const list = (e.breaks ?? []).map((z, i) => {
+      const name = `${z.axis === 'x' ? 'Poziomo' : 'Pionowo'}: ${pl(Number(formatNumber(z.b - z.a, 2)))} ${units}${working.some((w) => w.axis === z.axis && w.a <= z.a && w.b >= z.b) ? '' : ' (nie działa: poza bryłą)'}`;
+      return h('li', { class: 'two' }, h('span', {}, name), h('button', { type: 'button', class: 'btn', 'aria-label': `Usuń przerwanie ${name}`, onclick: () => put(setBreaks(e, e.breaks!.filter((_, k) => k !== i))) }, 'Usuń'));
+    });
+    return [
+      ...(list.length ? [h('div', { class: 'wide' }, h('div', { class: 'label' }, 'Schowane fragmenty'), h('ul', { class: 'holes' }, ...list)),
+        ...this.choice('w-tear', 'Linia przerw.', e.tear ?? '', [['', 'Falista'], ['zigzag', 'Z zygzakiem']], (t) => { const { tear: _, ...rest } = e; put(t ? { ...rest, tear: 'zigzag' } : rest); })] : []),
+      h('div', { class: 'buttons wide' }, h('button', { type: 'button', class: 'btn', title: 'Chowa środek długiego rzutu; wymiary nadal pokazują prawdziwą długość', onclick: () => this.cad.run('BREAKVIEW') }, 'Przerwij rzut')),
+    ];
   }
 
   private sectionFields(e: ViewEnt, put: (next: Entity) => void): Node[] {

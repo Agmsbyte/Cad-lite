@@ -1,7 +1,7 @@
 import { type Curve, type PVertex, isFull, arcFrom3, bulgeCurve, bulgeOf, circleFrom3, distanceTo, tangentAt, tangentBulge } from '../geometry/curves';
 import { type Vec, TAU, add, angleOf, cross, dist, mid, mul, normAngle, perp, polar, sub, dot, norm } from '../geometry/vec';
 import { linearAngle } from '../document/dimension';
-import { linked, roundTip } from '../document/dimLinks';
+import { linked, roundTip, skipOf } from '../document/dimLinks';
 import { linkedLeader } from '../document/leaderLinks';
 import { curvesOf } from '../document/entity';
 import { viewUnder, viewsOf } from '../document/viewSet';
@@ -271,13 +271,15 @@ function* drawHatch(ctx: CommandContext): Script {
  * Mnożnik, który zamienia milimetry papieru na wielkość obiektu. W modelu niepotrzebny (pusty obiekt),
  * a null oznacza, że punkty nie leżą na jednym rzucie i nie ma czego mierzyć.
  */
-function dimScale(ctx: CommandContext, pts: readonly Vec[]): { factor?: number } | null {
+function dimScale(ctx: CommandContext, pts: readonly Vec[]): { factor?: number; skip?: Vec } | null {
   const { doc } = ctx;
   if (!doc.layout) return {};
   const view = viewUnder(doc, pts);
   if (!view) { ctx.print('Oba punkty muszą leżeć na tym samym rzucie brył'); return null; }
   if (view.look === 'iso') { ctx.print('Na izometrii długości są skrócone. Zwymiaruj rzut z przodu, z góry albo z boku'); return null; }
-  return { factor: view.scale / UNIT_MM[doc.modelSettings.units] };
+  const map = doc.views.map(view);
+  const skip = pts.length === 2 ? skipOf(pts[0]!, pts[1]!, map) : null;
+  return { factor: view.scale / UNIT_MM[doc.modelSettings.units], ...(skip && { skip }) };
 }
 
 /** Krzywa rzutu lub bryły najbliżej wskazania. */
