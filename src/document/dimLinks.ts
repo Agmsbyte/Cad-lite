@@ -6,7 +6,9 @@ import { dependsOn } from './blockEdit';
 import type { Drawing, EntityChange, Transaction } from './document';
 import { type Context, curvesOf } from './entity';
 import { boxMap } from './hatch';
-import { frameOf } from './looks';
+import { type HoleMoves, holeMoves } from './holeMoves';
+import { holesOf } from './holeNotes';
+import { LOOKS, frameOf } from './looks';
 import { type SnapHit, fixedPoints, pointsOf } from './points';
 import { type ViewState, viewMatrix } from './projection';
 import { type BlockDef, type DimEnt, type DimLinks, type Entity, type EntityId, MODEL, type ViewEnt } from './types';
@@ -74,6 +76,7 @@ export function trace(before: readonly SnapHit[], after: readonly SnapHit[], p: 
   return best;
 }
 
+const ring = ({ c, r }: { c: Vec; r: number }): Arc => ({ t: 'arc', c, r, a0: 0, sweep: 2 * Math.PI });
 const arcsOf = (list: readonly Curve[]): Arc[] => list.filter((c): c is Arc => c.t === 'arc');
 
 /** Okrąg, do którego należał wymiar promienia: ten sam z kolei przy swoim środku albo o najbliższym promieniu. */
@@ -255,20 +258,24 @@ export function refreshDims(doc: Drawing, tx: Transaction, changes: readonly Ent
           continue;
         }
         const [b0, b1] = [hits(old, true), hits(now, false)];
+        // Otwory mają numery, więc nie trzeba szukać ich po położeniu.
+        const moves = old.type === 'solid' && now.type === 'solid' && old.shape !== now.shape ? holeMoves(holesOf(old), holesOf(now), LOOKS.top, IDENTITY, IDENTITY) : null;
         if (isRound(d)) {
           const [c0, c1] = [curvesOf(old, before), curvesOf(now, ctx)];
           const [a0, a1] = [arcsOf(c0), arcsOf(c1)];
           const r = dist(d.a, d.b);
           // Ta sama liczba łuków w tym samym rodzaju obiektu: łuk ma ten sam numer.
           const i = old.type === now.type && a0.length === a1.length && (old.type !== 'solid' || now.type !== 'solid' || old.shape === now.shape) ? a0.findIndex((a) => dist(a.c, p) <= near(p) && Math.abs(a.r - r) <= Math.max(near(p), r * 1e-6)) : -1;
-          const arc = i >= 0 ? a1[i]! : traceArc(c0, c1, [pointsOf(c0), pointsOf(c1)], p, r);
+          const hole = moves?.circle(p, r);
+          const arc = hole !== undefined ? hole && ring(hole) : i >= 0 ? a1[i]! : traceArc(c0, c1, [pointsOf(c0), pointsOf(c1)], p, r);
           if (arc) next = placedRound(d, arc); else { delete links[k]; gone = true; }
           continue;
         }
         // Ten sam rodzaj obiektu o tej samej budowie: punkt ma ten sam numer.
         const same = old.type === now.type && b0.length === b1.length && b0.every((h, i) => h.kind === b1[i]!.kind) && (old.type !== 'solid' || now.type !== 'solid' || old.shape === now.shape);
         const i = same ? b0.findIndex((h) => dist(h.p, p) <= near(p)) : -1;
-        const q = i >= 0 ? b1[i]!.p : trace(b0, b1, p, direction(d));
+        const hole = moves?.point(p);
+        const q = hole !== undefined ? hole : i >= 0 ? b1[i]!.p : trace(b0, b1, p, direction(d));
         if (q) to[k] = q; else { delete links[k]; gone = true; }
       }
       if (d.kind === 'angular' && !gone && links.c === undefined) {
@@ -288,21 +295,23 @@ export function refreshDims(doc: Drawing, tx: Transaction, changes: readonly Ent
 // ── Zmiany rzutu ────────────────────────────────────────────────────────────
 
 /** Wymiar po przeliczeniu rzutu. Gdy punktu już nie ma, wymiar stoi w miejscu i zachowuje powiązanie na wypadek jego powrotu. */
-export function followView(d: DimEnt, view: EntityId, old: ViewState, now: ViewState): { dim: DimEnt; lost: boolean } {
+export function followView(d: DimEnt, view: EntityId, old: ViewState, now: ViewState, holes: HoleMoves | null = null): { dim: DimEnt; lost: boolean } {
   const factor = now.e.scale / now.mm;
   const shift = viewShift(old, now);
   const flat = (s: ViewState) => s.lines.whole ?? [...s.lines.visible, ...s.lines.hidden];
   const [c0, c1] = [flat(old), flat(now)];
   const [h0, h1] = [pointsOf(c0), pointsOf(c1)];
   if (isRound(d)) {
-    const arc: Arc | null = shift ? { t: 'arc', c: apply(shift, d.a), r: dist(apply(shift, d.a), apply(shift, d.b)), a0: 0, sweep: 2 * Math.PI } : traceArc(c0, c1, [h0, h1], d.a, dist(d.a, d.b));
+    const hole = shift ? undefined : holes?.circle(d.a, dist(d.a, d.b));
+    const arc: Arc | null = hole !== undefined ? hole && ring(hole) : shift ? { t: 'arc', c: apply(shift, d.a), r: dist(apply(shift, d.a), apply(shift, d.b)), a0: 0, sweep: 2 * Math.PI } : traceArc(c0, c1, [h0, h1], d.a, dist(d.a, d.b));
     return arc ? { dim: tidyDim(d, { ...placedRound(d, arc), factor }), lost: false } : { dim: d, lost: true };
   }
   const to: Points = {};
   let lost = false;
   for (const k of Object.keys(d.links!) as Slot[]) {
     if (d.links![k] !== view) continue;
-    const q = shift ? apply(shift, d[k]!) : trace(h0, h1, d[k]!, direction(d));
+    const hole = shift ? undefined : holes?.point(d[k]!);
+    const q = shift ? apply(shift, d[k]!) : hole !== undefined ? hole : trace(h0, h1, d[k]!, direction(d));
     if (q) to[k] = q; else lost = true;
   }
   return lost || !Object.keys(to).length ? { dim: d, lost } : { dim: tidyDim(d, { ...placed(d, to), factor }), lost: false };

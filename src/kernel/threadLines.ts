@@ -40,7 +40,8 @@ export function threadLines(features: readonly Feature[], frame: Frame, covered:
     // Zakres gwintu na osi, licząc od wejścia; otwór na wylot zna swoją długość z walca.
     const base = f.head?.kind === 'bore' ? f.head.depth : 0;
     const from = base || (f.lead ?? 0);
-    const whole = f.depth ?? f.reach ?? 0;
+    const spans = [[from, f.reach ?? f.depth ?? 0] as const, ...(f.walls ?? [])];
+    const whole = spans.at(-1)![1];
     const to = f.thread.length === null ? whole : Math.min(base + f.thread.length, whole);
     if (!(to > from)) continue;
     const facing = dot3(f.dir, back);
@@ -65,12 +66,15 @@ export function threadLines(features: readonly Feature[], frame: Frame, covered:
     const side: Vec3 = { x: back.y * dir.z - back.z * dir.y, y: back.z * dir.x - back.x * dir.z, z: back.x * dir.y - back.y * dir.x };
     /** Punkt widać, gdy nic go nie zasłania; gwint na wałku ocenia się po powierzchni wałka tuż przed nim. */
     const seen = (p: Vec3, off: number) => !covered(push(p, back, slack * 3)) || (!inner && !covered(push(p, back, Math.sqrt(Math.max(0, R * R - off * off)) + slack * 3)));
-    for (const s of [-1, 1]) {
-      const p = (t: number) => push(along(f, from + (to - from) * t), side, s * thin);
+    // Otwór przez kilka ścian: w przerwach między nimi gwintu nie ma.
+    for (const [a, b] of spans) for (const s of [-1, 1]) {
+      const last = Math.min(b, to);
+      if (last <= a + 1e-9) continue;
+      const p = (t: number) => push(along(f, a + (last - a) * t), side, s * thin);
       for (const part of split((t) => seen(p(t), thin), 48)) put(part.on, seg(project(frame, p(part.a)), project(frame, p(part.b))));
     }
     // Koniec gwintu rysuje się tylko tam, gdzie walec idzie dalej.
-    if (to < whole - slack) {
+    if (spans.some(([a, b]) => to > a && to < b - slack)) {
       const p = (t: number) => push(along(f, to), side, R * (2 * t - 1));
       for (const part of split((t) => seen(p(t), R * (2 * t - 1)), 48)) put(part.on, seg(project(frame, p(part.a)), project(frame, p(part.b))), true);
     }

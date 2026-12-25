@@ -58,9 +58,11 @@ export class ViewUpdater {
     if (!e) return;
     const key = views.key(e);
     const a = views.sources(e);
+    const holes = views.features(e);
     try {
       const empty = { visible: [], hidden: [], axes: [] };
-      views.set(key, a.length ? (await this.solve({ op: 'project', a, frame: frameOf(e), ...(e.section && { cut: e.section.through }) }).done).projection ?? empty : empty);
+      const made = a.length ? (await this.solve({ op: 'project', a, frame: frameOf(e), ...(e.section && { cut: e.section.through }) }).done).projection ?? empty : empty;
+      views.set(key, holes.length ? { ...made, holes } : made);
     } catch (error) {
       // Bez zapamiętania błędu to samo zadanie wracałoby w kółko.
       this.failed.add(key);

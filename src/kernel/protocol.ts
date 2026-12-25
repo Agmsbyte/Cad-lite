@@ -14,6 +14,8 @@ export interface Profile { readonly outer: Loop; readonly holes: readonly Loop[]
 export interface Placed { readonly brep: string; readonly m: Mat3D; readonly features?: readonly Feature[]; /** Gotowa siatka kształtu, żeby silnik nie liczył jej drugi raz. */ readonly mesh?: Pick<Shape, 'pos' | 'idx'> }
 /** Otwór do wywiercenia, w jednostkach rysunku. Pogłębienie stożkowe ma zawsze 90°. */
 export type HoleSpec = Pick<Feature, 'd' | 'depth' | 'thread' | 'head'>;
+/** Dowolny punkt osi i kierunek w głąb. Z numerem zastępuje otwór, który już jest, i zaczyna się na powierzchni najbliższej punktowi p. */
+export interface HoleSpot { readonly p: Vec3; readonly dir: Vec3; readonly id?: number }
 /** Walec w układzie bryły: końce na osi, promień i czy to otwór. */
 export interface Cylinder { readonly a: Vec3; readonly b: Vec3; readonly r: number; readonly inner: boolean }
 
@@ -27,8 +29,8 @@ export type Job =
   | { op: 'union' | 'subtract' | 'intersect'; a: readonly Placed[]; b: readonly Placed[] }
   /** Zaokrąglenie albo faza. edges to krawędzie z kształtu bryły, size w jednostkach rysunku; wynik zostaje w układzie bryły. */
   | { op: 'fillet' | 'chamfer'; a: Placed; edges: readonly (readonly number[])[]; size: number }
-  /** Każde miejsce to dowolny punkt osi i kierunek wiercenia w układzie rysunku; wynik zostaje w układzie bryły. */
-  | { op: 'hole'; a: Placed; spec: HoleSpec; spots: readonly { p: Vec3; dir: Vec3 }[] }
+  /** Miejsca są w układzie rysunku; wynik zostaje w układzie bryły. */
+  | { op: 'hole'; a: Placed; spec?: HoleSpec; spots: readonly HoleSpot[]; /** Numery otworów do zasypania. */ drop?: readonly number[] }
   | { op: 'cylinders'; a: Placed }
   /** Cechy zmierzone na kształcie, bez zmiany samego kształtu. */
   | { op: 'survey'; a: Placed }

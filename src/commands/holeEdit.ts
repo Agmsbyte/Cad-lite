@@ -1,0 +1,250 @@
+import type { Drawing } from '../document/document';
+import { describeHole, moveFeature, sameBore, withIds } from '../document/features';
+import { type HoleSeen, holeUnder } from '../document/holeNotes';
+import { LOOKS, dot3, frameOf, project, unproject } from '../document/looks';
+import { viewFactor, viewMatrix } from '../document/projection';
+import { coreOf, threadsFor } from '../document/screws';
+import { type Draft, type EntityId, type Feature, MODEL, type SolidEnt, UNIT_MM } from '../document/types';
+import { viewUnder, viewsOf } from '../document/viewSet';
+import { IDENTITY, apply, inverse } from '../geometry/mat';
+import { invert3, scale3 } from '../geometry/mat3d';
+import type { Vec } from '../geometry/vec';
+import { type Answer, type Ask, type CommandContext, type CommandDef, type Script, askPoint } from '../interaction/command';
+import type { HoleSpec, HoleSpot } from '../kernel/protocol';
+import { formatNumber } from '../document/dimension';
+import { inUnits, offsetFrom, specOfFeature, threadLength } from './holes';
+import { compute, placed } from './solids';
+
+/** Otwory jednej bryły; pierwszy numer to otwór wskazany, reszta to takie same. */
+export interface HoleTarget { readonly solid: EntityId; readonly ids: readonly number[] }
+
+/** Otwory wybrane w panelu, zanim ruszy polecenie. */
+let chosen: HoleTarget | null = null;
+export const chooseHoles = (t: HoleTarget | null): void => { chosen = t; pending = null; change = null; };
+/** Otwór, którego okno jest otwarte, i wymiary, które z niego wróciły. */
+let pending: HoleTarget | null = null;
+let change: { spec: HoleSpec; all: boolean } | null = null;
+export const holdChange = (spec: HoleSpec, all: boolean): void => { change = { spec, all }; };
+
+const mmOf = (doc: Drawing): number => UNIT_MM[doc.modelSettings.units];
+const say = (doc: Drawing, f: Feature): string => describeHole(f, mmOf(doc), doc.modelSettings.comma ? ',' : '.');
+const times = (n: number, text: string): string => (n > 1 ? `${n}× ${text}` : text);
+
+/** Bryła i jej otwory o podanych numerach, w układzie rysunku. */
+function found(doc: Drawing, t: HoleTarget): { e: SolidEnt; list: Feature[] } | null {
+  const e = doc.entitiesOf(MODEL).get(t.solid);
+  if (e?.type !== 'solid') return null;
+  const all = withIds(e.shape.features ?? []);
+  const list = t.ids.flatMap((id) => all.filter((f) => f.id === id).map((f) => moveFeature(f, e.m)));
+  return list.length ? { e, list } : null;
+}
+
+/** Wymiary otworu, którego okno ma się otworzyć, w milimetrach. */
+export function targetHole(doc: Drawing): { spec: HoleSpec; text: string; count: number } | null {
+  const hit = pending && found(doc, pending);
+  if (!hit) return null;
+  const f = hit.list[0]!;
+  return { spec: specOfFeature(moveFeature(f, scale3(mmOf(doc)))), text: times(hit.list.length, say(doc, f)), count: hit.list.length };
+}
+
+/** Powód, dla którego otworów tej bryły nie da się teraz zmienić, albo null. */
+function locked(doc: Drawing, owner: EntityId): string | null {
+  const e = doc.entitiesOf(MODEL).get(owner);
+  if (e?.type === 'insert') return `Ten otwór jest w bloku „${e.block}”. Otwórz go komendą BEDIT i zmień otwór tam`;
+  if (e?.type !== 'solid' || !doc.isEditable(e)) return 'Tej bryły nie można teraz zmienić: jej warstwa jest zablokowana albo leży poza edytowanym blokiem';
+  return e.shape.brep ? null : 'Ta bryła jest samą siatką i jej otworów nie da się zmienić';
+}
+
+function hit(ctx: CommandContext, p: Vec): HoleSeen | string {
+  const { doc } = ctx;
+  const view = doc.layout ? viewUnder(doc, [p]) : null;
+  const seen = doc.layout && !view ? null : holeUnder(doc, p, view, doc.layout ? 1 : 6 / ctx.view.scale);
+  return seen ? locked(doc, seen.owner) ?? seen : 'W tym miejscu nie ma otworu ani gwintu zrobionego komendą OTWOR lub GWINT';
+}
+
+const ready = (ctx: CommandContext): boolean => {
+  if (ctx.doc.layout && !viewsOf(ctx.doc, ctx.doc.active).length) { ctx.print('Na tym arkuszu nie ma rzutów brył'); return false; }
+  if (!ctx.doc.layout) ctx.ui('flat');
+  return true;
+};
+
+function* pick(ctx: CommandContext, prompt: string): Generator<Ask, { seen: HoleSeen; at: Vec } | null, Answer> {
+  for (;;) {
+    const p = yield* askPoint(prompt, { preview: (q) => { const s = hit(ctx, q); return typeof s === 'string' ? [] : [...s.mark]; } });
+    if (!p || typeof p === 'string') return null;
+    const seen = hit(ctx, p);
+    if (typeof seen !== 'string') return { seen, at: p };
+    ctx.print(seen);
+  }
+}
+
+/** Zmienia tylko opis walców, bez ruszania kształtu. */
+function* relabel(ctx: CommandContext, e: SolidEnt, features: readonly Feature[]): Generator<Ask, boolean, Answer> {
+  const { pos, idx } = e.shape;
+  const r = yield { kind: 'wait', prompt: 'Mierzę otwory', task: ctx.solve({ op: 'survey', a: { ...placed(e), mesh: { pos, idx }, features } }) };
+  if (r.t !== 'done') { ctx.print(r.t === 'failed' ? r.message : 'Przerwano'); return false; }
+  const { features: _, ...shape } = e.shape;
+  const list = r.result.features ?? [];
+  ctx.tx.replace({ ...e, shape: { ...shape, ...(list.length && { features: list }) } });
+  return true;
+}
+
+function* rebuild(ctx: CommandContext, e: SolidEnt, spec: HoleSpec | undefined, spots: readonly HoleSpot[], drop: readonly number[] = [], keep = e.shape.features): Generator<Ask, boolean, Answer> {
+  const shapes = yield* compute(ctx, 'Zmieniam otwory', { op: 'hole', a: { ...placed(e), ...(keep && { features: withIds(keep) }) }, ...(spec && { spec }), spots, ...(drop.length && { drop }) });
+  if (!shapes?.[0]) return false;
+  ctx.tx.replace({ ...e, shape: shapes[0] });
+  return true;
+}
+
+// ── Zmiana ──────────────────────────────────────────────────────────────────
+
+function* edit(ctx: CommandContext): Script {
+  const { doc } = ctx;
+  if (change && pending) {
+    const [{ spec, all }, t] = [change, pending];
+    [change, pending] = [null, null];
+    yield* apply1(ctx, all ? t : { ...t, ids: t.ids.slice(0, 1) }, spec);
+    return;
+  }
+  let t = chosen;
+  chooseHoles(null);
+  if (!t) {
+    if (!ready(ctx)) return;
+    const p = yield* pick(ctx, 'Otwór albo gwint do zmiany');
+    if (!p) return;
+    t = { solid: p.seen.owner, ids: p.seen.ids };
+  }
+  const now = found(doc, t);
+  const why = now ? locked(doc, now.e.id) : 'Tych otworów nie ma już w bryle';
+  if (!now || why) { ctx.print(why!); return; }
+  if (now.list[0]!.kind === 'stud') { yield* editStud(ctx, now.e, now.list[0]!); return; }
+  pending = t;
+  ctx.ui('hole-edit');
+}
+
+function* apply1(ctx: CommandContext, t: HoleTarget, mm: HoleSpec): Script {
+  const { doc } = ctx;
+  const now = found(doc, t);
+  if (!now) { ctx.print('Tych otworów nie ma już w bryle'); return; }
+  const { e, list } = now;
+  const spec = inUnits(mm, 1 / mmOf(doc));
+  const same = list.every((f) => sameBore(f, spec));
+  const back = invert3(e.m);
+  const done = same
+    ? yield* relabel(ctx, e, withIds(e.shape.features ?? []).map((f) => { const w = list.find((x) => x.id === f.id); if (!w) return f; const { thread: _, ...bare } = w; return moveFeature({ ...bare, ...(spec.thread && { thread: spec.thread }) }, back); }))
+    : yield* rebuild(ctx, e, spec, list.map((f) => ({ id: f.id!, p: f.at, dir: f.dir })));
+  if (done) ctx.print(`Zmieniono: ${times(list.length, say(doc, { ...list[0]!, thread: undefined, head: undefined, ...spec } as Feature))}`);
+}
+
+function* editStud(ctx: CommandContext, e: SolidEnt, f: Feature): Script {
+  const { doc } = ctx;
+  const mm = mmOf(doc);
+  const options = threadsFor(f.d * mm, false);
+  const now = Math.max(0, options.findIndex((o) => o.name === f.thread?.name));
+  const next = yield* threadLength(options.length ? options : [], now, true);
+  const all = withIds(e.shape.features ?? []);
+  if (next === 'drop') {
+    const { features: _, ...shape } = e.shape;
+    const left = all.filter((x) => x.id !== f.id);
+    ctx.tx.replace({ ...e, shape: { ...shape, ...(left.length && { features: left }) } });
+    ctx.print(`Usunięto: gwint ${say(doc, f)}`);
+    return;
+  }
+  if (!next) return;
+  const made: Feature = { ...f, thread: { name: next.size.name, d: next.size.d / mm, core: coreOf(next.size) / mm, length: next.length } };
+  if (yield* relabel(ctx, e, all.map((x) => (x.id === f.id ? moveFeature(made, invert3(e.m)) : x)))) ctx.print(`Zmieniono: gwint ${say(doc, made)}`);
+}
+
+// ── Przesunięcie ────────────────────────────────────────────────────────────
+
+function* move(ctx: CommandContext): Script {
+  const { doc } = ctx;
+  if (!ready(ctx)) return;
+  const p = yield* pick(ctx, 'Otwór do przesunięcia');
+  if (!p) return;
+  const { seen } = p;
+  if (seen.f.kind === 'stud') { ctx.print('Gwintu na wałku nie da się przesunąć osobno. Zmień jego długość komendą EDYTUJOTWOR'); return; }
+  const mm = mmOf(doc);
+  const view = doc.layout ? viewUnder(doc, [p.at]) : null;
+  const [m, k, frame] = view ? [viewMatrix(view, mm), viewFactor(view, mm), frameOf(view)] : [IDENTITY, 1, LOOKS.top];
+  const from = apply(m, project(frame, seen.f.at));
+  /** Przesunięcie w przestrzeni: tylko w poprzek osi, bo wzdłuż niej otwór zaczyna się zawsze na powierzchni. */
+  const shift = (q: Vec) => {
+    const [a, b] = [unproject(frame, apply(inverse(m), q)), unproject(frame, project(frame, seen.f.at))];
+    const d = { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z };
+    const along = dot3(d, seen.f.dir);
+    return { x: d.x - seen.f.dir.x * along, y: d.y - seen.f.dir.y * along, z: d.z - seen.f.dir.z * along };
+  };
+  let all = false;
+  const name = say(doc, seen.f);
+  for (;;) {
+    const ids = all ? seen.ids : seen.ids.slice(0, 1);
+    const ghost = (q: Vec): Draft[] => {
+      const d = shift(q);
+      return (found(doc, { solid: seen.owner, ids })?.list ?? []).flatMap((f): Draft[] => (Math.abs(dot3(f.dir, frame.back)) > 1 - 1e-6 ? [{ type: 'circle', c: apply(m, project(frame, { x: f.at.x + d.x, y: f.at.y + d.y, z: f.at.z + d.z })), r: (Math.max(f.d, f.thread?.d ?? 0, f.head?.d ?? 0) / 2) * k }] : [{ type: 'line', a: apply(m, project(frame, { x: f.at.x + d.x, y: f.at.y + d.y, z: f.at.z + d.z })), b: q }]));
+    };
+    const a = yield* askPoint(`Nowe miejsce: ${times(ids.length, name)}`, { base: from, preview: ghost, keywords: [{ key: 'O', label: 'Odległość od punktu' }, ...(seen.ids.length > 1 ? [{ key: 'W', label: all ? 'Tylko ten' : `Wszystkie jednakowe (${seen.ids.length})` }] : [])] });
+    if (a === null) return;
+    if (a === 'W') { all = !all; continue; }
+    const to = typeof a === 'string' ? yield* offsetFrom(ctx, () => k) : a;
+    if (!to) continue;
+    const d = shift(to);
+    const far = Math.hypot(d.x, d.y, d.z);
+    if (far < 1e-9) { ctx.print('Otwór zostaje na swoim miejscu'); return; }
+    const now = found(doc, { solid: seen.owner, ids })!;
+    const spots = now.list.map((f) => ({ id: f.id!, p: { x: f.at.x + d.x, y: f.at.y + d.y, z: f.at.z + d.z }, dir: f.dir }));
+    if (yield* rebuild(ctx, now.e, specOfFeature(seen.f), spots)) ctx.print(`Przesunięto: ${times(ids.length, name)} o ${formatNumber(far, 3).replace('.', ',')} ${doc.modelSettings.units}`);
+    return;
+  }
+}
+
+// ── Usuwanie ────────────────────────────────────────────────────────────────
+
+function* erase(ctx: CommandContext): Script {
+  const { doc } = ctx;
+  const list: { solid: EntityId; id: number; same: readonly number[]; mark: readonly Draft[] }[] = [];
+  const preset = chosen;
+  chooseHoles(null);
+  if (preset) {
+    const why = locked(doc, preset.solid);
+    if (why) { ctx.print(why); return; }
+    for (const id of preset.ids) list.push({ solid: preset.solid, id, same: [], mark: [] });
+  } else {
+    if (!ready(ctx)) return;
+    for (;;) {
+      const p = yield* askPoint(`Otwór do usunięcia${list.length ? `, wybrano ${list.length}` : ''}`, {
+        preview: (q) => { const s = hit(ctx, q); return [...list.flatMap((x) => x.mark), ...(typeof s === 'string' ? [] : s.mark)]; },
+        ...(list.some((x) => x.same.length > 1) && { keywords: [{ key: 'W', label: 'Wszystkie jednakowe' }] }),
+      });
+      if (p === null) break;
+      if (typeof p === 'string') {
+        for (const x of [...list]) for (const id of x.same) if (!list.some((y) => y.solid === x.solid && y.id === id)) list.push({ solid: x.solid, id, same: [], mark: [] });
+        continue;
+      }
+      const s = hit(ctx, p);
+      if (typeof s === 'string') { ctx.print(s); continue; }
+      const i = list.findIndex((x) => x.solid === s.owner && x.id === s.ids[0]);
+      if (i < 0) list.push({ solid: s.owner, id: s.ids[0]!, same: s.ids, mark: s.mark }); else list.splice(i, 1);
+    }
+  }
+  const names = new Map<string, number>();
+  for (const solid of new Set(list.map((x) => x.solid))) {
+    const now = found(doc, { solid, ids: list.filter((x) => x.solid === solid).map((x) => x.id) });
+    if (!now) continue;
+    for (const f of now.list) { const t = `${f.kind === 'stud' ? 'gwint ' : ''}${say(doc, f)}`; names.set(t, (names.get(t) ?? 0) + 1); }
+    // Gwint na wałku to tylko opis walca, więc znika bez zmiany kształtu.
+    const keep = withIds(now.e.shape.features ?? []).filter((f) => !now.list.some((x) => x.kind === 'stud' && x.id === f.id));
+    const drop = now.list.filter((f) => f.kind === 'hole').map((f) => f.id!);
+    if (drop.length) { if (!(yield* rebuild(ctx, now.e, undefined, [], drop, keep))) return; } else {
+      const { features: _, ...shape } = now.e.shape;
+      ctx.tx.replace({ ...now.e, shape: { ...shape, ...(keep.length && { features: keep }) } });
+    }
+  }
+  if (names.size) ctx.print(`Usunięto: ${[...names].map(([t, n]) => times(n, t)).join(', ')}`);
+}
+
+export const HOLE_EDITS: readonly CommandDef[] = [
+  { name: 'HOLEEDIT', label: 'Zmień otwór', aliases: ['EDYTUJOTWOR', 'EDYTUJOTWÓR'], run: edit },
+  { name: 'HOLEMOVE', label: 'Przesuń otwór', aliases: ['PRZESUNOTWOR', 'PRZESUŃOTWÓR'], run: move },
+  { name: 'HOLEERASE', label: 'Usuń otwór', aliases: ['USUNOTWOR', 'USUŃOTWÓR'], run: erase },
+];

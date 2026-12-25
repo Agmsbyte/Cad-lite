@@ -135,13 +135,14 @@ const isCurve = (x: unknown): boolean => {
 const isProjection = (x: unknown): x is [EntityId, Projection, true?] => Array.isArray(x) && num(x[0]) && !!x[1]
   && ['visible', 'hidden', 'axes'].every((k) => Array.isArray((x[1] as Raw)[k]) && ((x[1] as Raw)[k] as unknown[]).every(isCurve))
   && ((x[1] as Raw)['threads'] === undefined || (!!(x[1] as Raw)['threads'] && ['visible', 'hidden'].every((k) => { const l = ((x[1] as Raw)['threads'] as Raw)[k]; return Array.isArray(l) && l.every(isCurve); })))
+  && ((x[1] as Raw)['holes'] === undefined || (Array.isArray((x[1] as Raw)['holes']) && ((x[1] as Raw)['holes'] as Raw[]).every((h) => num(h?.['owner']) && isFeature(h['f']))))
   && ((x[1] as Raw)['cuts'] === undefined || (Array.isArray((x[1] as Raw)['cuts']) && ((x[1] as Raw)['cuts'] as Raw[]).every((c) => num(c?.['part']) && Array.isArray(c['loops']) && c['loops'].every(isPath))));
 
 const isVec3 = (x: unknown): boolean => isVec(x) && num((x as Raw)['z']);
 const above = (x: unknown): boolean => num(x) && (x as number) > 0;
 const isFeature = (x: unknown): boolean => {
   const f = x as Raw;
-  if (!f || !['hole', 'stud'].includes(f['kind'] as string) || !isVec3(f['at']) || !isVec3(f['dir']) || !above(f['d']) || !(f['depth'] === null || above(f['depth'])) || !['reach', 'lead'].every((k) => f[k] === undefined || above(f[k]))) return false;
+  if (!f || !['hole', 'stud'].includes(f['kind'] as string) || !isVec3(f['at']) || !isVec3(f['dir']) || !above(f['d']) || !(f['depth'] === null || above(f['depth'])) || !['reach', 'lead'].every((k) => f[k] === undefined || above(f[k])) || !(f['id'] === undefined || above(f['id'])) || !(f['walls'] === undefined || (Array.isArray(f['walls']) && f['walls'].every((w) => Array.isArray(w) && w.length === 2 && w.every(num))))) return false;
   const [t, h] = [f['thread'] as Raw | undefined, f['head'] as Raw | undefined];
   return (t === undefined || (!!t && typeof t['name'] === 'string' && above(t['d']) && above(t['core']) && (t['length'] === null || above(t['length']))))
     && (h === undefined || (!!h && ['bore', 'sink'].includes(h['kind'] as string) && above(h['d']) && above(h['depth'])));

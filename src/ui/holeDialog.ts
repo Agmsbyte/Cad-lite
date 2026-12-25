@@ -31,6 +31,15 @@ export function fillHole(s: HoleState, what: Change): HoleState {
   return out;
 }
 
+/** Stan okna dla otworu, który już jest. Średnica z tabeli otworów pod śruby wraca jako otwór pod śrubę, żeby dało się zmienić samą śrubę. */
+export function stateOf(spec: HoleSpec): HoleState {
+  const base = { through: spec.depth === null, depth: spec.depth === null ? '' : text(spec.depth), head: spec.head?.kind ?? '' as Head, headD: spec.head ? text(spec.head.d) : '', headH: spec.head?.kind === 'bore' ? text(spec.head.depth) : '', d: text(spec.d) };
+  const size = spec.thread && THREADS.find((t) => t.name === spec.thread!.name);
+  if (size) return { ...base, kind: 'tap', size: size.name, fit: 1, length: spec.thread!.length === null ? '' : text(spec.thread!.length) };
+  for (const fit of [1, 0, 2] as const) { const s = SCREWS.find((x) => Math.abs(x.clear[fit] - spec.d) < 1e-6); if (s) return { ...base, kind: 'clear', size: s.name, fit, length: '' }; }
+  return { ...base, kind: 'plain', size: 'M8', fit: 1, length: '' };
+}
+
 /** Gotowy opis otworu w milimetrach albo powód, dla którego jeszcze go nie ma. */
 export function specOf(s: HoleState): HoleSpec | { wrong: string; at: string } {
   const [d, depth, length, hd, hh] = [s.d, s.depth, s.length, s.headD, s.headH].map(value) as [number, number, number, number, number];
@@ -86,10 +95,11 @@ function drawing(s: HoleSpec): SVGSVGElement {
   return svg;
 }
 
-/** Okno z wymiarami otworu; done dostaje je w milimetrach. */
-export function openHole(done: (spec: HoleSpec) => void): void {
+/** Okno z wymiarami otworu; done dostaje je w milimetrach. now to otwór, który się zmienia; all mówi, czy zmienić też takie same. */
+export function openHole(done: (spec: HoleSpec, all: boolean) => void, now?: { spec: HoleSpec; text: string; count: number }): void {
   const box = $<HTMLDialogElement>('hole');
-  let s = last;
+  let s = now ? stateOf(now.spec) : last;
+  const every = h('input', { id: 'hole-all', type: 'checkbox', checked: true });
   const form = h('div', { class: 'fields' });
   const view = h('div', { class: 'preview' });
   const info = h('p', { id: 'hole-info', role: 'status' });
@@ -141,15 +151,15 @@ export function openHole(done: (spec: HoleSpec) => void): void {
   function apply(): void {
     const spec = specOf(s);
     if ('wrong' in spec) { info.textContent = spec.wrong; info.classList.add('bad'); document.getElementById(`hole-${spec.at}`)?.focus(); return; }
-    last = s;
+    if (!now) last = s;
     box.close();
-    done(spec);
+    done(spec, every.checked);
   }
 
   box.replaceChildren(
-    h('h2', { id: 'hole-title', tabIndex: -1 }, 'Otwór'),
+    h('h2', { id: 'hole-title', tabIndex: -1 }, now ? `Zmień otwór ${now.text}` : 'Otwór'),
     h('div', { class: 'body' }, kinds, h('div', { class: 'split' }, form, h('div', {}, view, info))),
-    h('div', { class: 'foot' }, h('span', { class: 'gap' }), h('button', { type: 'button', class: 'btn', onclick: () => box.close() }, 'Anuluj'), h('button', { type: 'button', class: 'btn main', onclick: apply }, 'Wskaż miejsca')));
+    h('div', { class: 'foot' }, ...(now && now.count > 1 ? [h('label', { class: 'all' }, every, `Zmień wszystkie jednakowe (${now.count})`)] : []), h('span', { class: 'gap' }), h('button', { type: 'button', class: 'btn', onclick: () => box.close() }, 'Anuluj'), h('button', { type: 'button', class: 'btn main', onclick: apply }, now ? 'Zapisz' : 'Wskaż miejsca')));
   render();
   box.showModal();
   (document.getElementById(s.kind === 'plain' ? 'hole-d' : 'hole-size') as HTMLElement | null)?.focus();

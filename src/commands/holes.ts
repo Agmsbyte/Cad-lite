@@ -11,7 +11,7 @@ import { viewUnder, viewsOf } from '../document/viewSet';
 import { apply, inverse } from '../geometry/mat';
 import { type Vec3, scale3 } from '../geometry/mat3d';
 import { type Vec, add, dist, v } from '../geometry/vec';
-import { type CommandContext, type CommandDef, type Script, askNumber, askPoint, askText, needPoint } from '../interaction/command';
+import { type Answer, type Ask, type CommandContext, type CommandDef, type Script, askNumber, askPoint, askText, needPoint } from '../interaction/command';
 import type { Cylinder, HoleSpec } from '../kernel/protocol';
 import { type Note, place as placeNote } from './leaders';
 import { compute, placed } from './solids';
@@ -21,7 +21,9 @@ let held: HoleSpec | null = null;
 export const holdHole = (s: HoleSpec | null): void => { held = s; };
 
 const ORIGIN: Pick<Feature, 'kind' | 'at' | 'dir'> = { kind: 'hole', at: { x: 0, y: 0, z: 0 }, dir: { x: 0, y: 0, z: -1 } };
-const inUnits = (s: HoleSpec, k: number): HoleSpec => { const { kind: _, at: _a, dir: _d, ...rest } = moveFeature({ ...ORIGIN, ...s }, scale3(k)); return rest; };
+export const inUnits = (s: HoleSpec, k: number): HoleSpec => specOfFeature(moveFeature({ ...ORIGIN, ...s }, scale3(k)));
+/** Same wymiary otworu, bez miejsca. */
+export const specOfFeature = (f: Feature): HoleSpec => ({ d: f.d, depth: f.depth, ...(f.thread && { thread: f.thread }), ...(f.head && { head: f.head }) });
 
 interface Aim { solid: SolidEnt; p: Vec3; dir: Vec3 }
 /** Bryła pod wskazanym punktem i kierunek wiercenia: w modelu z góry, na rzucie w głąb od patrzącego. Napis = dlaczego się nie da. */
@@ -62,6 +64,15 @@ function pairOf(s: string): Vec | null {
   return m && v(Number(m[1]!.replace(',', '.')), Number(m[2]!.replace(',', '.')));
 }
 
+/** Punkt podany odległością od innego; factor mówi, ile jednostek zakładki ma jednostka modelu. */
+export function* offsetFrom(ctx: CommandContext, factor: (p: Vec) => number): Generator<Ask, Vec | null, Answer> {
+  const from = yield* needPoint('Punkt, od którego mierzysz');
+  const d = pairOf((yield* askText('Odległość w prawo i w górę, np. 15,10')) ?? '');
+  if (!d) { ctx.print('Podaj dwie liczby, np. 15,10 albo 12,5; 8'); return null; }
+  const k = factor(from);
+  return add(from, v(d.x * k, d.y * k));
+}
+
 function* holes(ctx: CommandContext): Script {
   const { doc } = ctx;
   if (!held) { ctx.ui('hole'); return; }
@@ -80,11 +91,9 @@ function* holes(ctx: CommandContext): Script {
     if (p === null) break;
     let at: Vec;
     if (typeof p === 'string') {
-      const from = yield* needPoint('Punkt, od którego mierzysz');
-      const d = pairOf((yield* askText('Odległość w prawo i w górę, np. 15,10')) ?? '');
-      if (!d) { ctx.print('Podaj dwie liczby, np. 15,10 albo 12,5; 8'); continue; }
-      const k = factor(from);
-      at = add(from, v(d.x * k, d.y * k));
+      const to = yield* offsetFrom(ctx, factor);
+      if (!to) continue;
+      at = to;
     } else at = p;
     const hit = aim(ctx, at);
     if (typeof hit === 'string') { ctx.print(hit); continue; }
@@ -126,6 +135,18 @@ function cylinderAt(list: readonly Cylinder[], line: readonly number[]): { c: Cy
   return best;
 }
 
+/** Pyta o długość gwintu na walcu; słowem D zmienia się skok, a U usuwa gwint, który już jest. */
+export function* threadLength(options: readonly ThreadSize[], first = 0, removable = false): Generator<Ask, { size: ThreadSize; length: number | null } | 'drop' | null, Answer> {
+  for (let i = first; options.length;) {
+    const size = options[i]!;
+    const l: number | string | null = yield* askNumber(`Długość gwintu ${size.name}, Enter = cały walec`, { positive: true, keywords: [...(options.length > 1 ? [{ key: 'D', label: size.fine ? 'Inny skok' : 'Drobny skok' }] : []), ...(removable ? [{ key: 'U', label: 'Usuń gwint' }] : [])] });
+    if (l === 'U') return 'drop';
+    if (typeof l === 'string') { i = (i + 1) % options.length; continue; }
+    return { size, length: l };
+  }
+  return null;
+}
+
 function* thread(ctx: CommandContext): Script {
   const { doc } = ctx;
   if (doc.layout) { ctx.print('Gwint nadaje się bryle w zakładce Model'); return; }
@@ -153,10 +174,10 @@ function* thread(ctx: CommandContext): Script {
       ctx.print(`Do średnicy ${n(size)} mm nie pasuje żaden gwint. Najbliższe: ${[below, above].flatMap((t) => (t ? [`${t.name} (Ø${n(of(t))})`] : [])).join(' i ')}`);
       continue;
     }
-    let pick: ThreadSize = options[0]!;
     for (;;) {
-      const l: number | string | null = yield* askNumber(`Długość gwintu ${pick.name}, Enter = cały walec`, { positive: true, ...(options.length > 1 && { keywords: [{ key: 'D', label: pick.fine ? 'Inny skok' : 'Drobny skok' }] }) });
-      if (typeof l === 'string') { pick = options[(options.indexOf(pick) + 1) % options.length]!; continue; }
+      const next = yield* threadLength(options);
+      if (!next || next === 'drop') return;
+      const { size: pick, length: l } = next;
       const length = l === null ? null : (l * mm) / unit;
       const { shape } = e;
       const near = (f: Feature) => { const d = { x: f.at.x - hit.at.x, y: f.at.y - hit.at.y, z: f.at.z - hit.at.z }; const t = dot3(d, hit.dir); return Math.abs(dot3(f.dir, hit.dir)) > 1 - 1e-6 && Math.abs(f.d - hit.c.r * 2) < hit.c.r * 1e-3 && Math.hypot(d.x - hit.dir.x * t, d.y - hit.dir.y * t, d.z - hit.dir.z * t) < hit.c.r * 1e-3 && Math.abs(t) <= hit.length + hit.c.r * 4; };

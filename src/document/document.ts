@@ -7,11 +7,13 @@ import { followView, refreshDims } from './dimLinks';
 import { type NoteKind, followLeader, noteKind, refreshLeaders } from './leaderLinks';
 import { refreshDatums } from './datums';
 import { followDetail, refreshDetails } from './detail';
-import { holeUnder } from './holeNotes';
+import { holeMoves } from './holeMoves';
+import { holeUnder, nextHole } from './holeNotes';
+import { frameOf } from './looks';
 import { refreshDocked } from './finishDock';
 import { refreshParts } from './parts';
 import { refreshArrangement } from './arrange';
-import { Projections, type ViewState, type ViewLines } from './projection';
+import { Projections, viewMatrix, type ViewState, type ViewLines } from './projection';
 import {
   type BlockDef, DEFAULT_LAYER, DEFAULT_SETTINGS, type Draft, type Entity, type EntityId, type Layer, type Layout, type Linetype, MODEL, type Settings, type Sheet, paperMm,
 type Projection, type DimEnt, type LeaderEnt, type ViewEnt } from './types';
@@ -309,12 +311,13 @@ export class Drawing {
         if (!was.lines.has(e.id)) was.lines.set(e.id, old.lines);
         this.grown.set(s, was);
       }
+      const holes = old.from !== now.from ? holeMoves(old.from.holes, now.from.holes, frameOf(e), viewMatrix(old.e, old.mm), viewMatrix(now.e, now.mm)) : null;
       for (const id of [...(this.at(s).links.get(e.id) ?? [])]) {
         const d = this.at(s).entities.get(id);
         if (d?.type !== 'dim' && d?.type !== 'leader') continue;
         // Powrót do linii, z których wymiar wyszedł, oddaje go co do bajta.
         const past = this.trail.get(d);
-        const { dim: next, lost } = past && past.from === now.from && past.mm === now.mm && past.view === e ? { dim: past.dim as DimEnt | LeaderEnt, lost: false } : d.type === 'leader' ? followLeader(d, e.id, old, now) : followView(d, e.id, old, now);
+        const { dim: next, lost } = past && past.from === now.from && past.mm === now.mm && past.view === e ? { dim: past.dim as DimEnt | LeaderEnt, lost: false } : d.type === 'leader' ? followLeader(d, e.id, old, now, holes, () => nextHole(this, d, e)) : followView(d, e.id, old, now, holes);
         // Opis otworu liczy się z bryły, więc zmienia się razem z rzutem.
         const text = next.type === 'leader' && next.hole && !lost ? holeUnder(this, next.tips[0]!, e, 1)?.text : undefined;
         const dim = next.type === 'leader' && text !== undefined && text !== next.text ? { ...next, text } : next;

@@ -12,8 +12,8 @@ import { box3 } from './solid';
 import { textWidth } from './strokeFont';
 import { type PlacedSolid, placedSolids } from './space';
 import type { Placed } from '../kernel/protocol';
-import { moveFeature } from './features';
-import { type Draft, type EntityId, type Feature, type Projection, type Shape, UNIT_MM, type ViewEnt } from './types';
+import { moveFeature, withIds } from './features';
+import { type Draft, type EntityId, type HoleAt, type Projection, type Shape, UNIT_MM, type ViewEnt } from './types';
 
 /** Linie rzutu na papierze, w milimetrach. */
 export interface ViewLines {
@@ -74,8 +74,8 @@ export class Projections {
     return list.some((p) => p.features?.some((f) => f.thread)) ? list.map((p, i) => ({ ...p, mesh: { pos: solids[i]!.solid.shape.pos, idx: solids[i]!.solid.shape.idx } })) : list;
   }
   /** Otwory i gwinty brył widocznych na rzucie, w układzie rysunku. */
-  features(e: ViewEnt): { owner: EntityId; f: Feature }[] {
-    return this.all(e).flatMap((s) => (s.solid.shape.features ?? []).map((f) => ({ owner: s.owner, f: moveFeature(f, s.solid.m) })));
+  features(e: ViewEnt): HoleAt[] {
+    return this.all(e).flatMap((s) => withIds(s.solid.shape.features ?? []).map((f) => ({ owner: s.owner, f: moveFeature(f, s.solid.m) })));
   }
   /** Ile brył trzeba pominąć, bo są samą siatką. */
   skipped(e: ViewEnt): number { return this.all(e).filter((s) => !s.solid.shape.brep || !isSimilarity3(s.solid.m)).length; }

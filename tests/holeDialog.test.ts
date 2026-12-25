@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type HoleState, fillHole, specOf } from '../src/ui/holeDialog';
+import { type HoleState, fillHole, specOf, stateOf } from '../src/ui/holeDialog';
 
 const M8: HoleState = { kind: 'tap', size: 'M8', fit: 1, d: '6,8', through: true, depth: '', length: '', head: '', headD: '', headH: '' };
 
@@ -29,5 +29,16 @@ describe('okno otworu', () => {
     expect(specOf({ ...s, depth: '20,6' })).toMatchObject({ depth: 20.6, thread: { length: null } });
     expect(specOf({ ...s, depth: '27,6' })).toMatchObject({ depth: 27.6, thread: { length: 12 } });
     expect(specOf({ ...s, head: '', depth: '12' })).toMatchObject({ depth: 12, thread: { length: null } });
+  });
+
+  it('okno zmiany zaczyna od wymiarów otworu i oddaje je bez zmian', () => {
+    const list = [
+      { d: 6.8, depth: 23, thread: { name: 'M8', d: 8, core: 6.8, length: 16 } }, { d: 9, depth: null }, { d: 9, depth: null, head: { kind: 'bore', d: 15, depth: 8.6 } } as const,
+      { d: 7.3, depth: 12.5 }, { d: 9, depth: 20, head: { kind: 'sink', d: 17.9, depth: 4.45 } } as const,
+    ];
+    for (const spec of list) expect(specOf(stateOf(spec))).toEqual({ ...spec, ...('head' in spec && spec.head && { head: { ...spec.head, depth: expect.closeTo(spec.head.depth, 9) } }) });
+    expect(stateOf(list[0]!)).toMatchObject({ kind: 'tap', size: 'M8', length: '16' });
+    // Średnica z tabeli otworów pod śruby wraca jako otwór pod śrubę, a inna jako zwykła.
+    expect(stateOf(list[1]!)).toMatchObject({ kind: 'clear', size: 'M8', fit: 1 }); expect(stateOf(list[3]!)).toMatchObject({ kind: 'plain', d: '7,3' });
   });
 });

@@ -5,7 +5,8 @@ import { insertable } from '../document/blockEdit';
 import { linked } from '../document/dimLinks';
 import { finishText, isMark, stands, undocked } from '../document/finish';
 import { GEO, isDatum, isFrame, withNormal } from '../document/gtol';
-import { describeHole, moveFeature } from '../document/features';
+import { chooseHoles } from '../commands/holeEdit';
+import { describeHole, moveFeature, withIds } from '../document/features';
 import { linkedLeader } from '../document/leaderLinks';
 import { dockPoint } from '../document/parts';
 import { attached } from '../document/hatch';
@@ -276,7 +277,7 @@ export class Panel {
           ...row('Wymiary', [b.maxX - b.minX, b.maxY - b.minY, b.maxZ - b.minZ].map(f).join(' × ')),
           ...row('Objętość', `${f(volume)} ${units}³`), ...row('Powierzchnia', `${f(area)} ${units}²`),
           ...(e.shape.brep ? [] : row('Rodzaj', 'siatka: bez składania i STEP')),
-          ...this.holes(e).flatMap((t, i) => row(i ? '' : 'Otwory i gwinty', t)),
+          ...this.holes(e),
           ...(e.shape.brep ? [h('div', { class: 'buttons wide' }, h('button', { type: 'button', class: 'btn', onclick: () => this.cad.run('HOLE') }, 'Dodaj otwory'), h('button', { type: 'button', class: 'btn', title: 'Gwint na istniejącym wałku albo w otworze', onclick: () => this.cad.run('THREAD') }, 'Dodaj gwint'))] : []),
         ];
       }
@@ -390,13 +391,21 @@ export class Panel {
       h('p', {}, 'Skala opisu ustala wielkość wymiarów i wzorów linii. Wybierz tę, w której wydrukujesz rysunek.'));
   }
 
-  /** Lista otworów bryły, jednakowe razem. */
-  private holes(e: SolidEnt): string[] {
+  /** Lista otworów bryły, jednakowe razem, z przyciskami do zmiany i usunięcia całej grupy. */
+  private holes(e: SolidEnt): Node[] {
     const { units, comma } = this.doc.modelSettings;
-    const count = new Map<string, number>();
-    for (const f of e.shape.features ?? []) if (f.kind === 'hole' || f.thread) { const t = describeHole(moveFeature(f, e.m), UNIT_MM[units], comma ? ',' : '.'); count.set(t, (count.get(t) ?? 0) + 1); }
-    const list = [...count].map(([t, n]) => (n > 1 ? `${n}× ${t}` : t));
-    return list.length > 8 ? [...list.slice(0, 7), `i ${list.length - 7} innych`] : list;
+    const groups = new Map<string, number[]>();
+    for (const f of withIds(e.shape.features ?? [])) if (f.kind === 'hole' || f.thread) { const t = describeHole(moveFeature(f, e.m), UNIT_MM[units], comma ? ',' : '.'); groups.set(t, [...(groups.get(t) ?? []), f.id!]); }
+    if (!groups.size) return [];
+    const run = (ids: number[], cmd: string) => () => { chooseHoles({ solid: e.id, ids }); this.cad.run(cmd); };
+    const fixed = !e.shape.brep || !this.doc.isEditable(e);
+    const list = [...groups].map(([t, ids]) => {
+      const name = ids.length > 1 ? `${ids.length}× ${t}` : t;
+      return h('li', {}, h('span', {}, name),
+        h('button', { type: 'button', class: 'btn', disabled: fixed, 'aria-label': `Zmień ${name}`, onclick: run(ids, 'HOLEEDIT') }, 'Zmień'),
+        h('button', { type: 'button', class: 'btn', disabled: fixed, 'aria-label': `Usuń ${name}`, onclick: run(ids, 'HOLEERASE') }, 'Usuń'));
+    });
+    return [h('div', { class: 'wide' }, h('div', { class: 'label' }, 'Otwory i gwinty'), h('ul', { class: 'holes' }, ...list))];
   }
 
   /** Ramka tolerancji albo baza. */

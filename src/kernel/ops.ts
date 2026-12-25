@@ -1,6 +1,6 @@
 import type { OpenCascadeInstance as OC, TopoDS_Edge, TopoDS_Face, TopoDS_Shape, TopoDS_Wire } from 'replicad-opencascadejs';
 import { type Frame, dot3, project } from '../document/looks';
-import { localFeature, moveFeature } from '../document/features';
+import { moveFeature } from '../document/features';
 import type { Feature, Projection, Shape } from '../document/types';
 import { type Arc, type Curve, type Path, arc, flatten, isFull, pathCurves, pointAt, reversed, seg, signedArea } from '../geometry/curves';
 import { tidy } from '../geometry/tidy';
@@ -8,8 +8,9 @@ import { fromBase64, toBase64 } from '../io/base64';
 import { type Mat3D, type Vec3, apply3, isSimilarity3 } from '../geometry/mat3d';
 import { allRegions } from '../geometry/region';
 import { type Vec, TAU, angleOf, cross, dist, sub } from '../geometry/vec';
-import { type Mesh, coverOf, materialOf } from './cover';
-import { type Cylinder, type HoleSpec, type Job, type JobResult, KernelError, type Loop, type Placed, type Profile, isOval } from './protocol';
+import { coverOf } from './cover';
+import { Holes } from './holes';
+import { type Job, type JobResult, KernelError, type Loop, type Placed, type Profile, isOval } from './protocol';
 import { threadLines } from './threadLines';
 
 /** Obiekty silnika żyją poza pamięcią JavaScriptu i trzeba je zwolnić ręcznie. */
@@ -34,8 +35,9 @@ export function runJob(oc: OC, job: Job): JobResult {
   }
 }
 
-class Runner {
-  constructor(private readonly oc: OC, private readonly s: Scope) {}
+export class Runner {
+  private readonly holes = new Holes(this);
+  constructor(readonly oc: OC, readonly s: Scope) {}
 
   run(job: Job): JobResult {
     const { oc, s } = this;
@@ -69,25 +71,25 @@ class Runner {
       case 'subtract': return { shapes: [this.combine('subtract', job.a, job.b)] };
       case 'intersect': return { shapes: [this.combine('intersect', job.a, job.b)] };
       case 'fillet': case 'chamfer': return { shapes: [this.soften(job.op, job.a, job.edges, job.size)] };
-      case 'hole': return { shapes: [this.drill(job.a, job.spec, job.spots)] };
+      case 'hole': return { shapes: [this.holes.drill(job.a, job.spec, job.spots, job.drop)] };
       case 'survey': return { features: this.surveyed(job.a) };
-      case 'cylinders': return { cylinders: this.cylinders(this.load(job.a.brep)) };
+      case 'cylinders': return { cylinders: this.holes.cylinders(this.load(job.a.brep)) };
       case 'project': return { projection: this.project(job.a, job.frame, job.cut) };
       case 'stepOut': return { text: this.stepOut(job.a, job.toMm) };
       case 'stepIn': return { shapes: this.stepIn(job.text, job.fromMm) };
     }
   }
 
-  private point(x: number, y: number, z: number) { return this.s.use(new this.oc.gp_Pnt(x, y, z)); }
-  private progress() { return this.s.use(new this.oc.Message_ProgressRange()); }
+  point(x: number, y: number, z: number) { return this.s.use(new this.oc.gp_Pnt(x, y, z)); }
+  progress() { return this.s.use(new this.oc.Message_ProgressRange()); }
 
-  private *each(shape: TopoDS_Shape, kind: 'FACE' | 'WIRE' | 'EDGE' | 'SOLID'): Generator<TopoDS_Shape> {
+  *each(shape: TopoDS_Shape, kind: 'FACE' | 'WIRE' | 'EDGE' | 'SHELL' | 'SOLID'): Generator<TopoDS_Shape> {
     const { oc, s } = this;
     const e = s.use(new oc.TopExp_Explorer(shape, oc.TopAbs_ShapeEnum[`TopAbs_${kind}`], oc.TopAbs_ShapeEnum.TopAbs_SHAPE));
     for (; e.More(); e.Next()) yield s.use(e.Current());
   }
 
-  private isValid(shape: TopoDS_Shape): boolean { return this.s.use(new this.oc.BRepCheck_Analyzer(shape, true, false)).IsValid(); }
+  isValid(shape: TopoDS_Shape): boolean { return this.s.use(new this.oc.BRepCheck_Analyzer(shape, true, false)).IsValid(); }
 
   // ── Obrysy ────────────────────────────────────────────────────────────────
 
@@ -122,7 +124,7 @@ class Runner {
     return s.use(w.Wire());
   }
 
-  private face(p: Profile): TopoDS_Face {
+  face(p: Profile): TopoDS_Face {
     const { oc, s } = this;
     const plane = s.use(new oc.gp_Pln(this.point(0, 0, 0), s.use(new oc.gp_Dir(0, 0, 1))));
     const make = s.use(new oc.BRepBuilderAPI_MakeFace(plane, this.wire(p.outer, true), true));
@@ -135,7 +137,7 @@ class Runner {
 
   // ── Składanie ─────────────────────────────────────────────────────────────
 
-  private list(shapes: readonly TopoDS_Shape[]) {
+  list(shapes: readonly TopoDS_Shape[]) {
     const l = this.s.use(new this.oc.NCollection_List_TopoDS_Shape());
     for (const x of shapes) this.s.use(l.Append(x));
     return l;
@@ -160,17 +162,34 @@ class Runner {
     else if (op === 'union') out = apply(oc.BRepAlgoAPI_Fuse, [all[0]!], all.slice(1));
     else out = all.slice(1).reduce((x, y) => apply(oc.BRepAlgoAPI_Common, [x], [y]), all[0]!);
     if (!this.each(out, 'SOLID').next().value) throw new KernelError(op === 'subtract' ? 'Po odjęciu nic nie zostało' : 'Bryły nie mają części wspólnej');
-    const unify = s.use(new oc.ShapeUpgrade_UnifySameDomain(out, true, true, false));
-    unify.Build();
-    const shape = s.use(unify.Shape());
+    const shape = this.unified(out);
     // Odejmowana bryła zabiera materiał, ale swoich otworów nie zostawia.
     const features = (op === 'subtract' ? a : [...a, ...b]).flatMap((p) => (p.features ?? []).map((f) => moveFeature(f, p.m)));
-    return this.withFeatures(shape, features);
+    return this.holes.finish(shape, features);
   }
+
+  /** Bez zbędnych krawędzi: ściany leżące na tej samej powierzchni stają się jedną. */
+  unified(shape: TopoDS_Shape): TopoDS_Shape {
+    const unify = this.s.use(new this.oc.ShapeUpgrade_UnifySameDomain(shape, true, true, false));
+    unify.Build();
+    return this.s.use(unify.Shape());
+  }
+  volume(shape: TopoDS_Shape): number {
+    const g = this.s.use(new this.oc.GProp_GProps());
+    this.oc.BRepGProp.VolumeProperties(shape, g, false, false, false);
+    return Math.abs(g.Mass());
+  }
+  compound(shapes: readonly TopoDS_Shape[]): TopoDS_Shape {
+    const [build, out] = [this.s.use(new this.oc.TopoDS_Builder()), this.s.use(new this.oc.TopoDS_Compound())];
+    build.MakeCompound(out);
+    for (const x of shapes) build.Add(out, x);
+    return out;
+  }
+  private surveyed(a: Placed): Feature[] { const shape = this.load(a.brep); return this.holes.survey(shape, a.features ?? [], a.mesh ?? this.triangles(shape)); }
 
   private placed(p: Placed): TopoDS_Shape { return this.moved(this.load(p.brep), p.m); }
 
-  private moved(shape: TopoDS_Shape, m: Mat3D): TopoDS_Shape {
+  moved(shape: TopoDS_Shape, m: Mat3D): TopoDS_Shape {
     if (m.every((x, i) => x === (i < 9 && i % 4 === 0 ? 1 : 0))) return shape;
     if (!isSimilarity3(m)) throw new KernelError('Ta bryła jest rozciągnięta nierówno i nie nadaje się do tej operacji');
     const t = this.s.use(new this.oc.gp_Trsf());
@@ -180,7 +199,7 @@ class Runner {
 
   // ── Zapis kształtu ────────────────────────────────────────────────────────
 
-  private load(brep: string): TopoDS_Shape {
+  load(brep: string): TopoDS_Shape {
     const { oc, s } = this;
     const shape = s.use(new oc.TopoDS_Shape());
     try {
@@ -190,7 +209,7 @@ class Runner {
     return shape;
   }
 
-  private solid(shape: TopoDS_Shape): Shape {
+  solid(shape: TopoDS_Shape): Shape {
     const { oc } = this;
     if (shape.IsNull() || !this.isValid(shape)) throw new KernelError('Wyszła niepoprawna bryła. Sprawdź, czy obrys się nie przecina');
     // Zapis przed siatką: plik rysunku nie potrzebuje jej drugi raz.
@@ -204,10 +223,12 @@ class Runner {
 
   private mesh(shape: TopoDS_Shape): Omit<Shape, 'brep'> { return { ...this.triangles(shape), edges: this.edgesOf(shape).map((e) => e.line) }; }
 
-  private triangles(shape: TopoDS_Shape): Pick<Shape, 'pos' | 'idx'> {
+  /** fine: ile razy dokładniej niż do rysowania, np. 0.2. */
+  triangles(shape: TopoDS_Shape, fine = 1): Pick<Shape, 'pos' | 'idx'> {
     const { oc, s } = this;
     const { sag, turn } = this.detail(shape);
-    s.use(new oc.BRepMesh_IncrementalMesh(shape, sag, false, turn, false));
+    if (fine < 1) oc.BRepTools.Clean(shape, false);
+    s.use(new oc.BRepMesh_IncrementalMesh(shape, sag * fine, false, turn * Math.sqrt(fine), false));
 
     const pos: number[] = [];
     const idx: number[] = [];
@@ -236,7 +257,7 @@ class Runner {
   }
 
   /** Dokładność siatki i krawędzi dobrana do wielkości kształtu. */
-  private detail(shape: TopoDS_Shape): { size: number; sag: number; turn: number } {
+  detail(shape: TopoDS_Shape): { size: number; sag: number; turn: number } {
     const { oc, s } = this;
     const box = s.use(new oc.Bnd_Box());
     oc.BRepBndLib.Add(shape, box, false);
@@ -274,201 +295,6 @@ class Runner {
     return out;
   }
 
-  // ── Otwory ────────────────────────────────────────────────────────────────
-
-  /** Walce kształtu. Połówki tego samego walca liczą się razem. */
-  private cylinders(shape: TopoDS_Shape): Cylinder[] {
-    const { oc, s } = this;
-    const out: { o: Vec3; d: Vec3; r: number; inner: boolean; v0: number; v1: number }[] = [];
-    const tol = Math.max(this.detail(shape).size * 1e-6, 1e-7);
-    for (const x of this.each(shape, 'FACE')) {
-      const face = s.use(oc.TopoDS.Face(x));
-      const f = s.use(new oc.BRepAdaptor_Surface(face, true));
-      if (f.GetType() !== oc.GeomAbs_SurfaceType.GeomAbs_Cylinder) continue;
-      const cyl = s.use(f.Cylinder());
-      const axis = s.use(cyl.Axis());
-      const [p, q] = [s.use(axis.Location()), s.use(axis.Direction())];
-      const [o, d] = [{ x: p.X(), y: p.Y(), z: p.Z() }, { x: q.X(), y: q.Y(), z: q.Z() }];
-      const inner = (face.Orientation() === oc.TopAbs_Orientation.TopAbs_REVERSED) === cyl.Direct();
-      const [r, v0, v1] = [cyl.Radius(), f.FirstVParameter(), f.LastVParameter()];
-      const same = out.find((c) => {
-        if (c.inner !== inner || Math.abs(c.r - r) > tol || Math.abs(dot3(c.d, d)) < 1 - 1e-9 || offAxis(c.o, c.d, o) > tol) return false;
-        const [t0, t1] = [v0, v1].map((v) => dot3(minus(walk(o, d, v), c.o), c.d)).sort((a, b) => a - b) as [number, number];
-        return t0 <= c.v1 + tol && t1 >= c.v0 - tol;
-      });
-      if (!same) { out.push({ o, d, r, inner, v0: Math.min(v0, v1), v1: Math.max(v0, v1) }); continue; }
-      const t = [v0, v1].map((v) => dot3(minus(walk(o, d, v), same.o), same.d));
-      same.v0 = Math.min(same.v0, ...t); same.v1 = Math.max(same.v1, ...t);
-    }
-    return out.map((c) => ({ a: walk(c.o, c.d, c.v0), b: walk(c.o, c.d, c.v1), r: c.r, inner: c.inner }));
-  }
-
-  /** Kawałki każdego z odcinków leżące w materiale, jako odległości od jego początku. Jedna operacja na wszystkie. */
-  private inside(shape: TopoDS_Shape, lines: readonly { p: Vec3; q: Vec3 }[]): [number, number][][] {
-    const { oc, s } = this;
-    const out = lines.map((): [number, number][] => []);
-    const op = s.use(new oc.BRepAlgoAPI_Common());
-    op.SetArguments(this.list(lines.map(({ p, q }) => s.use(s.use(new oc.BRepBuilderAPI_MakeEdge(this.point(p.x, p.y, p.z), this.point(q.x, q.y, q.z))).Edge()))));
-    op.SetTools(this.list([shape]));
-    op.Build(this.progress());
-    if (!op.IsDone()) return out;
-    const dirs = lines.map(({ p, q }) => { const d = minus(q, p); const l = Math.hypot(d.x, d.y, d.z); return { x: d.x / l, y: d.y / l, z: d.z / l }; });
-    for (const x of this.each(s.use(op.Shape()), 'EDGE')) {
-      const c = s.use(new oc.BRepAdaptor_Curve(s.use(oc.TopoDS.Edge(x))));
-      const [a, b] = [c.FirstParameter(), c.LastParameter()].map((t) => { const q = s.use(c.Value(t)); return { x: q.X(), y: q.Y(), z: q.Z() }; }) as [Vec3, Vec3];
-      let [best, gap] = [0, Infinity];
-      lines.forEach(({ p }, i) => { const g = offAxis(p, dirs[i]!, a) + offAxis(p, dirs[i]!, b); if (g < gap) [best, gap] = [i, g]; });
-      out[best]!.push([a, b].map((q) => dot3(minus(q, lines[best]!.p), dirs[best]!)).sort((m, n) => m - n) as [number, number]);
-    }
-    return out.map((l) => l.sort((a, b) => a[0] - b[0]));
-  }
-
-  private drill(a: Placed, spec: HoleSpec, spots: readonly { p: Vec3; dir: Vec3 }[]): Shape {
-    const { oc, s } = this;
-    if (!isSimilarity3(a.m)) throw new KernelError('Ta bryła jest rozciągnięta nierówno i nie nadaje się do tej operacji');
-    positive(spec.d, ...(spec.depth === null ? [] : [spec.depth]), ...(spec.head ? [spec.head.d, spec.head.depth] : []));
-    if (spec.head && spec.head.d <= spec.d) throw new KernelError('Pogłębienie musi być szersze od otworu');
-    if (spec.head && spec.depth !== null && spec.head.depth >= spec.depth) throw new KernelError('Otwór musi być głębszy od pogłębienia');
-    const shape = this.load(a.brep);
-    const box = s.use(new oc.Bnd_Box());
-    oc.BRepBndLib.Add(shape, box, false);
-    const [lo, hi] = [s.use(box.CornerMin()), s.use(box.CornerMax())];
-    const mid = { x: (lo.X() + hi.X()) / 2, y: (lo.Y() + hi.Y()) / 2, z: (lo.Z() + hi.Z()) / 2 };
-    const far = Math.hypot(hi.X() - lo.X(), hi.Y() - lo.Y(), hi.Z() - lo.Z());
-
-    const made: Feature[] = [];
-    const tools: TopoDS_Shape[] = [];
-    // Kształt zostaje w swoim układzie, więc przeliczamy do niego i miejsca, i wielkości.
-    const local = spots.map(({ p, dir }) => { const f = localFeature({ kind: 'hole', at: p, dir, ...spec }, a.m); return { f, start: walk(f.at, f.dir, dot3(minus(mid, f.at), f.dir) - far) }; });
-    const walls = this.inside(shape, local.map(({ f, start }) => ({ p: start, q: walk(start, f.dir, far * 2) })));
-    for (const [i, { f, start }] of local.entries()) {
-      const wall = walls[i]!;
-      if (!wall.length) throw new KernelError('W tym miejscu nie ma materiału. Wskaż środek otworu na bryle');
-      const at = walk(start, f.dir, wall[0]![0]);
-      const [r, end] = [f.d / 2, f.depth ?? wall[wall.length - 1]![1] - wall[0]![0] + far * 0.1 + f.d];
-      const { head } = f;
-      const top = head ? head.d / 2 : r;
-      // Połowa przekroju wiertła: x to promień, y głębokość. Czubek ma 120°, tak jak rysuje się go według normy.
-      const pts: Vec[] = [{ x: 0, y: -far }, { x: top, y: -far }];
-      if (head?.kind === 'bore') pts.push({ x: top, y: head.depth }, { x: r, y: head.depth });
-      if (head?.kind === 'sink') pts.push({ x: top, y: 0 }, { x: r, y: top - r });
-      pts.push({ x: r, y: end }, ...(f.depth === null ? [{ x: 0, y: end }] : [{ x: 0, y: end + r / Math.sqrt(3) }]));
-      const axis = s.use(new oc.gp_Ax1(this.point(0, 0, 0), s.use(new oc.gp_Dir(0, 1, 0))));
-      const tool = s.use(s.use(new oc.BRepPrimAPI_MakeRevol(this.face({ outer: { closed: true, pts }, holes: [] }), axis, TAU, false)).Shape());
-      const u = across(f.dir);
-      const w = cross3(u, f.dir);
-      tools.push(this.moved(tool, [u.x, u.y, u.z, f.dir.x, f.dir.y, f.dir.z, w.x, w.y, w.z, at.x, at.y, at.z]));
-      made.push({ ...f, at, ...(head?.kind === 'sink' && { head: { ...head, depth: top - r } }) });
-    }
-    const op = s.use(new oc.BRepAlgoAPI_Cut());
-    op.SetArguments(this.list([shape]));
-    op.SetTools(this.list(tools));
-    op.Build(this.progress());
-    const out = op.IsDone() ? s.use(op.Shape()) : null;
-    if (!out || !this.each(out, 'SOLID').next().value) throw new KernelError('Nie udało się wywiercić otworu. Zmień jego miejsce albo wymiary');
-    return this.withFeatures(out, [...(a.features ?? []), ...made]);
-  }
-
-  private withFeatures(shape: TopoDS_Shape, list: readonly Feature[]): Shape {
-    const out = this.solid(shape);
-    const features = this.survey(shape, list, out);
-    return { ...out, ...(features.length && { features }) };
-  }
-
-  private surveyed(a: Placed): Feature[] { const shape = this.load(a.brep); return this.survey(shape, a.features ?? [], a.mesh ?? this.triangles(shape)); }
-
-  /** Punkty krawędzi każdej ściany stożkowej i torusowej, czyli tam, gdzie mogą być fazy i zaokrąglenia przy walcach. */
-  private bevels(shape: TopoDS_Shape): { round: boolean; edges: Vec3[][] }[] {
-    const { oc, s } = this;
-    const kinds = oc.GeomAbs_SurfaceType;
-    const out: { round: boolean; edges: Vec3[][] }[] = [];
-    for (const x of this.each(shape, 'FACE')) {
-      const type = s.use(new oc.BRepAdaptor_Surface(s.use(oc.TopoDS.Face(x)), true)).GetType();
-      if (type !== kinds.GeomAbs_Cone && type !== kinds.GeomAbs_Torus) continue;
-      out.push({ round: type === kinds.GeomAbs_Torus, edges: [...this.each(x, 'EDGE')].map((y) => {
-        const c = s.use(new oc.BRepAdaptor_Curve(s.use(oc.TopoDS.Edge(y))));
-        const [a, b] = [c.FirstParameter(), c.LastParameter()];
-        return [0, 0.3, 0.6, 1].map((k) => { const q = s.use(c.Value(a + (b - a) * k)); return { x: q.X(), y: q.Y(), z: q.Z() }; });
-      }) });
-    }
-    return out;
-  }
-
-  /**
-   * Otwory i gwinty, które nadal są w bryle, zmierzone na niej od nowa: każda operacja mogła walec usunąć, skrócić,
-   * sfazować albo zasłonić. Głębokość i długość gwintu liczą się od powierzchni, a pod pogłębieniem walcowym gwint od jego dna.
-   */
-  private survey(shape: TopoDS_Shape, list: readonly Feature[], mesh: Mesh): Feature[] {
-    if (!list.length) return [];
-    const tol = Math.max(this.detail(shape).size * 1e-6, 1e-7) * 10;
-    const all = this.cylinders(shape);
-    const bevels = this.bevels(shape);
-    const full = materialOf(mesh);
-    const solid = (f: Feature, t: number) => full(walk(f.at, f.dir, t));
-    const find = (f: Feature, r: number, lo: number, hi: number) => all.flatMap((c, i) => {
-      if (c.inner !== (f.kind === 'hole') || Math.abs(c.r - r) > tol || offAxis(f.at, f.dir, c.a) > tol || offAxis(f.at, f.dir, c.b) > tol) return [];
-      const [a, b] = [c.a, c.b].map((p) => dot3(minus(p, f.at), f.dir)).sort((x, y) => x - y) as [number, number];
-      return b > lo + tol && a < hi - tol ? [{ a, b, i }] : [];
-    }).sort((x, y) => x.a - y.a)[0];
-    /** Faza albo zaokrąglenie, które zaczyna się na walcu o promieniu r w miejscu t i idzie w stronę way: gdzie się kończy i gdzie ma promień R. */
-    const rim = (f: Feature, r: number, t: number, way: 1 | -1, R = r): { end: number; at: number } => {
-      for (const face of bevels) {
-        const rings = face.edges.flatMap((l) => {
-          const at = l.map((p) => dot3(minus(p, f.at), f.dir));
-          const far = l.map((p) => offAxis(f.at, f.dir, p));
-          return at.every((x) => Math.abs(x - at[0]!) < tol) && far.every((x) => Math.abs(x - far[0]!) < tol) ? [{ t: at[0]!, r: far[0]! }] : [];
-        });
-        const end = rings.find((c) => (c.t - t) * way > tol);
-        if (!end || !rings.some((c) => Math.abs(c.t - t) < tol && Math.abs(c.r - r) < tol)) continue;
-        const [deep, k] = [Math.abs(end.t - t), Math.min(1, Math.max(0, (R - r) / (end.r - r) || 0))];
-        return { end: end.t, at: t + way * deep * (face.round ? Math.sqrt(1 - (1 - k) ** 2) : k) };
-      }
-      return { end: t, at: t };
-    };
-    const used = new Map<number, number>();
-    const out: Feature[] = [];
-    const one = (f: Feature, turned = false): { f: Feature; i: number } | null => {
-      const r = f.d / 2;
-      const hole = f.kind === 'hole';
-      const core = find(f, r, 0, f.depth ?? f.reach ?? Infinity);
-      if (!core) return null;
-      const { head, reach: _, lead: _l, thread, ...rest } = f;
-      const bore = head?.kind === 'bore' ? find(f, head.d / 2, -tol, head.depth) : undefined;
-      const mouth = bore ? rim(f, head!.d / 2, bore.a, -1) : rim(f, r, core.a, -1, (thread?.d ?? f.d) / 2);
-      const top = mouth.end;
-      // Dalej za końcem walca jest albo powietrze, albo dno z czubkiem wiertła, którego stożek kończy się przed 0,3 średnicy.
-      const open = hole && !solid(f, core.b + f.d * 0.32);
-      // Wejście zasłonięte, a drugi koniec wolny: to otwór wiercony od drugiej strony.
-      if (open && !turned && !head && (!thread || thread.length === null) && solid(f, top - f.d * 0.05)) {
-        return one({ ...rest, ...(thread && { thread }), at: walk(f.at, f.dir, core.b), dir: walk({ x: 0, y: 0, z: 0 }, f.dir, -1), depth: core.b - core.a }, true);
-      }
-      const sunk = head?.kind === 'sink' && core.a - top > tol;
-      // Gwint kończy się tam, gdzie się kończył; walec mógł się w tym czasie skrócić albo wydłużyć.
-      const base = bore ? bore.b : top;
-      const end = !thread ? 0 : thread.length === null ? f.depth ?? f.reach ?? Infinity : (head?.kind === 'bore' ? head.depth : 0) + thread.length;
-      const cut = thread && end > core.a + tol ? { ...thread, length: end >= core.b - tol ? null : end - base } : undefined;
-      // Cienka linia gwintu zaczyna się na fazie dopiero tam, gdzie faza ma średnicę gwintu.
-      const lead = cut && hole && !bore ? mouth.at - top : 0;
-      const reach = (cut ? rim(f, r, core.b, 1, cut.d / 2).at : core.b) - top;
-      return {
-        i: core.i,
-        f: {
-          ...rest, at: walk(f.at, f.dir, top), depth: open ? null : core.b - top,
-          ...(open && { reach }), ...(lead > tol && { lead }), ...(cut && { thread: cut }),
-          ...(bore ? { head: { ...head!, depth: bore.b - top } } : sunk ? { head: { ...head, d: f.d + 2 * (core.a - top), depth: core.a - top } } : {}),
-        },
-      };
-    };
-    for (const x of list) {
-      const found = one(x);
-      if (!found) continue;
-      // Ten sam walec opisany dwa razy, na przykład po ponownym wierceniu: zostaje opis z gwintem.
-      const old = used.get(found.i);
-      if (old === undefined) { used.set(found.i, out.length); out.push(found.f); } else if (found.f.thread && !out[old]!.thread) out[old] = found.f;
-    }
-    return out;
-  }
-
   // ── Zaokrąglenia i fazy ───────────────────────────────────────────────────
 
   private soften(op: 'fillet' | 'chamfer', a: Placed, edges: readonly (readonly number[])[], size: number): Shape {
@@ -494,7 +320,7 @@ class Runner {
     if (!out || out.IsNull() || !this.isValid(out) || !this.each(out, 'SOLID').next().value) {
       throw new KernelError(op === 'fillet' ? 'Promień jest za duży dla wskazanych krawędzi. Zmniejsz go albo wskaż mniej krawędzi' : 'Faza jest za duża dla wskazanych krawędzi. Zmniejsz ją albo wskaż mniej krawędzi');
     }
-    return this.withFeatures(out, a.features ?? []);
+    return this.holes.finish(out, a.features ?? []);
   }
 
   // ── Rzut z ukrywaniem linii ───────────────────────────────────────────────
@@ -667,12 +493,6 @@ class Runner {
 const short = (list: readonly number[]): number[] => list.map((x) => Number(x.toPrecision(9)));
 
 const carried = (pos: readonly number[], m: Mat3D): number[] => { const out: number[] = []; for (let i = 0; i < pos.length; i += 3) { const p = apply3(m, pos[i]!, pos[i + 1]!, pos[i + 2]!); out.push(p.x, p.y, p.z); } return out; };
-const walk = (p: Vec3, d: Vec3, t: number): Vec3 => ({ x: p.x + d.x * t, y: p.y + d.y * t, z: p.z + d.z * t });
-const minus = (a: Vec3, b: Vec3): Vec3 => ({ x: a.x - b.x, y: a.y - b.y, z: a.z - b.z });
-const cross3 = (a: Vec3, b: Vec3): Vec3 => ({ x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x });
-/** Dowolny kierunek prostopadły do d. */
-const across = (d: Vec3): Vec3 => { const c = cross3(d, Math.abs(d.x) < 0.9 ? { x: 1, y: 0, z: 0 } : { x: 0, y: 1, z: 0 }); const l = Math.hypot(c.x, c.y, c.z); return { x: c.x / l, y: c.y / l, z: c.z / l }; };
-const offAxis = (o: Vec3, d: Vec3, p: Vec3): number => { const c = cross3(minus(p, o), d); return Math.hypot(c.x, c.y, c.z); };
 
 function positive(...sizes: number[]): void {
   if (sizes.some((x) => !(x > 1e-9))) throw new KernelError('Wymiar musi być większy od zera');

@@ -8,12 +8,28 @@ export function moveFeature(f: Feature, m: Mat3D): Feature {
   const k = Math.hypot(d.x - o.x, d.y - o.y, d.z - o.z);
   return {
     ...f, at: apply3(m, f.at.x, f.at.y, f.at.z), dir: { x: (d.x - o.x) / k + 0, y: (d.y - o.y) / k + 0, z: (d.z - o.z) / k + 0 }, d: f.d * k, depth: f.depth === null ? null : f.depth * k,
-    ...(f.reach !== undefined && { reach: f.reach * k }), ...(f.lead !== undefined && { lead: f.lead * k }),
+    ...(f.reach !== undefined && { reach: f.reach * k }), ...(f.lead !== undefined && { lead: f.lead * k }), ...(f.walls && { walls: f.walls.map(([a, b]) => [a * k, b * k] as const) }),
     ...(f.thread && { thread: { ...f.thread, d: f.thread.d * k, core: f.thread.core * k, length: f.thread.length === null ? null : f.thread.length * k } }),
     ...(f.head && { head: { ...f.head, d: f.head.d * k, depth: f.head.depth * k } }),
   };
 }
 export const localFeature = (f: Feature, m: Mat3D): Feature => moveFeature(f, invert3(m));
+
+/** Cechy z niepowtarzalnymi numerami. Gdy wszystkie je mają, zwraca tę samą listę. */
+export function withIds(list: readonly Feature[]): readonly Feature[] {
+  const used = new Set<number>();
+  const own = list.map((f) => { if (f.id === undefined || used.has(f.id)) return false; used.add(f.id); return true; });
+  if (own.every(Boolean)) return list;
+  let next = Math.max(0, ...used);
+  return list.map((f, i) => (own[i] ? f : { ...f, id: ++next }));
+}
+
+/** Czy otwór ma już dokładnie taki kształt? Wtedy zmienia się najwyżej jego gwint. */
+export function sameBore(f: Feature, s: Pick<Feature, 'd' | 'depth' | 'head'>): boolean {
+  const near = (a: number, b: number) => Math.abs(a - b) <= 1e-6 * Math.max(1, Math.abs(a));
+  if (!near(f.d, s.d) || (f.depth === null) !== (s.depth === null) || (f.depth !== null && !near(f.depth, s.depth!))) return false;
+  return !f.head || !s.head ? !f.head && !s.head : f.head.kind === s.head.kind && near(f.head.d, s.head.d) && near(f.head.depth, s.head.depth);
+}
 
 /** Opis według ISO 15786: gwint×długość/wiertło×głębokość, a pogłębienie po kresce. Zawsze w milimetrach. */
 export function describeHole(f: Feature, mm: number, separator: string): string {

@@ -120,18 +120,24 @@ export interface Thread { readonly name: string; readonly d: number; readonly co
 /** Otwór albo nagwintowany czop, w układzie i jednostkach kształtu. Bryła jest dokładna, a to mówi, czym są jej walce. */
 export interface Feature {
   readonly kind: 'hole' | 'stud';
+  /** Numer w obrębie bryły. Zostaje przy otworze, gdy zmienia się jego miejsce albo rozmiar. */
+  readonly id?: number;
   /** Środek wejścia i kierunek w głąb. */
   readonly at: Vec3; readonly dir: Vec3;
   /** Średnica walca i jego koniec licząc od wejścia; null = na wylot. */
   readonly d: number; readonly depth: number | null;
-  /** Długość walca otworu na wylot; potrzebna do rysowania gwintu. */
+  /** Koniec pierwszego walca, gdy otwór jest na wylot albo idzie przez kilka ścian; potrzebny do rysowania gwintu. */
   readonly reach?: number;
+  /** Następne ściany, przez które przechodzi otwór: początek i koniec licząc od wejścia. */
+  readonly walls?: readonly (readonly [number, number])[];
   /** Gdzie na fazie zaczyna się cienka linia gwintu, licząc od wejścia. */
   readonly lead?: number;
   readonly thread?: Thread;
   /** Pogłębienie walcowe albo stożkowe 90°. */
   readonly head?: { readonly kind: 'bore' | 'sink'; readonly d: number; readonly depth: number };
 }
+/** Otwór w układzie rysunku i obiekt, do którego należy. */
+export interface HoleAt { readonly owner: EntityId; readonly f: Feature }
 export interface SolidEnt extends Common { readonly type: 'solid'; readonly shape: Shape; readonly m: Mat3D }
 
 /** Odnośnik z opisem: strzałki prowadzą do załamania, a od niego w bok idzie pozioma półka z tekstem. */
@@ -214,6 +220,8 @@ export interface Projection {
   readonly visible: readonly Curve[]; readonly hidden: readonly Curve[]; readonly axes: readonly Curve[];
   /** Przecięte ściany do zakreskowania: obrys, otwory i numer części, od którego zależy kierunek kreskowania. */
   readonly cuts?: readonly { readonly part: number; readonly loops: readonly Path[] }[];
+  /** Otwory brył z tego rzutu w układzie rysunku. Dzięki nim wymiary i opisy trafiają za swoim otworem. */
+  readonly holes?: readonly HoleAt[];
   /** Cienkie linie gwintów; pole jest tylko wtedy, gdy bryły mają gwinty. */
   readonly threads?: { readonly visible: readonly Curve[]; readonly hidden: readonly Curve[] };
 }
