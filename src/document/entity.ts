@@ -7,7 +7,7 @@ import { textBox } from './strokeFont';
 import { dimShape } from './dimension';
 import { undocked } from './finish';
 import { leaderShape } from './leader';
-import { partsShape } from './parts';
+import { tableShape } from './holeTable';
 import { type Projections, viewPlaceholder } from './projection';
 import { box3, topCurves } from './solid';
 import type { ArcEnt, BlockDef, CircleEnt, Draft, EllipseEnt, Entity, ImageEnt, InsertEnt, Settings, ViewportEnt } from './types';
@@ -62,7 +62,7 @@ export function curvesOf(e: Entity, ctx: Context, tol = 0.01, depth = 0): Curve[
       const s = leaderShape(e, ctx.settings);
       return [...s.curves, ...(s.quad ? chain([...s.quad, s.quad[0]!]) : [])];
     }
-    case 'parts': return partsShape(e, ctx.settings).lines.map((l) => seg(l.a, l.b));
+    case 'parts': case 'holes': return tableShape(e, ctx.settings).lines.map((l) => seg(l.a, l.b));
     case 'point': return [];
     case 'viewport': {
       const q = viewportCorners(e);
@@ -183,6 +183,7 @@ export function transform(e: Entity, m: Mat): Entity {
       ...(e.kind === 'linear' && { angle: angleOf(applyDir(m, v(Math.cos(e.angle ?? 0), Math.sin(e.angle ?? 0)))) }),
     };
     // Wykaz zostaje prosty, a przesunięty ręcznie przestaje się trzymać tabelki.
+    case 'holes': return { ...e, p: apply(m, e.p), ...(Math.abs(k - 1) > 1e-9 && { size: (e.size ?? 1) * k }) };
     case 'parts': { const { dock: _, ...rest } = e; return { ...rest, p: apply(m, e.p), ...(Math.abs(k - 1) > 1e-9 && { size: (e.size ?? 1) * k }) }; }
     // Opis zostaje poziomy i nie zmienia wielkości, tak jak tekst wymiaru.
     case 'leader': {
@@ -246,8 +247,8 @@ export function explode(e: Entity, ctx: Context): Draft[] | null {
     });
   }
   if (e.type === 'view') return ctx.views?.lines(e).visible.length ? ctx.views.drafts(e).map((d) => ({ ...common, ...d })) : null;
-  if (e.type === 'parts') {
-    const s = partsShape(e, ctx.settings);
+  if (e.type === 'parts' || e.type === 'holes') {
+    const s = tableShape(e, ctx.settings);
     return [...s.lines.map((l): Draft => ({ type: 'line', a: l.a, b: l.b, ...common, weight: l.weight })), ...s.texts.map((t): Draft => ({ ...t, ...common, weight: 0.25 }))];
   }
   if (e.type === 'leader') {
@@ -284,7 +285,7 @@ export function curveToDraft(c: Curve): Draft {
 
 /** Długość i pole do zapytań; null, gdy obiekt ich nie ma. */
 export function measure(e: Entity, ctx: Context): { length: number; area: number | null } | null {
-  if (e.type === 'text' || e.type === 'dim' || e.type === 'point' || e.type === 'insert' || e.type === 'viewport' || e.type === 'solid' || e.type === 'view' || e.type === 'image' || e.type === 'leader' || e.type === 'parts') return null;
+  if (e.type === 'text' || e.type === 'dim' || e.type === 'point' || e.type === 'insert' || e.type === 'viewport' || e.type === 'solid' || e.type === 'view' || e.type === 'image' || e.type === 'leader' || e.type === 'parts' || e.type === 'holes') return null;
   const curves = curvesOf(e, ctx, 1e-3);
   const length = curves.reduce((s, c) => s + (c.t === 'seg' ? dist(c.a, c.b) : Math.abs(c.sweep) * c.r), 0);
   return { length, area: areaOf(e) };

@@ -3,6 +3,7 @@ import { type Curve, type Seg, arc, curveBox, lengthOf, seg } from '../geometry/
 import { clipCurve, clipLoops } from '../geometry/disc';
 import { type Mat, apply, compose, inverse, scaling, translation } from '../geometry/mat';
 import { type BreakMap, breakMap, tearing, working } from './breaks';
+import { holeMarks } from './holeTable';
 import { isSimilarity3 } from '../geometry/mat3d';
 import { chains } from '../geometry/tidy';
 import { type Vec, add, dot, len, mul, norm, perp, sub, v } from '../geometry/vec';
@@ -14,7 +15,7 @@ import { textWidth } from './strokeFont';
 import { type PlacedSolid, placedSolids } from './space';
 import type { Placed } from '../kernel/protocol';
 import { moveFeature, withIds } from './features';
-import { type Draft, type EntityId, type HoleAt, type Projection, type Shape, UNIT_MM, type ViewBreak, type ViewEnt } from './types';
+import { type Draft, type EntityId, type HoleAt, type HoleTableEnt, type Projection, type Shape, UNIT_MM, type ViewBreak, type ViewEnt } from './types';
 
 /** Linie rzutu na papierze, w milimetrach. */
 export interface ViewLines {
@@ -47,7 +48,7 @@ export class Projections {
   private readonly known = new Map<string, Projection>();
   /** Ostatnie pokazane linie; zostają na ekranie, dopóki silnik nie policzy nowych. */
   private readonly shown = new Map<EntityId, Projection>();
-  private readonly made = new WeakMap<ViewEnt, { from: Projection | null; mm: number; tag: string; cutters: readonly ViewEnt[]; lines: ViewLines; drafts: Draft[]; map: ViewMap }>();
+  private readonly made = new WeakMap<ViewEnt, { from: Projection | null; mm: number; tag: string; cutters: readonly ViewEnt[]; table: HoleTableEnt | null; lines: ViewLines; drafts: Draft[]; map: ViewMap }>();
   private family: Map<EntityId, ViewEnt[]> | null = null;
   private readonly shapes = new WeakMap<Shape, number>();
   private count = 0;
@@ -57,9 +58,10 @@ export class Projections {
   constructor(private readonly doc: Drawing) {}
 
   /** Model się zmienił: bryły trzeba przejrzeć od nowa przy najbliższym pytaniu. */
-  touch(): void { this.solids = null; this.keys = new WeakMap(); this.family = null; }
+  touch(): void { this.solids = null; this.keys = new WeakMap(); this.touchSheets(); }
   /** Zmienił się rzut na arkuszu: oznaczenia przekrojów mogły trafić gdzie indziej. */
-  touchSheets(): void { this.family = null; }
+  touchSheets(): void { this.family = null; this.tables = null; }
+  private tables: Map<EntityId, HoleTableEnt> | null = null;
   clear(): void { this.touch(); this.known.clear(); this.shown.clear(); }
 
   private all(e: ViewEnt): PlacedSolid[] {
@@ -116,6 +118,14 @@ export class Projections {
     }
     return this.family.get(id) ?? NONE;
   }
+  /** Tabela otworów tego rzutu; jest najwyżej jedna. */
+  table(id: EntityId): HoleTableEnt | null {
+    if (!this.tables) {
+      this.tables = new Map();
+      for (const l of this.doc.layouts.keys()) for (const e of this.doc.entitiesOf(l).values()) if (e.type === 'holes' && !this.tables.has(e.view)) this.tables.set(e.view, e);
+    }
+    return this.tables.get(id) ?? null;
+  }
   parent(e: ViewEnt): ViewEnt | null {
     const on = (e.detail ?? e.section)?.parent;
     if (on === undefined) return null;
@@ -133,9 +143,10 @@ export class Projections {
     // Skala przy podpisie jest potrzebna tylko wtedy, gdy różni się od rzutu macierzystego.
     const tag = e.detail ? `${e.detail.name} (${scaleText(e.scale)})` : e.section ? `${e.section.name}–${e.section.name}${parent && parent.scale !== e.scale ? ` (${scaleText(e.scale)})` : ''}` : '';
     const old = this.made.get(e);
-    if (old && old.from === from && old.mm === mm && old.tag === tag && old.cutters.length === cutters.length && old.cutters.every((c, i) => c === cutters[i])) return old;
+    const table = this.table(e.id);
+    if (old && old.from === from && old.mm === mm && old.tag === tag && old.table === table && old.cutters.length === cutters.length && old.cutters.every((c, i) => c === cutters[i])) return old;
     const map = viewMap(e, mm, from);
-    const made = { from, mm, tag, cutters, map, ...assemble(e, from, mm, tag, cutters, map) };
+    const made = { from, mm, tag, cutters, table, map, ...assemble(e, from, mm, tag, cutters, map, table) };
     this.made.set(e, made);
     return made;
   }
@@ -191,7 +202,7 @@ export function viewMap(e: ViewEnt, mm: number, from: Projection | null): ViewMa
   return { k, toPaper: (q) => torn.tear(apply(m, q)), toPlane: (p) => apply(back, torn.mend(p)), torn, breaks };
 }
 
-function assemble(e: ViewEnt, from: Projection | null, mm: number, tag: string, cutters: readonly ViewEnt[], map: ViewMap): { lines: ViewLines; drafts: Draft[] } {
+function assemble(e: ViewEnt, from: Projection | null, mm: number, tag: string, cutters: readonly ViewEnt[], map: ViewMap, table: HoleTableEnt | null): { lines: ViewLines; drafts: Draft[] } {
   const text = (p: Vec, s: string, h: number, va: 'base' | 'middle' = 'middle'): Draft => ({ type: 'text', p, text: s, h, rot: 0, ha: 'center', va });
   if (!from || (!from.visible.length && !from.hidden.length)) {
     const box = viewPlaceholder(e.p).reduce((b, c) => union(b, curveBox(c)), emptyBox());
@@ -248,6 +259,12 @@ function assemble(e: ViewEnt, from: Projection | null, mm: number, tag: string, 
     marks.push(...mark.curves);
     drafts.push(...mark.drafts);
     box = union(box, inflate(boxed(emptyBox(), mark.curves), MARK.letter * 1.6));
+  }
+  if (table) {
+    const own = holeMarks(table, map, [...visible, ...hidden, ...thin, ...axes, ...marks]);
+    marks.push(...own.curves);
+    drafts.push(...own.drafts);
+    if (own.box) box = union(box, own.box);
   }
   if (tag) {
     const at = v((body.minX + body.maxX) / 2, box.maxY + 4);

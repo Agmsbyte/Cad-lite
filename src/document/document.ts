@@ -11,12 +11,13 @@ import { holeMoves } from './holeMoves';
 import { holeUnder, nextHole } from './holeNotes';
 import { frameOf } from './looks';
 import { refreshDocked } from './finishDock';
+import { followTable, refreshHoleTables } from './holeTable';
 import { refreshParts } from './parts';
 import { refreshArrangement } from './arrange';
 import { Projections, type ViewState, type ViewLines } from './projection';
 import {
   type BlockDef, DEFAULT_LAYER, DEFAULT_SETTINGS, type Draft, type Entity, type EntityId, type Layer, type Layout, type Linetype, MODEL, type Settings, type Sheet, paperMm,
-type Projection, type DimEnt, type LeaderEnt, type ViewEnt } from './types';
+type Projection, type DimEnt, type HoleTableEnt, type LeaderEnt, type ViewEnt } from './types';
 
 /** Jedna zmiana rekordu: brak before = dodanie, brak after = usunięcie. */
 export interface EntityChange { t: 'entity'; key: EntityId; space: number; before?: Entity; after?: Entity }
@@ -244,7 +245,8 @@ export class Drawing {
     let touched: number | null = null;
     // Rzut i przekrój, który przez niego prowadzi, rysują się nawzajem.
     const about = (types: readonly Entity['type'][]) => writes.some((w) => w.t === 'entity' && [w.value, this.at(w.space).entities.get(w.key)].some((e) => e && types.includes(e.type)));
-    const views = about(['view']);
+    // Numery z tabeli otworów rysuje jej rzut.
+    const views = about(['view', 'holes']);
     // Rzuty pokazują bryły, także te w blokach; zwykłe linie modelu ich nie obchodzą.
     const solids = writes.some((w) => w.t !== 'entity') || about(['solid', 'insert']);
     for (const w of writes) {
@@ -264,7 +266,7 @@ export class Drawing {
       else if (w.value) this.setBase(w.value);
     }
     // Definicja bloku lub skala opisu zmienia obrys obiektów, które z nich korzystają.
-    if (!ids) for (const s of [MODEL, ...this.layouts.keys()]) for (const e of this.at(s).entities.values()) if (e.type === 'insert' || e.type === 'dim' || e.type === 'leader' || e.type === 'parts') this.at(s).reindex(e, this.contextOf(s));
+    if (!ids) for (const s of [MODEL, ...this.layouts.keys()]) for (const e of this.at(s).entities.values()) if (e.type === 'insert' || e.type === 'dim' || e.type === 'leader' || e.type === 'parts' || e.type === 'holes') this.at(s).reindex(e, this.contextOf(s));
     // Rzuty zapisane w tej zmianie mają już swoje wymiary na miejscu: przeniosła je transakcja albo cofnięcie.
     const settled = new Set(writes.flatMap((w) => (w.t === 'entity' ? [w.key] : [])));
     let paper: Set<EntityId> | null = null;
@@ -335,18 +337,21 @@ export class Drawing {
     if (stuck.length) { const one = stuck.length === 1; this.notice(`${named(stuck)} ${one ? 'został' : 'zostały'} na miejscu, bo punktu, na którym ${one ? 'stał' : 'stały'}, nie ma już na rzucie`); }
     return moved;
   }
-  /** Kółka szczegółów idą za miejscem, które powiększają; tak jak wymiary, poza historią i z powrotem co do bajta. */
+  /** Kółka szczegółów idą za miejscem, które powiększają, a tabele za swoimi otworami; tak jak wymiary, poza historią i z powrotem co do bajta. */
   private moveDetails(settled: ReadonlySet<EntityId>): EntityId[] {
     const moved: EntityId[] = [];
     for (const s of this.layouts.keys()) for (const d of [...this.at(s).entities.values()]) {
-      if (d.type !== 'view' || !d.detail || settled.has(d.id)) continue;
-      const on = this.at(s).entities.get(d.detail.parent);
+      if ((d.type !== 'view' && d.type !== 'holes') || settled.has(d.id)) continue;
+      const parent = d.type === 'view' ? d.detail?.parent : d.view;
+      if (parent === undefined) continue;
+      const on = this.at(s).entities.get(parent);
       const old = on && this.seen.get(on.id);
-      if (on?.type !== 'view' || !old?.from || settled.has(on.id)) continue;
+      // Tabela nie zależy od miejsca i skali rzutu, tylko od tego, z której strony i na co patrzy.
+      if (on?.type !== 'view' || !old?.from || (settled.has(on.id) && (d.type === 'view' || old.e.look !== on.look || old.e.sources !== on.sources))) continue;
       const now = this.views.state(on);
       if (!now.from || old.from === now.from) continue;
       const past = this.trail.get(d);
-      const next = past && past.from === now.from && past.mm === now.mm && past.view === on ? (past.dim as ViewEnt) : followDetail(d, old, now);
+      const next = past && past.from === now.from && past.mm === now.mm && past.view === on ? (past.dim as ViewEnt | HoleTableEnt) : d.type === 'holes' ? this.follow(d, old, now) : followDetail(d, old, now);
       if (next === d) continue;
       if (!past || past.dim !== next) this.trail.set(next, { from: old.from, mm: old.mm, view: old.e, dim: d });
       this.at(s).put(d.id, next, this.contextOf(s));
@@ -355,6 +360,11 @@ export class Drawing {
     if (moved.length) { this.views.touchSheets(); this.reindexViews(); }
     return moved;
   }
+  private follow(t: HoleTableEnt, old: ViewState, now: ViewState): HoleTableEnt {
+    const { table, lost } = followTable(this, t, old, now);
+    if (lost) this.notice('Punkt zerowy tabeli otworów został w tym samym miejscu, bo punktu, na którym stał, nie ma już na rzucie');
+    return table;
+  }
   /** Stan sprzed zmiany wielkości rzutów, której jeszcze nie sprawdzono: linie rzutów i opisy, które za nimi poszły; według arkusza. */
   private readonly grown = new Map<number, { lines: Map<EntityId, ViewLines>; entities: Map<EntityId, Entity | undefined> }>();
   grownViews(layout: number): { readonly lines: ReadonlyMap<EntityId, ViewLines>; readonly entities: ReadonlyMap<EntityId, Entity | undefined> } | undefined { return this.grown.get(layout); }
@@ -362,7 +372,7 @@ export class Drawing {
 
   /** Stan rzutów, do którego dopasowane są wymiary, oraz skąd wymiar przyszedł. */
   private readonly seen = new Map<EntityId, ViewState>();
-  private readonly trail = new WeakMap<Entity, { from: Projection; mm: number; view: ViewEnt; dim: DimEnt | LeaderEnt | ViewEnt }>();
+  private readonly trail = new WeakMap<Entity, { from: Projection; mm: number; view: ViewEnt; dim: DimEnt | LeaderEnt | ViewEnt | HoleTableEnt }>();
 
   private emit(event: ChangeEvent): void { for (const fn of this.listeners) fn(event); }
 
@@ -558,6 +568,7 @@ export class Transaction {
     const notes = attempt('wykaz części', [], () => refreshParts(this.doc, this, now()));
     notes.push(...attempt<string[]>('bazy', [], () => refreshDatums(this.doc, this, now())));
     notes.push(...attempt<string[]>('szczegóły', [], () => refreshDetails(this.doc, this, now())));
+    notes.push(...attempt<string[]>('tabele otworów', [], () => refreshHoleTables(this.doc, this, now(), [...this.changes.values()].some((c) => c.t === 'settings'))));
     attempt('znak zbiorczy', undefined, () => refreshDocked(this.doc, this, [...this.changes.values()]));
     if (!this.arranged) notes.push(...attempt<string[]>('układ rzutów', [], () => refreshArrangement(this.doc, this, now(), [...this.changes.values()].flatMap((c) => (c.t === 'layout' ? [{ before: c.before, after: c.after }] : [])))));
     const blocks = [...this.changes.values()].flatMap((c) => (c.t === 'block' && c.before && c.after ? [{ name: c.key, before: c.before }] : []));

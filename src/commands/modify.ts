@@ -245,7 +245,7 @@ function* block(ctx: CommandContext): Script {
   if (!name) return;
   if (/[<>/\\":;?*|=`,]/.test(name)) { ctx.print('Nazwa zawiera niedozwolony znak'); return; }
   if (doc.blocks.has(name)) { ctx.print(`Blok „${name}” już istnieje`); return; }
-  const list = (yield* askObjects(ctx)).filter((e) => e.type !== 'viewport' && e.type !== 'view');
+  const list = (yield* askObjects(ctx)).filter((e) => e.type !== 'viewport' && e.type !== 'view' && e.type !== 'holes');
   if (!list.length) return;
   const base = yield* needPoint('Punkt bazowy bloku');
   tx.setBlock({ name, base, entities: list });
@@ -341,7 +341,7 @@ function* paste(ctx: CommandContext): Script {
   const { items, base } = clipboard;
   const p = yield* askPoint('Punkt wklejenia', { preview: (q) => ghost(items, translation(sub(q, base))) });
   if (!p || typeof p === 'string') return;
-  const fits = items.filter((e) => (e.type === 'insert' ? insertable(ctx.doc, e.block) : (e.type !== 'viewport' && e.type !== 'view') || ctx.doc.layout));
+  const fits = items.filter((e) => (e.type === 'insert' ? insertable(ctx.doc, e.block) : (e.type !== 'viewport' && e.type !== 'view' && e.type !== 'holes') || ctx.doc.layout));
   const made = copyEntities(ctx.tx, fits, translation(sub(p, base)));
   ctx.selection.replace(made.map((e) => e.id));
 }

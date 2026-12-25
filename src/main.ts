@@ -1,6 +1,8 @@
 import { COMMANDS } from './commands';
 import { copyToClipboard } from './commands/modify';
 import { SCALES, addLayout, duplicateLayout, paperName, scaleLabel } from './document/layout';
+import { holeCells } from './document/holeTable';
+import { partsCsv } from './document/parts';
 import { type LeaderEnt, MODEL, type PartsEnt, type Picture } from './document/types';
 import { DRAW } from './commands/draw';
 import { MODIFY, VIEW } from './commands/modify';
@@ -93,6 +95,7 @@ const panel = new Panel(doc, view, selection, cad, (m) => toast(m), {
   fit,
   plot: () => void actions['plot']!(),
   removeSheet, copySheet, editParts, editFrame,
+  saveHoles: (e) => void saveFile(`${title()} - otwory.csv`, partsCsv(holeCells(e, doc.settings))).then(toast),
   pickPicture: (e) => { swap = e.picture; $('image-input').click(); },
 });
 
@@ -516,7 +519,7 @@ function run(name: string): void {
 const GROUPS: [string, string[]][] = [
   ['Rysuj', ['LINE', 'PLINE', 'CIRCLE', 'ARC', 'RECTANG', 'POLYGON', 'ELLIPSE', 'POINT', 'HATCH', 'TEXT']],
   ['Wymiaruj', ['DIMLINEAR', 'DIMALIGNED', 'DIMRADIUS', 'DIMDIAMETER', 'DIMANGULAR', 'DIMTOL', 'GTOL', 'DATUM']],
-  ['Opisz', ['LEADER', 'LEADERADD', 'SURFACE', 'HOLENOTE', 'BALLOON', 'PARTSLIST']],
+  ['Opisz', ['LEADER', 'LEADERADD', 'SURFACE', 'HOLENOTE', 'HOLETABLE', 'BALLOON', 'PARTSLIST']],
   ['Zmień', ['MOVE', 'COPY', 'ROTATE', 'SCALE', 'MIRROR', 'TRIM', 'EXTEND', 'OFFSET', 'FILLET', 'CHAMFER', 'ARRAY', 'JOIN', 'EXPLODE', 'ERASE']],
   ['Bryły', ['EXTRUDE', 'REVOLVE', 'BOX', 'CYLINDER', 'SPHERE', 'UNION', 'SUBTRACT', 'INTERSECT', 'FILLETEDGE', 'CHAMFEREDGE', 'HOLE', 'THREAD', 'HOLEEDIT', 'HOLEMOVE', 'HOLEERASE', 'HOLEFIND', 'MOVEZ', 'ROTATE3D']],
   ['Bloki', ['BLOCK', 'INSERT', 'BEDIT']],

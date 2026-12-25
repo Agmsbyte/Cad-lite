@@ -5,7 +5,7 @@ import { intersect } from '../geometry/intersect';
 import { type Vec, dist, lerp, v } from '../geometry/vec';
 import { dimShape } from '../document/dimension';
 import { leaderShape } from '../document/leader';
-import { partsShape } from '../document/parts';
+import { tableShape } from '../document/holeTable';
 import { type Context, arcCurve, ellipsePoints, insertMatrix, transform, viewportCorners, imageCorners } from '../document/entity';
 import { topCurves } from '../document/solid';
 import { textBox, textStrokes, textWidth } from '../document/strokeFont';
@@ -99,8 +99,8 @@ export function display(e: Entity, ctx: DisplayContext, opt: DisplayOptions, sin
       for (const t of s.texts) drawText(t, opt, plain);
       return true;
     }
-    case 'parts': {
-      const s = partsShape(e, ctx.settings);
+    case 'parts': case 'holes': {
+      const s = tableShape(e, ctx.settings);
       for (const l of s.lines) sink.line(l.a.x, l.a.y, l.b.x, l.b.y, { ...style, weight: l.weight });
       const thin = { ...style, weight: 0.25 };
       const write = (pts: readonly Vec[]) => { for (let i = 1; i < pts.length; i++) sink.line(pts[i - 1]!.x, pts[i - 1]!.y, pts[i]!.x, pts[i]!.y, thin); };

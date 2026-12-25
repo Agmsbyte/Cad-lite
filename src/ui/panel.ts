@@ -7,6 +7,7 @@ import { finishText, isMark, stands, undocked } from '../document/finish';
 import { GEO, isDatum, isFrame, withNormal } from '../document/gtol';
 import { chooseHoles } from '../commands/holeEdit';
 import { setBreaks, turnBreaks } from '../document/breaks';
+import { columns, fromZero, renumbered, viewOf } from '../document/holeTable';
 import { describeHole, moveFeature, withIds } from '../document/features';
 import { linkedLeader } from '../document/leaderLinks';
 import { dockPoint } from '../document/parts';
@@ -19,7 +20,7 @@ import { PAPERS, SCALES, fitModel, paperName, resizeLayout, scaleLabel } from '.
 import { measure, transform } from '../document/entity';
 import { baseName } from '../document/pictures';
 import type { View } from '../interaction/view';
-import { DEFAULT_LAYER, type BlockDef, type DimEnt, type Detail, type Finish, type LeaderEnt, type Entity, type ImageEnt, type InsertEnt, type Layer, type Layout, MODEL, type PartsEnt, type Settings, type SolidEnt, UNIT_MM, type Units, type ViewEnt } from '../document/types';
+import { DEFAULT_LAYER, type BlockDef, type DimEnt, type Detail, type Finish, type HoleTableEnt, type LeaderEnt, type Entity, type ImageEnt, type InsertEnt, type Layer, type Layout, MODEL, type PartsEnt, type Settings, type SolidEnt, UNIT_MM, type Units, type ViewEnt } from '../document/types';
 import { rotation, scaling } from '../geometry/mat';
 import { DEG, angleOf, dist } from '../geometry/vec';
 import type { CommandManager, Selection } from '../interaction/command';
@@ -30,7 +31,7 @@ import { ICONS } from './icons';
 const typeName = (e: Entity): string => (isMark(e) ? 'Znak chropowatości' : isFrame(e) ? 'Ramka tolerancji' : isDatum(e) ? 'Baza' : e.type === 'view' && e.detail ? 'Szczegół' : TYPE_NAMES[e.type]);
 const TYPE_NAMES: Record<Entity['type'], string> = {
   solid: 'Bryła', line: 'Linia', polyline: 'Polilinia', circle: 'Okrąg', arc: 'Łuk', ellipse: 'Elipsa', point: 'Punkt',
-  text: 'Tekst', hatch: 'Kreskowanie', dim: 'Wymiar', insert: 'Wstawienie bloku', viewport: 'Rzut modelu', view: 'Rzut brył', image: 'Obraz', leader: 'Odnośnik', parts: 'Wykaz części',
+  text: 'Tekst', hatch: 'Kreskowanie', dim: 'Wymiar', insert: 'Wstawienie bloku', viewport: 'Rzut modelu', view: 'Rzut brył', image: 'Obraz', leader: 'Odnośnik', parts: 'Wykaz części', holes: 'Tabela otworów',
 };
 const VARIES = '*różne*';
 /** Zmiana z old na next, przeniesiona na nowszy stan tego samego obiektu. */
@@ -53,6 +54,7 @@ export interface PanelHost {
   copySheet(id: number): void;
   editFrame(e: LeaderEnt): void;
   editParts(e: PartsEnt): void;
+  saveHoles(e: HoleTableEnt): void;
   /** Otwiera wybór pliku, który zastąpi ten obraz. */
   pickPicture(e: ImageEnt): void;
 }
@@ -227,6 +229,23 @@ export class Panel {
         ...(e.dock ? [] : [...xy('p-p', 'Róg', e.p, (p) => put({ ...e, p })), ...this.choice('p-up', 'Wiersze', e.up ? 'up' : 'down', [['up', 'W górę, nagłówek na dole'], ['down', 'W dół, nagłówek na górze']], (s) => put({ ...e, up: s === 'up' }))]),
         ...this.number('p-size', 'Wielkość', e.size ?? 1, (n) => { const { size: _, ...rest } = e; if (n > 0) put(n === 1 ? rest : { ...rest, size: n }); }, { min: 0 }),
       ];
+      case 'holes': {
+        const view = viewOf(this.doc, e);
+        const button = (label: string, title: string, run: () => void) => h('button', { type: 'button', class: 'btn', title, disabled: !this.doc.isEditable(e), onclick: run }, label);
+        return [
+          ...row('Otwory', String(e.rows.length)),
+          ...row('Rzut', view ? LOOKS[view.look].label.toLowerCase() : 'brak'),
+          ...row('Punkt zerowy', e.corner ? 'lewy dolny róg' : 'wskazany'),
+          h('div', { class: 'buttons wide' },
+            button('Przenieś zero', 'Wskazujesz punkt, od którego liczą się X i Y', () => this.cad.run('HOLETABLE')),
+            ...(e.corner ? [] : [button('Zero w rogu', 'Punkt zerowy wraca do lewego dolnego rogu rzutu', () => put(fromZero(this.doc, e, null)))]),
+            button('Numeruj od nowa', 'Nadaje numery od początku, bez przerw po usuniętych otworach', () => put(renumbered(e))),
+            h('button', { type: 'button', class: 'btn', onclick: () => this.host.saveHoles(e) }, 'Zapisz CSV')),
+          ...this.number('p-split', 'Wierszy w kol.', e.split ?? e.rows.length, (n) => { if (n >= 1 && this.doc.layout) put(columns(e, n, this.doc.layout, this.doc.settings)); }, { min: 1 }),
+          ...xy('p-p', 'Róg', e.p, (p) => put({ ...e, p })),
+          ...this.number('p-size', 'Wielkość', e.size ?? 1, (n) => { const { size: _, ...rest } = e; if (n > 0) put(n === 1 ? rest : { ...rest, size: n }); }, { min: 0 }),
+        ];
+      }
       case 'leader': if (isMark(e)) return this.surface(e, put); if (isFrame(e) || isDatum(e)) return this.geometric(e, put); return [
         ...text('p-text', e.look === 'circle' ? 'Numer' : 'Opis', e.text, (s) => { const { hole: _, ...own } = e; if (s.trim() && s.trim() !== e.text) put({ ...own, text: s.trim() }); }, e.hole ? 'liczy się z bryły' : ''),
         ...(e.hole ? row('Treść', 'zmienia się z bryłą') : []),

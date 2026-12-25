@@ -2,6 +2,7 @@ import type { CommandDef } from '../interaction/command';
 import { DRAW } from './draw';
 import { IMAGES } from './images';
 import { LEADERS } from './leaders';
+import { HOLE_TABLE } from './holeTable';
 import { PARTS } from './parts';
 import { GTOL } from './gtol';
 import { HOLE_EDITS } from './holeEdit';
@@ -12,4 +13,4 @@ import { SOLIDS, SPACE } from './solids';
 import { UNDERLAYS } from './underlay';
 import { VIEWS } from './views';
 
-export const COMMANDS: readonly CommandDef[] = [...DRAW, ...TOLERANCES, ...GTOL, ...LEADERS, ...PARTS, ...IMAGES, ...UNDERLAYS, ...MODIFY, ...SOLIDS, ...HOLES, ...HOLE_EDITS, ...VIEWS, ...VIEW, ...SPACE];
+export const COMMANDS: readonly CommandDef[] = [...DRAW, ...TOLERANCES, ...GTOL, ...LEADERS, ...PARTS, ...IMAGES, ...UNDERLAYS, ...MODIFY, ...SOLIDS, ...HOLES, ...HOLE_EDITS, ...HOLE_TABLE, ...VIEWS, ...VIEW, ...SPACE];

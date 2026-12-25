@@ -10,7 +10,7 @@ import { type Context, boundsOf, curvesOf, strip, transform } from './entity';
 import type { Entity, EntityId, HatchEnt } from './types';
 
 /** Czy obiekt może ograniczać kreskowanie? */
-export const canBound = (e: Entity): boolean => !['text', 'dim', 'leader', 'parts', 'hatch', 'point', 'viewport', 'image'].includes(e.type);
+export const canBound = (e: Entity): boolean => !['text', 'dim', 'leader', 'parts', 'holes', 'hatch', 'point', 'viewport', 'image'].includes(e.type);
 
 interface Outline { loops: Path[]; ids: EntityId[] }
 
@@ -170,6 +170,7 @@ export function relink(tx: Transaction, made: readonly Entity[], ids: ReadonlyMa
       tx.replace(next);
       return next;
     }
+    if (e.type === 'holes' && ids.has(e.view)) { const next = { ...e, view: ids.get(e.view)! }; tx.replace(next); return next; }
     if ((e.type === 'dim' || e.type === 'leader') && e.links) {
       const links = Object.fromEntries(Object.entries(e.links).flatMap(([k, id]) => (ids.has(id) ? [[k, ids.get(id)!]] : [])));
       const { links: _, ...rest } = e;

@@ -13,7 +13,7 @@ import { interiorPoint, loopSources } from '../document/hatch';
 import { layoutFrame, viewportFactor } from '../document/layout';
 import { baseName, picturesOf } from '../document/pictures';
 import { LINE_SPACING } from '../document/strokeFont';
-import { type BlockDef, DEFAULT_LAYER, type DimEnt, type Settings, type Entity, type HatchEnt, type Layout, MODEL, type Units, paperMm, paperUnit, type Shape, type SolidEnt, type ImageEnt, type Picture, type Draft, type LeaderEnt, type PartsEnt } from '../document/types';
+import { type BlockDef, DEFAULT_LAYER, type DimEnt, type Settings, type Entity, type HatchEnt, type HoleTableEnt, type Layout, MODEL, type Units, paperMm, paperUnit, type Shape, type SolidEnt, type ImageEnt, type Picture, type Draft, type LeaderEnt, type PartsEnt } from '../document/types';
 import { HATCHES, LINETYPES } from '../render/patterns';
 import { colorToAci } from './aci';
 import { fromBase64 } from './base64';
@@ -110,7 +110,7 @@ class Writer {
     let n = 1;
     const collect = (list: Iterable<Entity>, ctx: Context) => {
       for (const e of list) {
-        if (e.type === 'parts') { this.markBlock(e, e.p, 'WYKAZ', ctx); continue; }
+        if (e.type === 'parts' || e.type === 'holes') { this.markBlock(e, e.p, e.type === 'parts' ? 'WYKAZ' : 'OTWORY', ctx); continue; }
         const symbol = isMark(e) ? 'CHROPOWATOSC' : isFrame(e) ? 'RAMKA' : isDatum(e) ? 'BAZA' : null;
         if (symbol) { const s = e as LeaderEnt; this.markBlock(s, s.tips[0]!, symbol, ctx); continue; }
         if (e.type !== 'dim') continue;
@@ -164,7 +164,7 @@ class Writer {
   }
 
   /** Wykaz i znak chropowatości idą do pliku jako bloki z linii i tekstów, więc w każdym programie wyglądają tak samo i są jednym obiektem. */
-  private markBlock(e: PartsEnt | LeaderEnt, base: Vec, prefix: string, ctx: Context): void {
+  private markBlock(e: PartsEnt | HoleTableEnt | LeaderEnt, base: Vec, prefix: string, ctx: Context): void {
     let k = 1;
     const taken = (n: string) => [...this.doc.blocks.keys(), ...this.dimBlocks.map((b) => b.name)].some((x) => x.toUpperCase() === n);
     while (taken(`${prefix}_${k}`)) k++;
@@ -175,9 +175,11 @@ class Writer {
   }
   private readonly markNames = new Map<Entity, string>();
 
-  private parts(e: PartsEnt, owner: string): void {
+  private parts(e: PartsEnt | HoleTableEnt, owner: string): void {
     const { id, layer, color, linetype, weight } = e;
     this.entity({ id, layer, color, linetype, weight, type: 'insert', block: this.markNames.get(e)!, p: e.p, sx: 1, sy: 1, rot: 0 }, owner);
+    // Rzuty wracają z DXF jako zwykłe linie, więc tabela otworów nie miałaby za czym iść i zostaje blokiem.
+    if (e.type === 'holes') return;
     const { cols, rows, up, dock, size } = e;
     this.markData({ cols, rows, up, dock, size });
   }
@@ -479,7 +481,7 @@ class Writer {
         for (const p of e.pts) { this.real(10, p.x); this.real(20, p.y); if (p.wide) { this.real(40, p.wide[0]); this.real(41, p.wide[1]); } if (p.bulge) this.real(42, p.bulge); }
         return;
       case 'leader': if (this.markNames.has(e)) this.symbol(e, owner); else this.leader(e, owner, space); return;
-      case 'parts': this.parts(e, owner); return;
+      case 'parts': case 'holes': this.parts(e, owner); return;
       case 'text': {
         const lines = e.text.split('\n');
         if (lines.length > 1 || this.known.has(e.id)) {

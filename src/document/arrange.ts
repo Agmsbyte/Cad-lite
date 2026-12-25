@@ -76,7 +76,7 @@ function itemsOf(doc: Drawing, layout: Layout, was: Before = {}, pending?: Reado
     const map = host && pending?.get(host.view.id);
     if (map) box = boxOf([{ x: box.minX, y: box.minY }, { x: box.maxX, y: box.maxY }].map((p) => map.to(p)));
     // Znak zbiorczy dotyczy całego arkusza, więc nie jedzie z rzutem, na który trafił.
-    const fixed = e.type === 'parts' || e.type === 'viewport' || (isMark(e) && !!e.finish.all);
+    const fixed = e.type === 'parts' || e.type === 'holes' || e.type === 'viewport' || (isMark(e) && !!e.finish.all);
     if (!host && !fixed && doc.isEditable(e)) {
       // Wymiar i odnośnik poznajemy po tym, co wskazują, bo sam opis stoi nieraz daleko od rzutu.
       const [points, reach] = e.type === 'dim' ? [[e.a, e.b], 1] as const : e.type === 'leader' ? [e.tips, 1] as const : [[{ x: (box.minX + box.maxX) / 2, y: (box.minY + box.maxY) / 2 }], NEAR] as const;
@@ -365,7 +365,7 @@ export function refreshArrangement(doc: Drawing, tx: Transaction, changes: reado
   for (const layout of [...doc.layouts.values()]) {
     const sized = layouts.find((c) => c.after?.id === layout.id && c.before && (c.before.width !== layout.width || c.before.height !== layout.height || c.before.frame !== layout.frame));
     const ctx = doc.contextOf(layout.id);
-    const room = (e: Entity | undefined) => (e && (e.type === 'parts' || (isMark(e) && e.finish.dock)) ? boundsOf(e, ctx) : null);
+    const room = (e: Entity | undefined) => (e && (e.type === 'parts' || e.type === 'holes' || (isMark(e) && e.finish.dock)) ? boundsOf(e, ctx) : null);
     const grown = changes.filter((c) => {
       if (c.space !== layout.id || !c.after) return false;
       if (c.after.type === 'view') return c.before?.type === 'view' && (c.before.scale !== c.after.scale || c.before.breaks !== c.after.breaks);

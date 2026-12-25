@@ -9,9 +9,9 @@ import type { Drawing } from '../document/document';
 export const MAGIC = 'cad-lite';
 /** Program nazywał się wcześniej Kreska; jego pliki mają tę samą budowę i nadal się otwierają. */
 const OLD_MAGIC = 'kreska';
-export const VERSION = 12;
+export const VERSION = 13;
 /** Rysunek bez nowszych obiektów zapisuje się w starszej wersji, żeby otwierał się też w starszym programie. */
-const [FLAT_VERSION, SOLID_VERSION, VIEW_VERSION, PICTURE_VERSION, NOTE_VERSION, PARTS_VERSION, FINISH_VERSION, FRAME_VERSION, DETAIL_VERSION, HOLE_VERSION] = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+const [FLAT_VERSION, SOLID_VERSION, VIEW_VERSION, PICTURE_VERSION, NOTE_VERSION, PARTS_VERSION, FINISH_VERSION, FRAME_VERSION, DETAIL_VERSION, HOLE_VERSION, BREAK_VERSION] = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 export const EXTENSION = '.cadlite';
 
 export interface DrawingData { settings: Settings; layers: Layer[]; blocks: BlockDef[]; entities: Entity[]; layouts: Sheet[]; linetypes: Linetype[]; projections?: [EntityId, Projection, true?][] }
@@ -41,6 +41,8 @@ const migrations: Record<number, (raw: Raw) => Raw> = {
   10: (raw) => raw,
   // Wersja 12 dodała widoki przerwane.
   11: (raw) => raw,
+  // Wersja 13 dodała tabele otworów.
+  12: (raw) => raw,
 };
 
 export function snapshot(doc: Drawing): DrawingData {
@@ -79,7 +81,7 @@ export function save(doc: Drawing): string {
   };
   const any = (test: (e: Entity) => boolean) => [data.entities, ...data.blocks.map((b) => b.entities), ...(data.layouts ?? []).map((l) => l.entities)].some((l) => l.some(test));
   const has = (type: Entity['type']) => any((e) => e.type === type);
-  const version = any((e) => (e.type === 'view' && !!e.breaks) || (e.type === 'dim' && !!e.skip)) ? VERSION : [...shapes.keys()].some((s) => s.features) || any((e) => e.type === 'leader' && !!e.hole) ? HOLE_VERSION : any((e) => e.type === 'view' && !!e.detail) ? DETAIL_VERSION : any((e) => e.type === 'leader' && (e.look === 'frame' || e.look === 'datum')) ? FRAME_VERSION : any((e) => (e.type === 'dim' && !!e.tol) || (e.type === 'leader' && e.look === 'finish')) ? FINISH_VERSION : has('parts') ? PARTS_VERSION : has('leader') ? NOTE_VERSION : pictures.size ? PICTURE_VERSION : data.projections ? VIEW_VERSION : shapes.size ? SOLID_VERSION : FLAT_VERSION;
+  const version = has('holes') ? VERSION : any((e) => (e.type === 'view' && !!e.breaks) || (e.type === 'dim' && !!e.skip)) ? BREAK_VERSION : [...shapes.keys()].some((s) => s.features) || any((e) => e.type === 'leader' && !!e.hole) ? HOLE_VERSION : any((e) => e.type === 'view' && !!e.detail) ? DETAIL_VERSION : any((e) => e.type === 'leader' && (e.look === 'frame' || e.look === 'datum')) ? FRAME_VERSION : any((e) => (e.type === 'dim' && !!e.tol) || (e.type === 'leader' && e.look === 'finish')) ? FINISH_VERSION : has('parts') ? PARTS_VERSION : has('leader') ? NOTE_VERSION : pictures.size ? PICTURE_VERSION : data.projections ? VIEW_VERSION : shapes.size ? SOLID_VERSION : FLAT_VERSION;
   return JSON.stringify({
     format: MAGIC, version, ...(shapes.size || pictures.size ? packed : data),
     ...(shapes.size && { shapes: [...shapes.keys()] }), ...(pictures.size && { pictures: [...pictures.keys()] }),
@@ -183,6 +185,9 @@ const SHAPE: Record<Entity['type'], (e: Raw) => boolean> = {
   parts: (e) => isVec(e['p']) && typeof e['up'] === 'boolean' && (e['dock'] === undefined || e['dock'] === true) && (e['size'] === undefined || (num(e['size']) && (e['size'] as number) > 0))
     && Array.isArray(e['cols']) && e['cols'].length > 2 && e['cols'].every((c: Raw) => !!c && typeof c['title'] === 'string' && num(c['w']) && (c['w'] as number) > 3 && (c['ha'] === undefined || c['ha'] === 'center'))
     && Array.isArray(e['rows']) && e['rows'].every((r: unknown) => Array.isArray(r) && r.length === (e['cols'] as unknown[]).length && r.every((c) => typeof c === 'string')),
+  holes: (e) => isVec(e['p']) && isVec(e['zero']) && num(e['view']) && (e['corner'] === undefined || e['corner'] === true) && (e['size'] === undefined || (num(e['size']) && (e['size'] as number) > 0))
+    && (e['split'] === undefined || (Number.isInteger(e['split']) && (e['split'] as number) > 0)) && Array.isArray(e['rows']) && e['rows'].every((r: Raw) => !!r && /^[A-Z]+\d+$/.test(String(r['name'])) && typeof r['name'] === 'string' && typeof r['text'] === 'string'
+      && num(r['x']) && num(r['y']) && num(r['r']) && Array.isArray(r['of']) && r['of'].every((k: unknown) => Array.isArray(k) && k.length === 2 && k.every(num))),
   view: (e) => isVec(e['p']) && isVec(e['o']) && num((e['o'] as Raw)['z']) && num(e['scale']) && (e['scale'] as number) > 0 && Object.hasOwn(LOOKS, e['look'] as string)
     && (e['sources'] === null || (Array.isArray(e['sources']) && e['sources'].every(num))) && typeof e['hidden'] === 'boolean' && typeof e['axes'] === 'boolean' && (e['section'] === undefined || isSection(e['section'])) && (e['detail'] === undefined || isDetail(e['detail'])) && (e['tear'] === undefined || e['tear'] === 'zigzag')
     && (e['breaks'] === undefined || (Array.isArray(e['breaks']) && e['breaks'].every((z: Raw) => !!z && ['x', 'y'].includes(z['axis'] as string) && num(z['a']) && num(z['b']) && (z['a'] as number) < (z['b'] as number)))),

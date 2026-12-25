@@ -5,6 +5,8 @@ import { scaling, translation } from '../geometry/mat';
 import { arcFrom3, bulgeOf, pathCurves, pointAt } from '../geometry/curves';
 import { GAP } from '../document/breaks';
 import { centred, detailCircle } from '../document/detail';
+import { fromZero, viewOf, zeroMark } from '../document/holeTable';
+import { hiddenOn } from '../document/projection';
 import type { Drawing } from '../document/document';
 import { isMark, settle, stands, undocked } from '../document/finish';
 import { isDatum, isFrame, settleDatum } from '../document/gtol';
@@ -143,6 +145,11 @@ export function gripsOf(e: Entity, factor = 1, s?: Settings, doc?: Drawing): Gri
         { p: polar(ring.c, Math.PI * 1.75, ring.r), shape: 'point', move: (to) => ({ ...e, detail: { ...detail, r: (detail.r * size(to)) / ring.r } }), preview: (to) => [{ type: 'circle', c: ring.c, r: size(to) }], noSnap: true }];
     }
     case 'parts': return [shift(e.p)];
+    case 'holes': {
+      const view = doc && viewOf(doc, e);
+      const map = view && doc.views.map(view);
+      return [shift(e.p), ...(map && !hiddenOn(map, e.zero) ? [{ p: map.toPaper(e.zero), shape: 'point' as const, move: (to: Vec) => fromZero(doc, e, map.toPlane(to)), preview: (to: Vec) => zeroMark(to).drafts }] : [])];
+    }
     case 'leader': if (isMark(e)) {
       const tip = e.tips[0]!;
       const still = stands(e);

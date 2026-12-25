@@ -204,6 +204,32 @@ export interface PartsEnt extends Common {
   readonly size?: number;
 }
 
+/** Wiersz tabeli otworów. */
+export interface HoleRow {
+  /** Oznaczenie, np. A1: litera to rodzaj otworu. */
+  readonly name: string;
+  /** Środek od punktu zerowego i największy widoczny promień, w jednostkach modelu. */
+  readonly x: number; readonly y: number; readonly r: number;
+  readonly text: string;
+  /** Otwory, które opisuje wiersz: obiekt i numer otworu w bryle. */
+  readonly of: readonly (readonly [EntityId, number])[];
+}
+/** Tabela otworów widocznych na rzucie; zmienia się razem z bryłą. */
+export interface HoleTableEnt extends Common {
+  readonly type: 'holes';
+  /** Lewy górny róg. */
+  readonly p: Vec;
+  readonly view: EntityId;
+  /** Punkt zerowy na płaszczyźnie rzutu, w jednostkach modelu. */
+  readonly zero: Vec;
+  /** Punktem zerowym jest zawsze lewy dolny róg rzutu. */
+  readonly corner?: true;
+  readonly rows: readonly HoleRow[];
+  /** Po ilu wierszach zaczyna się następna kolumna tabeli; brak = jedna. */
+  readonly split?: number;
+  readonly size?: number;
+}
+
 /** Dane obrazu, wspólne dla kopii; plik zapisuje je raz. */
 export interface Picture {
   readonly name: string; readonly mime: 'image/png' | 'image/jpeg';
@@ -267,7 +293,7 @@ export interface ViewBreak { readonly axis: 'x' | 'y'; readonly a: number; reado
 
 export type Entity =
   | LineEnt | PolylineEnt | CircleEnt | ArcEnt | EllipseEnt | PointEnt
-  | TextEnt | HatchEnt | DimEnt | InsertEnt | ViewportEnt | SolidEnt | ViewEnt | ImageEnt | LeaderEnt | PartsEnt;
+  | TextEnt | HatchEnt | DimEnt | InsertEnt | ViewportEnt | SolidEnt | ViewEnt | ImageEnt | LeaderEnt | PartsEnt | HoleTableEnt;
 export type EntityType = Entity['type'];
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
