@@ -3,12 +3,14 @@ import { arcCurve, imageCorners, transform, viewportCorners } from '../document/
 import { box3 } from '../document/solid';
 import { scaling, translation } from '../geometry/mat';
 import { arcFrom3, bulgeOf, pathCurves, pointAt } from '../geometry/curves';
+import { centred, detailCircle } from '../document/detail';
+import type { Drawing } from '../document/document';
 import { isMark, settle, stands, undocked } from '../document/finish';
 import { isDatum, isFrame, settleDatum } from '../document/gtol';
-import { type Entity, type Settings, type ViewportEnt, paperUnit } from '../document/types';
+import { type Draft, type Entity, type Settings, type ViewportEnt, paperUnit } from '../document/types';
 
 /** Uchwyt: punkt na obiekcie i przepis, jak zmienia go przeciągnięcie. */
-export interface Grip { p: Vec; move: (to: Vec) => Entity; shape: 'point' | 'side' }
+export interface Grip { p: Vec; move: (to: Vec) => Entity; shape: 'point' | 'side'; /** Co pokazać przy przeciąganiu poza samym obiektem. */ preview?: (to: Vec) => Draft[]; /** Wielkość ustawiana na oko: bez przyciągania. */ noSnap?: true }
 
 /** Okno między narożnikami a i b. Środek widoku przesuwa się tak, żeby zawartość została w tym samym miejscu kartki. */
 export function resizeViewport(e: ViewportEnt, a: Vec, b: Vec, factor = 1): ViewportEnt {
@@ -18,7 +20,7 @@ export function resizeViewport(e: ViewportEnt, a: Vec, b: Vec, factor = 1): View
 }
 
 /** factor = ile mm papieru ma jednostka modelu; potrzebny tylko rzutom. s przydaje się znakom chropowatości, których wielkość zależy od skali opisu. */
-export function gripsOf(e: Entity, factor = 1, s?: Settings): Grip[] {
+export function gripsOf(e: Entity, factor = 1, s?: Settings, doc?: Drawing): Grip[] {
   const shift = (from: Vec): Grip => ({ p: from, shape: 'point', move: (to) => transform(e, translation(sub(to, from))) });
   switch (e.type) {
     case 'line': return [
@@ -113,7 +115,17 @@ export function gripsOf(e: Entity, factor = 1, s?: Settings): Grip[] {
         p, shape: 'point', move: (to) => resizeViewport(e, viewportCorners(e)[(i + 2) % 4]!, to, factor),
       })),
     ];
-    case 'point': case 'text': case 'insert': case 'view': return [shift(e.p)];
+    case 'point': case 'text': case 'insert': return [shift(e.p)];
+    case 'view': {
+      const ring = doc && detailCircle(doc, e);
+      if (!ring || !e.detail) return [shift(e.p)];
+      // Środek i brzeg kółka na rzucie, z którego szczegół jest wycięty.
+      const size = (to: Vec) => Math.max(dist(to, ring.c), 0.5);
+      const { detail } = e;
+      return [shift(e.p),
+        { p: ring.c, shape: 'point', move: (to) => centred(doc, e, to), preview: (to) => [{ type: 'circle', c: to, r: ring.r }] },
+        { p: polar(ring.c, Math.PI * 1.75, ring.r), shape: 'point', move: (to) => ({ ...e, detail: { ...detail, r: (detail.r * size(to)) / ring.r } }), preview: (to) => [{ type: 'circle', c: ring.c, r: size(to) }], noSnap: true }];
+    }
     case 'parts': return [shift(e.p)];
     case 'leader': if (isMark(e)) {
       const tip = e.tips[0]!;

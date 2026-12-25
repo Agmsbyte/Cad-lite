@@ -180,7 +180,7 @@ export const linked = <T extends Pick<DimEnt, 'kind' | 'a' | 'b' | 'c'>>(doc: Dr
 
 /** Rzut przesunięty lub przeskalowany bez zmiany tego, co pokazuje, przenosi punkty dokładnie. */
 export function viewShift(old: ViewState, now: ViewState): Mat | null {
-  const same = old.from === now.from && JSON.stringify([frameOf(old.e), old.e.o]) === JSON.stringify([frameOf(now.e), now.e.o]);
+  const same = old.from === now.from && JSON.stringify(frameOf(old.e)) === JSON.stringify(frameOf(now.e));
   return same ? compose(viewMatrix(now.e, now.mm), inverse(viewMatrix(old.e, old.mm))) : null;
 }
 
@@ -291,7 +291,7 @@ export function refreshDims(doc: Drawing, tx: Transaction, changes: readonly Ent
 export function followView(d: DimEnt, view: EntityId, old: ViewState, now: ViewState): { dim: DimEnt; lost: boolean } {
   const factor = now.e.scale / now.mm;
   const shift = viewShift(old, now);
-  const flat = (s: ViewState) => [...s.lines.visible, ...s.lines.hidden];
+  const flat = (s: ViewState) => s.lines.whole ?? [...s.lines.visible, ...s.lines.hidden];
   const [c0, c1] = [flat(old), flat(now)];
   const [h0, h1] = [pointsOf(c0), pointsOf(c1)];
   if (isRound(d)) {

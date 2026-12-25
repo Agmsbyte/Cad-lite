@@ -272,3 +272,28 @@ describe('siatka i pliki', () => {
   }, 60000);
 });
 const b3 = shift3(5, 5, 5);
+
+describe('gładkie połączenia ścian', () => {
+  const cylinder = (r: number, h: number) => runJob(oc, { op: 'cylinder', r, h }).shapes![0]!.brep!;
+  const long = (a: Placed[]) => runJob(oc, { op: 'project', a, frame: LOOKS.iso }).projection!.visible.filter((c) => c.t === 'seg' && Math.hypot(c.a.x - c.b.x, c.a.y - c.b.y) > 5);
+
+  it('walec złożony z dwóch nie ma na rzucie kreski w miejscu szwu', () => {
+    const plain = runJob(oc, { op: 'cylinder', r: 30, h: 40 }).shapes![0]!;
+    expect(long([{ brep: plain.brep!, m: I3 }])).toHaveLength(2);
+    for (const z of [10, 20, 25]) {
+      const u = runJob(oc, { op: 'union', a: [{ brep: cylinder(30, 40), m: shift3(0, 0, z) }], b: [{ brep: cylinder(30, 25), m: I3 }] }).shapes![0]!;
+      expect([z, long([{ brep: u.brep!, m: I3 }]).length]).toEqual([z, 2]);
+      // W widoku 3D też zostają same dwa okręgi, tak jak w zwykłym walcu.
+      expect([z, u.edges.length]).toEqual([z, plain.edges.length]);
+    }
+  });
+
+  it('ostre krawędzie zostają', () => {
+    const u = runJob(oc, { op: 'union', a: [{ brep: cylinder(30, 40), m: I3 }], b: [{ brep: cylinder(18, 90), m: I3 }] }).shapes![0]!;
+    const p = runJob(oc, { op: 'project', a: [{ brep: u.brep!, m: I3 }], frame: LOOKS.front }).projection!;
+    // Podstawa, stopień i wierzch poziomo, a dwa boki czopa i dwa podstawy pionowo.
+    const flat = p.visible.filter((c) => c.t === 'seg' && Math.abs(c.a.y - c.b.y) < 1e-6).map((c) => (c.t === 'seg' ? c.a.y : 0));
+    expect([...new Set(flat.map((y) => Math.round(y)))].sort((a, b) => a - b)).toEqual([0, 40, 90]);
+    expect(p.visible.filter((c) => c.t === 'seg' && Math.abs(c.a.x - c.b.x) < 1e-6)).toHaveLength(4);
+  });
+});

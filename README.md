@@ -29,6 +29,7 @@ Folder `pdf` to czytnik pdf.js (3 MB, na początek pobiera się ok. 0,6 MB po ko
 | Rzuty brył | komplet w układzie europejskim na nowym arkuszu, krawędzie niewidoczne, osie, izometria, przekroje z kreskowaniem i oznaczeniem A–A, wymiary w prawdziwym rozmiarze; rzuty zmieniają się razem z bryłą i same robią sobie miejsce, gdy urośnie bryła albo wykaz lub zmieni się format |
 | Arkusze | kartki A4–A0 z ramką i tabelką, rzuty w różnych skalach, warstwy osobno w każdym rzucie, rysowanie na papierze |
 | Precyzja | przyciąganie do 9 rodzajów punktów, ortho, śledzenie biegunowe, siatka, współrzędne z klawiatury |
+| Szczegóły | koło wycięte z rzutu albo przekroju i pokazane obok w większej skali, z kółkiem i literą na rzucie; wymiary pokazują prawdziwy rozmiar, a kółko idzie za powiększanym miejscem |
 | Odnośniki | strzałka lub kropka, linia i półka z opisem; kilka strzałek do jednego opisu, numery pozycji w kółkach liczone po kolei; skojarzone z obiektami i rzutami |
 | Tolerancje | pasowania ISO 286 do 500 mm z odchyłkami liczonymi z tabel normy (`H7`, `js6`, `H7/g6`), odchyłki `±0,1` i `+0,2 -0,1`, wymiary graniczne i pomocnicze; do DXF idą jako tolerancje wymiaru |
 | Tolerancje geometryczne | ramki ISO 1101 z 14 rodzajami tolerancji, warunkami Ⓜ Ⓛ Ⓟ Ⓕ i kilkoma wierszami, wybierane w oknie z podglądem; strzałka pada prostopadle na krawędź i idzie za nią; bazy z kolejnymi literami, a zmiana litery poprawia ramki |
@@ -66,6 +67,7 @@ Zasady, których warto pilnować:
 - Wykaz części (`parts`) aktualizuje transakcja (`refreshParts` w `src/document/parts.ts`), więc kółko i wiersz cofają się razem. Program nigdy sam nie kasuje wpisanych danych.
 - Tabele pasowań (`src/document/fits.ts`) są przepisane z ISO 286-1, a nie liczone ze wzorów. Porównano je z czterema innymi zestawieniami, a różnice wyjaśniono szerokością pola. Pasowanie liczy się z wymiaru pokazanego na rysunku, żeby szum współrzędnych nie zmieniał przedziału.
 - Znak chropowatości, ramka tolerancji i baza są odnośnikami (`leader`) o innym wyglądzie (`src/document/finish.ts`, `src/document/gtol.ts`), więc śledzenie krawędzi, kopiowanie i cofanie ma wspólne. Przy śledzeniu rzutów liczy się tylko położenie: silnik 3D oddaje krawędzie za każdym razem w innej kolejności.
+- Szczegół (`detail` w rzucie, `src/document/detail.ts`) korzysta z linii policzonych dla rzutu i tylko je przycina (`src/geometry/disc.ts`). Po zmianie bryły szuka przesunięcia, przy którym najwięcej narożników z koła trafia na takie same narożniki.
 - Rozsuwanie rzutów (`src/document/arrange.ts`) traktuje rzut z wymiarami i dopiskami jako całość, a rzuty w jednej osi jako jedną zmienną. Szuka układu o najmniejszym ruchu. Kolizje sprzed zmiany zostawia, bo ktoś mógł je ustawić celowo.
 - `src/io/pdfRead.ts` wykonuje operatory strony, które podaje pdf.js, i zapisuje je jako obiekty: krzywe zamienia na łuki, cienkie pola na linie, przycięcia i desenie na gotową geometrię. Nie zna przeglądarki, więc testy uruchamiają go w Node. Czytnik działa w osobnym wątku, który można przerwać (`src/ui/pdfClient.ts`).
 - Podkład jest zwykłym blokiem. Przyciąganie i wskazywanie w dużych blokach korzysta z indeksu (`src/document/blockIndex.ts`), więc 100 tysięcy linii nie spowalnia myszy.
@@ -95,6 +97,7 @@ python scripts/check_dxf.py out/kontrola.dxf out/arkusz.png Kontrola
 - Brak DWG, więzów, xref i skryptów.
 - W 3D nie ma jeszcze rysowania na dowolnej ścianie ani historii operacji: promienia gotowego zaokrąglenia nie da się zmienić, trzeba cofnąć i zrobić nowe.
 - Zaokrąglenie ma stały promień, a faza jest równa z obu stron krawędzi. Krawędzie brył w bloku zmienia się w edycji bloku. W rzucie modelu bryła jest obrysem widzianym z góry; rzuty z ukrytymi liniami daje komenda RZUTY.
+- Szczegół ma zawsze kształt koła i nie da się go wyciąć z innego szczegółu ani z rzutu modelu 2D.
 - Rozsuwanie nie zmienia samo skali: gdy brakuje miejsca, mówi o tym, a mniejszą skalę dobiera komenda `ROZSUN`. Nie przestawia też rzutów na inną stronę ani na drugi arkusz.
 - Rzuty brył nie pokazują linii przenikania brył, których nie połączono.
 - Przekrój tnie całą bryłę jedną płaszczyzną: nie ma przekrojów stopniowych, półprzekrojów ani wyrwań. Kreskuje wszystkie przecięte części, także śruby i żebra. Przekroju nie poprowadzi się przez inny przekrój ani przez izometrię. Siatki z DXF są w nich pomijane.

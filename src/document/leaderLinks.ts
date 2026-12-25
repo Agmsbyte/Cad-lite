@@ -243,7 +243,7 @@ export function refreshLeaders(doc: Drawing, tx: Transaction, changes: readonly 
 /** Odnośnik po przeliczeniu rzutu; lost = wskazanego miejsca już nie ma i strzałka stoi tam, gdzie stała. */
 export function followLeader(e: LeaderEnt, view: EntityId, old: ViewState, now: ViewState): { dim: LeaderEnt; lost: boolean } {
   const shift = viewShift(old, now);
-  const look = ({ lines }: ViewState): Look => { const curves = [...lines.visible, ...lines.hidden]; return { hits: pointsOf(curves), curves, box: lines.body ?? boxOf([]) }; };
+  const look = ({ lines }: ViewState): Look => { const curves = lines.whole ?? [...lines.visible, ...lines.hidden]; return { hits: pointsOf(curves), curves, box: lines.body ?? boxOf([]) }; };
   const [a, b] = shift ? [null, null] : [look(old), look(now)];
   const to = new Map<number, Vec>();
   let edge: Vec | null = null;

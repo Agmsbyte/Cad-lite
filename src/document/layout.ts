@@ -79,7 +79,7 @@ export function mainScale(doc: Drawing, layout: number): number | null {
   const list = viewportsOf(doc, layout);
   if (list.length) return list.reduce((a, b) => (b.w * b.h > a.w * a.h ? b : a)).scale;
   const views = [...doc.entitiesOf(layout).values()].filter((e): e is ViewEnt => e.type === 'view').sort((a, b) => a.id - b.id);
-  return (views.find((e) => e.look !== 'iso') ?? views[0])?.scale ?? null;
+  return (views.find((e) => e.look !== 'iso' && !e.detail) ?? views.find((e) => !e.detail) ?? views[0])?.scale ?? null;
 }
 
 // ── Arkusze ─────────────────────────────────────────────────────────────────

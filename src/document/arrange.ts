@@ -35,6 +35,9 @@ interface Item {
   notes: readonly Entity[];
 }
 
+/** Rzuty, które stoją we wspólnych osiach; izometria i szczegół mogą stać gdziekolwiek. */
+const inLine = (e: ViewEnt): boolean => e.look !== 'iso' && !e.detail;
+
 /** Stan sprzed zmiany: pozwala odróżnić nową kolizję od układu, który ktoś celowo ustawił. */
 export interface Before { layout?: Layout; /** Zmiana skali rzutów, za którą powiązane opisy pójdą dopiero przy zatwierdzaniu. */ pending?: ReadonlyMap<EntityId, Mat>; lines?: ReadonlyMap<EntityId, ViewLines>; entities?: ReadonlyMap<EntityId, Entity | undefined> }
 
@@ -179,7 +182,7 @@ function place(items: readonly Item[], area: BBox, gap: number, allowed: Readonl
   const [xs, ys]: [number[], number[]] = [[], []];
   const key = (list: number[], same: (e: ViewEnt) => boolean) => items.forEach((it, i) => {
     const e = it.view;
-    const old = e && e.look !== 'iso' ? items.findIndex((o, j) => j < i && !!o.view && o.view.look !== 'iso' && same(e) && Math.abs(list === xs ? o.view.p.x - e.p.x : o.view.p.y - e.p.y) < 1e-6) : -1;
+    const old = e && inLine(e) ? items.findIndex((o, j) => j < i && !!o.view && inLine(o.view) && same(e) && Math.abs(list === xs ? o.view.p.x - e.p.x : o.view.p.y - e.p.y) < 1e-6) : -1;
     list.push(!e ? -1 : old >= 0 ? list[old]! : i);
   });
   key(xs, () => true);
@@ -314,7 +317,7 @@ export function shrink(doc: Drawing, tx: Transaction, layout: Layout): number | 
   const items = itemsOf(doc, layout);
   const area = areaOf(layout);
   const ctx = doc.contextOf(layout.id);
-  const main = items.find((i) => i.view && i.view.look !== 'iso')?.view ?? items.find((i) => i.view)?.view;
+  const main = items.find((i) => i.view && inLine(i.view))?.view ?? items.find((i) => i.view)?.view;
   if (!main) return null;
   const step = (scale: number, k: number) => SCALES.find((s) => s >= scale * k * 0.9999) ?? scale * k;
   for (const scale of SCALES.filter((s) => s > main.scale)) {
@@ -344,7 +347,7 @@ export function shrink(doc: Drawing, tx: Transaction, layout: Layout): number | 
 
 export const SPREAD = 'Rozsunięto rzuty, żeby na nic nie zachodziły';
 export const noRoom = (doc: Drawing, l: Layout): string => {
-  const scale = [...doc.entitiesOf(l.id).values()].find((e): e is ViewEnt => e.type === 'view' && e.look !== 'iso')?.scale;
+  const scale = [...doc.entitiesOf(l.id).values()].find((e): e is ViewEnt => e.type === 'view' && inLine(e))?.scale;
   return `Rzuty nie mieszczą się na arkuszu „${l.name}”${scale ? ` w skali ${scaleLabel(scale)}` : ''}. Wybierz większy format albo wpisz ROZSUN, a dobiorę mniejszą skalę`;
 };
 

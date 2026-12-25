@@ -1,5 +1,6 @@
 import { type BBox, emptyBox, inflate, union } from '../geometry/bbox';
-import { type Curve, type Seg, curveBox, lengthOf, seg } from '../geometry/curves';
+import { type Curve, type Seg, arc, curveBox, lengthOf, seg } from '../geometry/curves';
+import { clipCurve, clipLoops } from '../geometry/disc';
 import { type Mat, apply, compose, scaling, translation } from '../geometry/mat';
 import { type Mat3D, isSimilarity3 } from '../geometry/mat3d';
 import { chains } from '../geometry/tidy';
@@ -19,6 +20,8 @@ export interface ViewLines {
   readonly marks: readonly Curve[];
   /** Sam rzut oraz rzut razem z oznaczeniami i podpisem. */
   readonly body: BBox; readonly box: BBox;
+  /** Linie szczegółu przed przycięciem do koła. */
+  readonly whole?: readonly Curve[];
 }
 
 /** Wygląd oznaczenia przekroju w milimetrach papieru, według ISO 128. */
@@ -90,17 +93,21 @@ export class Projections {
     return [...layouts].flatMap((id) => [...this.doc.entitiesOf(id).values()].filter((e): e is ViewEnt => e.type === 'view' && !this.current(e)));
   }
 
-  /** Przekroje poprowadzone przez dany rzut. */
+  /** Przekroje poprowadzone przez dany rzut i szczegóły z niego wycięte. */
   cutters(id: EntityId): readonly ViewEnt[] {
     if (!this.family) {
       this.family = new Map();
-      for (const l of this.doc.layouts.keys()) for (const e of this.doc.entitiesOf(l).values()) if (e.type === 'view' && e.section) this.family.set(e.section.parent, [...(this.family.get(e.section.parent) ?? []), e]);
+      for (const l of this.doc.layouts.keys()) for (const e of this.doc.entitiesOf(l).values()) {
+        const on = e.type === 'view' ? (e.detail ?? e.section)?.parent : undefined;
+        if (on !== undefined) this.family.set(on, [...(this.family.get(on) ?? []), e as ViewEnt]);
+      }
     }
     return this.family.get(id) ?? NONE;
   }
   parent(e: ViewEnt): ViewEnt | null {
-    if (!e.section) return null;
-    for (const l of this.doc.layouts.keys()) { const p = this.doc.entitiesOf(l).get(e.section.parent); if (p?.type === 'view') return p; }
+    const on = (e.detail ?? e.section)?.parent;
+    if (on === undefined) return null;
+    for (const l of this.doc.layouts.keys()) { const p = this.doc.entitiesOf(l).get(on); if (p?.type === 'view') return p; }
     return null;
   }
 
@@ -112,7 +119,7 @@ export class Projections {
     const cutters = this.cutters(e.id);
     const parent = this.parent(e);
     // Skala przy podpisie jest potrzebna tylko wtedy, gdy różni się od rzutu macierzystego.
-    const tag = e.section ? `${e.section.name}–${e.section.name}${parent && parent.scale !== e.scale ? ` (${scaleText(e.scale)})` : ''}` : '';
+    const tag = e.detail ? `${e.detail.name} (${scaleText(e.scale)})` : e.section ? `${e.section.name}–${e.section.name}${parent && parent.scale !== e.scale ? ` (${scaleText(e.scale)})` : ''}` : '';
     const old = this.made.get(e);
     if (old && old.from === from && old.mm === mm && old.tag === tag && old.cutters.length === cutters.length && old.cutters.every((c, i) => c === cutters[i])) return old;
     const made = { from, mm, tag, cutters, ...assemble(e, from, mm, tag, cutters) };
@@ -155,17 +162,20 @@ function assemble(e: ViewEnt, from: Projection | null, mm: number, tag: string, 
     return { lines: { visible: [], hidden: [], axes: [], marks: [], body: box, box }, drafts: [text(e.p, from ? 'Brak brył w rzucie' : 'Rzut w przygotowaniu', 3.5)] };
   }
   const m = viewMatrix(e, mm);
+  const R = e.detail ? e.detail.r * viewFactor(e, mm) : 0;
+  const cut = (list: readonly Curve[]) => (R ? list.flatMap((c) => clipCurve(c, e.p, R)) : list);
   const move = (list: readonly Curve[]) => list.flatMap((c) => transformCurve(c, m, 0.01));
   const longer = (c: Curve): Curve => {
     if (c.t !== 'seg' || !(lengthOf(c) > 0)) return c;
     const u = mul(norm(sub(c.b, c.a)), AXIS_OVER);
     return seg(sub(c.a, u), add(c.b, u));
   };
-  const visible = move(from.visible);
-  const hidden = e.hidden ? move(from.hidden) : [];
-  const axes = e.axes ? move(from.axes).map(longer) : [];
+  const [all, dashed] = [move(from.visible), e.hidden ? move(from.hidden) : []];
+  const [visible, hidden] = [cut(all), cut(dashed)];
+  const axes = e.axes ? cut(move(from.axes).map(longer)) : [];
+  const rim = R ? arc(e.p, R, 0, 2 * Math.PI) : null;
   const boxed = (b: BBox, list: readonly Curve[]) => list.reduce((x, c) => union(x, curveBox(c)), b);
-  const body = boxed(emptyBox(), visible);
+  const body = rim ? curveBox(rim) : boxed(emptyBox(), visible);
 
   const joined = (list: readonly Curve[]): Draft[] => [
     ...list.filter((c) => c.t === 'arc').map(curveToDraft),
@@ -174,19 +184,21 @@ function assemble(e: ViewEnt, from: Projection | null, mm: number, tag: string, 
   ];
   // Grubości według rysunku technicznego: zarys z warstwy, a kreskowanie, krawędzie niewidoczne i osie cienkie.
   const drafts: Draft[] = [
-    ...(from.cuts ?? []).map((c): Draft => ({
-      type: 'hatch', pattern: 'ANSI31', scale: 1, angle: c.part % 2 ? Math.PI / 2 : 0, weight: 0.18,
-      loops: c.loops.map((l) => ({ closed: true, pts: l.pts.map((p) => ({ ...apply(m, p), ...(p.bulge && { bulge: p.bulge }) })) })),
-    })),
+    ...(from.cuts ?? []).flatMap((c): Draft[] => {
+      const loops = c.loops.map((l) => ({ closed: true, pts: l.pts.map((p) => ({ ...apply(m, p), ...(p.bulge && { bulge: p.bulge }) })) }));
+      const seen = R ? clipLoops(loops, e.p, R) : loops;
+      return seen.length ? [{ type: 'hatch', pattern: 'ANSI31', scale: 1, angle: c.part % 2 ? Math.PI / 2 : 0, weight: 0.18, loops: seen }] : [];
+    }),
     ...axes.map((c): Draft => ({ ...curveToDraft(c), linetype: 'CENTER', weight: 0.18 })),
     ...joined(hidden).map((d): Draft => ({ ...d, linetype: 'HIDDEN', weight: 0.25 })),
     ...joined(visible),
+    ...(rim ? [{ ...curveToDraft(rim), weight: 0.25 }] : []),
   ];
 
   let box = boxed(boxed(body, hidden), axes);
-  const marks: Curve[] = [];
+  const marks: Curve[] = rim ? [rim] : [];
   for (const c of cutters) {
-    const mark = sectionMark(e, c, mm, body);
+    const mark = c.detail ? detailMark(e, c, mm, body) : sectionMark(e, c, mm, body);
     if (!mark) continue;
     marks.push(...mark.curves);
     drafts.push(...mark.drafts);
@@ -198,7 +210,18 @@ function assemble(e: ViewEnt, from: Projection | null, mm: number, tag: string, 
     const w = (textWidth(tag) * MARK.letter) / 2;
     box = union(box, { minX: at.x - w, maxX: at.x + w, minY: at.y, maxY: at.y + MARK.letter * 1.2 });
   }
-  return { lines: { visible, hidden, axes, marks, body, box }, drafts };
+  return { lines: { visible, hidden, axes, marks, body, box, ...(rim && { whole: [...all, ...dashed] }) }, drafts };
+}
+
+/** Szczegół na rzucie: cienkie kółko i litera po zewnętrznej stronie. */
+function detailMark(on: ViewEnt, cut: ViewEnt, mm: number, body: BBox): { curves: Curve[]; drafts: Draft[] } {
+  const c = apply(viewMatrix(on, mm), project(frameOf(on), cut.o));
+  const r = cut.detail!.r * viewFactor(on, mm);
+  const away = sub(c, v((body.minX + body.maxX) / 2, (body.minY + body.maxY) / 2));
+  // Litera staje po skosie, w ćwiartce oddalonej od środka rzutu, żeby nie zasłaniała sąsiednich krawędzi.
+  const u = mul(v(away.x < -0.5 ? -1 : 1, away.y < -0.5 ? -1 : 1), Math.SQRT1_2);
+  const ring = arc(c, r, 0, 2 * Math.PI);
+  return { curves: [ring], drafts: [{ ...curveToDraft(ring), weight: 0.25 }, { type: 'text', p: add(c, mul(u, r + MARK.letter * 0.85)), text: cut.detail!.name, h: MARK.letter, rot: 0, ha: 'center', va: 'middle', weight: 0.5 }] };
 }
 
 /** Linia przekroju na rzucie: cienka punktowa z grubymi końcami, strzałki w kierunku patrzenia i litery. */

@@ -9,9 +9,9 @@ import type { Drawing } from '../document/document';
 export const MAGIC = 'cad-lite';
 /** Program nazywał się wcześniej Kreska; jego pliki mają tę samą budowę i nadal się otwierają. */
 const OLD_MAGIC = 'kreska';
-export const VERSION = 9;
+export const VERSION = 10;
 /** Rysunek bez nowszych obiektów zapisuje się w starszej wersji, żeby otwierał się też w starszym programie. */
-const [FLAT_VERSION, SOLID_VERSION, VIEW_VERSION, PICTURE_VERSION, NOTE_VERSION, PARTS_VERSION, FINISH_VERSION] = [2, 3, 4, 5, 6, 7, 8];
+const [FLAT_VERSION, SOLID_VERSION, VIEW_VERSION, PICTURE_VERSION, NOTE_VERSION, PARTS_VERSION, FINISH_VERSION, FRAME_VERSION] = [2, 3, 4, 5, 6, 7, 8, 9];
 export const EXTENSION = '.cadlite';
 
 export interface DrawingData { settings: Settings; layers: Layer[]; blocks: BlockDef[]; entities: Entity[]; layouts: Sheet[]; linetypes: Linetype[]; projections?: [EntityId, Projection, true?][] }
@@ -35,14 +35,20 @@ const migrations: Record<number, (raw: Raw) => Raw> = {
   7: (raw) => raw,
   // Wersja 9 dodała ramki tolerancji geometrycznych i bazy.
   8: (raw) => raw,
+  // Wersja 10 dodała szczegóły w powiększeniu.
+  9: (raw) => raw,
 };
 
 export function snapshot(doc: Drawing): DrawingData {
   const data = { settings: doc.modelSettings, layers: [...doc.layers.values()], linetypes: [...doc.linetypes.values()], ...settled(doc) };
   // Linie rzutów idą do pliku, żeby otwarcie arkusza nie wymagało silnika. Nieaktualne policzą się po wczytaniu.
   const views = data.layouts.flatMap((l) => l.entities.filter((e): e is ViewEnt => e.type === 'view'));
+  // Szczegół i kopia rzutu mają te same linie co pierwowzór, więc wystarczy zapisać je raz.
+  const done = new Set<Projection>();
   return views.length ? { ...data, projections: views.flatMap((e): [EntityId, Projection, true?][] => {
     const p = doc.views.current(e);
+    if (p && done.has(p)) return [];
+    if (p) done.add(p);
     // Nieaktualne linie też się przydają: z nich wiadomo, dokąd przenieść wymiary po przeliczeniu.
     const old = p ? null : doc.views.state(e).from;
     return p ? [[e.id, p]] : old ? [[e.id, old, true]] : [];
@@ -69,7 +75,7 @@ export function save(doc: Drawing): string {
   };
   const any = (test: (e: Entity) => boolean) => [data.entities, ...data.blocks.map((b) => b.entities), ...(data.layouts ?? []).map((l) => l.entities)].some((l) => l.some(test));
   const has = (type: Entity['type']) => any((e) => e.type === type);
-  const version = any((e) => e.type === 'leader' && (e.look === 'frame' || e.look === 'datum')) ? VERSION : any((e) => (e.type === 'dim' && !!e.tol) || (e.type === 'leader' && e.look === 'finish')) ? FINISH_VERSION : has('parts') ? PARTS_VERSION : has('leader') ? NOTE_VERSION : pictures.size ? PICTURE_VERSION : data.projections ? VIEW_VERSION : shapes.size ? SOLID_VERSION : FLAT_VERSION;
+  const version = any((e) => e.type === 'view' && !!e.detail) ? VERSION : any((e) => e.type === 'leader' && (e.look === 'frame' || e.look === 'datum')) ? FRAME_VERSION : any((e) => (e.type === 'dim' && !!e.tol) || (e.type === 'leader' && e.look === 'finish')) ? FINISH_VERSION : has('parts') ? PARTS_VERSION : has('leader') ? NOTE_VERSION : pictures.size ? PICTURE_VERSION : data.projections ? VIEW_VERSION : shapes.size ? SOLID_VERSION : FLAT_VERSION;
   return JSON.stringify({
     format: MAGIC, version, ...(shapes.size || pictures.size ? packed : data),
     ...(shapes.size && { shapes: [...shapes.keys()] }), ...(pictures.size && { pictures: [...pictures.keys()] }),
@@ -119,6 +125,7 @@ const isVec = (x: unknown): boolean => !!x && num((x as Raw)['x']) && num((x as 
 const isPath = (x: unknown): boolean => !!x && Array.isArray((x as Raw)['pts']) && ((x as Raw)['pts'] as unknown[]).length > 0 && ((x as Raw)['pts'] as Raw[]).every((p) => isVec(p) && (p['wide'] === undefined || (Array.isArray(p['wide']) && p['wide'].length === 2 && p['wide'].every(num))));
 
 const isSection = (x: unknown): boolean => { const s = x as Raw; return !!s && typeof s['name'] === 'string' && num(s['parent']) && ['through', 'right', 'up', 'back'].every((k) => isVec(s[k]) && num((s[k] as Raw)['z'])); };
+const isDetail = (x: unknown): boolean => { const d = x as Raw; return !!d && typeof d['name'] === 'string' && num(d['parent']) && num(d['r']) && (d['r'] as number) > 0; };
 const isCurve = (x: unknown): boolean => {
   const c = x as Raw;
   return !!c && (c['t'] === 'seg' ? isVec(c['a']) && isVec(c['b']) : c['t'] === 'arc' && isVec(c['c']) && num(c['r']) && (c['r'] as number) > 0 && num(c['a0']) && num(c['sweep']));
@@ -160,7 +167,7 @@ const SHAPE: Record<Entity['type'], (e: Raw) => boolean> = {
     && Array.isArray(e['cols']) && e['cols'].length > 2 && e['cols'].every((c: Raw) => !!c && typeof c['title'] === 'string' && num(c['w']) && (c['w'] as number) > 3 && (c['ha'] === undefined || c['ha'] === 'center'))
     && Array.isArray(e['rows']) && e['rows'].every((r: unknown) => Array.isArray(r) && r.length === (e['cols'] as unknown[]).length && r.every((c) => typeof c === 'string')),
   view: (e) => isVec(e['p']) && isVec(e['o']) && num((e['o'] as Raw)['z']) && num(e['scale']) && (e['scale'] as number) > 0 && Object.hasOwn(LOOKS, e['look'] as string)
-    && (e['sources'] === null || (Array.isArray(e['sources']) && e['sources'].every(num))) && typeof e['hidden'] === 'boolean' && typeof e['axes'] === 'boolean' && (e['section'] === undefined || isSection(e['section'])),
+    && (e['sources'] === null || (Array.isArray(e['sources']) && e['sources'].every(num))) && typeof e['hidden'] === 'boolean' && typeof e['axes'] === 'boolean' && (e['section'] === undefined || isSection(e['section'])) && (e['detail'] === undefined || isDetail(e['detail'])),
   solid: (e) => !!e['shape'] && typeof e['shape'] === 'object' && Array.isArray(e['m']) && e['m'].length === 12 && e['m'].every(num),
   line: (e) => isVec(e['a']) && isVec(e['b']),
   polyline: isPath,

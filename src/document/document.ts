@@ -6,6 +6,7 @@ import { refreshHatches } from './hatch';
 import { followView, refreshDims } from './dimLinks';
 import { type NoteKind, followLeader, noteKind, refreshLeaders } from './leaderLinks';
 import { refreshDatums } from './datums';
+import { followDetail, refreshDetails } from './detail';
 import { refreshDocked } from './finishDock';
 import { refreshParts } from './parts';
 import { refreshArrangement } from './arrange';
@@ -294,6 +295,7 @@ export class Drawing {
     const moved = new Set<EntityId>();
     const alive = new Set<EntityId>();
     const stuck: Follower[] = [];
+    for (const id of this.moveDetails(settled)) moved.add(id);
     for (const s of this.layouts.keys()) for (const e of [...this.at(s).entities.values()]) {
       if (e.type !== 'view') continue;
       alive.add(e.id);
@@ -311,7 +313,7 @@ export class Drawing {
         if (d?.type !== 'dim' && d?.type !== 'leader') continue;
         // Powrót do linii, z których wymiar wyszedł, oddaje go co do bajta.
         const past = this.trail.get(d);
-        const { dim, lost } = past && past.from === now.from && past.mm === now.mm && past.view === e ? { dim: past.dim, lost: false } : d.type === 'leader' ? followLeader(d, e.id, old, now) : followView(d, e.id, old, now);
+        const { dim, lost } = past && past.from === now.from && past.mm === now.mm && past.view === e ? { dim: past.dim as DimEnt | LeaderEnt, lost: false } : d.type === 'leader' ? followLeader(d, e.id, old, now) : followView(d, e.id, old, now);
         if (lost) stuck.push(d.type === 'leader' ? noteKind(d) : d.type);
         if (dim === d) continue;
         if (!past || past.dim !== dim) this.trail.set(dim, { from: old.from, mm: old.mm, view: old.e, dim: d });
@@ -326,6 +328,26 @@ export class Drawing {
     if (stuck.length) { const one = stuck.length === 1; this.notice(`${named(stuck)} ${one ? 'został' : 'zostały'} na miejscu, bo punktu, na którym ${one ? 'stał' : 'stały'}, nie ma już na rzucie`); }
     return moved;
   }
+  /** Kółka szczegółów idą za miejscem, które powiększają; tak jak wymiary, poza historią i z powrotem co do bajta. */
+  private moveDetails(settled: ReadonlySet<EntityId>): EntityId[] {
+    const moved: EntityId[] = [];
+    for (const s of this.layouts.keys()) for (const d of [...this.at(s).entities.values()]) {
+      if (d.type !== 'view' || !d.detail || settled.has(d.id)) continue;
+      const on = this.at(s).entities.get(d.detail.parent);
+      const old = on && this.seen.get(on.id);
+      if (on?.type !== 'view' || !old?.from || settled.has(on.id)) continue;
+      const now = this.views.state(on);
+      if (!now.from || old.from === now.from) continue;
+      const past = this.trail.get(d);
+      const next = past && past.from === now.from && past.mm === now.mm && past.view === on ? (past.dim as ViewEnt) : followDetail(d, old, now);
+      if (next === d) continue;
+      if (!past || past.dim !== next) this.trail.set(next, { from: old.from, mm: old.mm, view: old.e, dim: d });
+      this.at(s).put(d.id, next, this.contextOf(s));
+      moved.push(d.id, on.id);
+    }
+    if (moved.length) { this.views.touchSheets(); this.reindexViews(); }
+    return moved;
+  }
   /** Stan sprzed zmiany wielkości rzutów, której jeszcze nie sprawdzono: linie rzutów i opisy, które za nimi poszły; według arkusza. */
   private readonly grown = new Map<number, { lines: Map<EntityId, ViewLines>; entities: Map<EntityId, Entity | undefined> }>();
   grownViews(layout: number): { readonly lines: ReadonlyMap<EntityId, ViewLines>; readonly entities: ReadonlyMap<EntityId, Entity | undefined> } | undefined { return this.grown.get(layout); }
@@ -333,7 +355,7 @@ export class Drawing {
 
   /** Stan rzutów, do którego dopasowane są wymiary, oraz skąd wymiar przyszedł. */
   private readonly seen = new Map<EntityId, ViewState>();
-  private readonly trail = new WeakMap<Entity, { from: Projection; mm: number; view: ViewEnt; dim: DimEnt | LeaderEnt }>();
+  private readonly trail = new WeakMap<Entity, { from: Projection; mm: number; view: ViewEnt; dim: DimEnt | LeaderEnt | ViewEnt }>();
 
   private emit(event: ChangeEvent): void { for (const fn of this.listeners) fn(event); }
 
@@ -371,6 +393,9 @@ export class Drawing {
     for (const b of this.blocks.values()) for (const e of b.entities) seen(e.id);
     for (const id of this.layouts.keys()) seen(id);
     for (const e of this.everything()) seen(e.id);
+    // Rzuty wczytywały się po kolei, więc pierwsze nie znały jeszcze swoich przekrojów i szczegółów.
+    this.views.touchSheets();
+    this.reindexViews();
     this.followViews(new Set());
     if (this.space !== MODEL) this.switchTo(MODEL);
     this.revision++;
@@ -525,6 +550,7 @@ export class Transaction {
     // Najpierw to, co zmienia miejsce rzutów, bo wymiary i odnośniki idą za nimi.
     const notes = attempt('wykaz części', [], () => refreshParts(this.doc, this, now()));
     notes.push(...attempt<string[]>('bazy', [], () => refreshDatums(this.doc, this, now())));
+    notes.push(...attempt<string[]>('szczegóły', [], () => refreshDetails(this.doc, this, now())));
     attempt('znak zbiorczy', undefined, () => refreshDocked(this.doc, this, [...this.changes.values()]));
     if (!this.arranged) notes.push(...attempt<string[]>('układ rzutów', [], () => refreshArrangement(this.doc, this, now(), [...this.changes.values()].flatMap((c) => (c.t === 'layout' ? [{ before: c.before, after: c.after }] : [])))));
     const blocks = [...this.changes.values()].flatMap((c) => (c.t === 'block' && c.before && c.after ? [{ name: c.key, before: c.before }] : []));

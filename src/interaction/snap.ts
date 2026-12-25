@@ -20,7 +20,7 @@ export const PICK_PX = 8;
 const CENTER_PX = 3;
 
 export { type SnapHit, type SnapKind };
-export interface SnapOptions { modes: ReadonlySet<SnapKind>; base?: Vec | null; exclude?: ReadonlySet<number>; /** Liczy się krawędź: przyciąga do najbliższego miejsca na niej, a nie do środka okręgu. */ edge?: boolean }
+export interface SnapOptions { modes: ReadonlySet<SnapKind>; base?: Vec | null; exclude?: ReadonlySet<number>; /** Liczy się krawędź: przyciąga do najbliższego miejsca na niej, a nie do środka okręgu. */ edge?: boolean; /** Mierzymy odległość od base, więc sam ten punkt nie jest odpowiedzią. */ measure?: boolean }
 
 /** Najlepszy punkt w promieniu przyciągania. Promień liczony w pikselach, więc działa tak samo przy każdym powiększeniu. */
 export function findSnap(doc: Drawing, cursor: Vec, scale: number, opt: SnapOptions): SnapHit | null {
@@ -39,7 +39,7 @@ export function findSnap(doc: Drawing, cursor: Vec, scale: number, opt: SnapOpti
   let best: SnapHit | null = null;
   let bestScore = Infinity;
   const offer = (kind: SnapKind, p: Vec, reach = dist(p, cursor)): void => {
-    if (!modes.has(kind) || reach > r) return;
+    if (!modes.has(kind) || reach > r || (opt.measure && base && dist(p, base) * scale < 1e-3)) return;
     // Bliżej wygrywa, ale ważniejszy tryb dostaje przewagę; „bliski” dopiero, gdy nie ma niczego innego.
     const score = reach * scale + RANK.get(kind)! * 1.2 + (kind === 'nea' ? 100 : 0);
     if (score < bestScore) { bestScore = score; best = { p, kind }; }

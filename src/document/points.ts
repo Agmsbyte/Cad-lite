@@ -1,5 +1,5 @@
 import { type Curve, endOf, isFull, pointAt, startOf } from '../geometry/curves';
-import { type Vec, TAU, angleOf, lerp, normAngle, polar, sub } from '../geometry/vec';
+import { type Vec, TAU, angleOf, dist, lerp, normAngle, polar, sub } from '../geometry/vec';
 import { type Context, arcCurve, curvesOf, ellipsePoint, imageCorners, insertMatrix, transform, viewportCorners } from './entity';
 import { partsShape } from './parts';
 import { topCurves } from './solid';
@@ -36,6 +36,8 @@ export function fixedPoints(e: Entity, ctx: Context, depth = 0): SnapHit[] {
     }
     case 'solid': case 'view': {
       const l = e.type === 'view' ? ctx.views?.lines(e) : null;
+      // Ucięcia na okręgu szczegółu nie są końcami krawędzi, więc wymiar do nich kłamałby.
+      if (e.type === 'view' && l?.whole) { const r = (l.body.maxX - l.body.minX) / 2; return l.whole.length > 3000 ? [] : pointsOf([...l.whole]).filter((h) => dist(h.p, e.p) < r * (1 - 1e-6)); }
       const curves = e.type === 'solid' ? topCurves(e) : l ? [...l.visible, ...l.hidden] : [];
       if (curves.length > 3000) return [];
       return pointsOf(curves);

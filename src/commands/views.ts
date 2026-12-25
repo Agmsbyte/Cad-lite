@@ -1,9 +1,10 @@
 import { SPREAD, arrange, shrink } from '../document/arrange';
+import { centred, detailScale } from '../document/detail';
 import { type LookName, LOOKS } from '../document/looks';
 import { paperArea, scaleLabel } from '../document/layout';
 import { sectionMark } from '../document/projection';
 import { type Draft, type Entity, UNIT_MM, type ViewEnt } from '../document/types';
-import { boxMiddle, sectionDraft, sectionName, sideOf, viewDraft, viewSet, viewSize, viewsOf } from '../document/viewSet';
+import { boxMiddle, sectionDraft, sectionName, sideOf, viewDraft, viewSet, viewSize, viewUnder, viewsOf } from '../document/viewSet';
 import { type Vec, add, dist, mul, norm, sub, v } from '../geometry/vec';
 import { type CommandContext, type CommandDef, type Script, askEntity, askNumber, askPoint, needPoint } from '../interaction/command';
 
@@ -19,14 +20,14 @@ function* viewBase(ctx: CommandContext): Script {
   if (!box) { ctx.print('Model nie ma brył, które da się rzutować. Utwórz bryłę albo wczytaj ją ze STEP'); return; }
   const area = paperArea(doc.layout.width, doc.layout.height, doc.layout.frame);
   const old = viewsOf(doc, doc.active);
-  const base = old.find((e) => e.look !== 'iso');
+  const base = old.find((e) => e.look !== 'iso' && !e.detail);
   // Wspólny punkt odniesienia trzyma nowe rzuty w linii ze starymi, nawet gdy bryła od tamtej pory urosła.
   const o = base?.o ?? boxMiddle(box);
   let scale = base?.scale ?? viewSet(doc, area, null)[0]!.scale;
   let look: LookName = base ? 'top' : 'front';
   const near = (p: Vec): Vec => {
     if (look === 'iso') return p;
-    const pull = (k: 'x' | 'y') => viewsOf(doc, doc.active).filter((e) => e.look !== 'iso').map((e) => e.p[k]).find((c) => Math.abs(c - p[k]) < ALIGN) ?? p[k];
+    const pull = (k: 'x' | 'y') => viewsOf(doc, doc.active).filter((e) => e.look !== 'iso' && !e.detail).map((e) => e.p[k]).find((c) => Math.abs(c - p[k]) < ALIGN) ?? p[k];
     return v(pull('x'), pull('y'));
   };
   const frame = (q: Vec): Draft[] => {
@@ -52,7 +53,7 @@ function* viewBase(ctx: CommandContext): Script {
 /** Przekrój: rzut macierzysty, linia cięcia i miejsce na arkuszu. Kierunek patrzenia wskazuje strona, po której przekrój staje. */
 function* sectionView(ctx: CommandContext): Script {
   const { doc } = ctx;
-  const plain = (e: Entity): e is ViewEnt => e.type === 'view' && e.look !== 'iso' && !e.section;
+  const plain = (e: Entity): e is ViewEnt => e.type === 'view' && e.look !== 'iso' && !e.section && !e.detail;
   if (!doc.layout || !viewsOf(doc, doc.active).some(plain)) { ctx.print('Przekrój prowadzi się przez rzut brył na arkuszu. Wstaw go komendą RZUTY'); return; }
   const chosen = ctx.selection.entities.filter(plain);
   let parent = chosen.length === 1 ? chosen[0]! : null;
@@ -99,6 +100,41 @@ function* sectionView(ctx: CommandContext): Script {
   }
 }
 
+/** Szczegół: środek i promień kółka na rzucie, potem miejsce powiększenia. */
+function* detailView(ctx: CommandContext): Script {
+  const { doc } = ctx;
+  if (!doc.layout || !viewsOf(doc, doc.active).length) { ctx.print('Szczegół wycina się z rzutu brył. Otwórz arkusz z rzutami'); return; }
+  let c: Vec;
+  let on: ViewEnt;
+  for (;;) {
+    const p = yield* askPoint('Środek szczegółu na rzucie', { edge: true });
+    if (!p || typeof p === 'string') return;
+    const hit = viewUnder(doc, [p]);
+    if (hit && !hit.detail) { c = p; on = hit; break; }
+    ctx.print(hit ? 'Szczegółu nie wycina się z innego szczegółu. Wskaż rzut' : 'W tym miejscu nie ma rzutu brył');
+  }
+  const mm = UNIT_MM[doc.modelSettings.units];
+  const radius = yield* askNumber('Promień kółka', { base: c, positive: true, noSnap: true, preview: (r) => (r > 0 ? [{ type: 'circle', c, r }] : []) });
+  if (typeof radius !== 'number') return;
+  let scale = detailScale(on.scale, radius);
+  const name = sectionName(doc);
+  const make = (p: Vec): Draft & { type: 'view' } => centred(doc, {
+    type: 'view', look: on.look, p, o: on.o, scale, sources: on.sources, hidden: on.hidden, axes: on.axes, ...(on.section && { section: on.section }),
+    detail: { name, parent: on.id, r: (radius * on.scale) / mm },
+  } as ViewEnt, c);
+  const heavy = doc.views.lines(on).visible.length > 1500;
+  for (;;) {
+    const p: Vec | string | null = yield* askPoint(`Położenie szczegółu ${name}, skala ${scaleLabel(scale)}`, {
+      noSnap: true, keywords: [{ key: 'S', label: 'Skala' }], preview: (q) => (heavy ? [{ type: 'circle', c: q, r: (radius * on.scale) / scale }] : [make(q)]),
+    });
+    if (p === null) return;
+    if (p === 'S') { const n = yield* askNumber('Mianownik skali (0,5 = 2:1, 0,2 = 5:1)', { def: scale, positive: true }); if (typeof n === 'number') scale = n; continue; }
+    if (typeof p === 'string') continue;
+    ctx.tx.add(make(p));
+    return;
+  }
+}
+
 /** Robi miejsce między rzutami, a gdy go brakuje, dobiera mniejszą skalę. */
 function* spreadViews(ctx: CommandContext): Script {
   const { doc, tx } = ctx;
@@ -113,5 +149,6 @@ function* spreadViews(ctx: CommandContext): Script {
 export const VIEWS: readonly CommandDef[] = [
   { name: 'VIEWBASE', label: 'Rzuty brył', aliases: ['RZUTY', 'VB'], run: viewBase, keepOnCancel: true },
   { name: 'SECTIONVIEW', label: 'Przekrój', aliases: ['PRZEKROJ', 'PRZEKRÓJ', 'SEC'], run: sectionView },
+  { name: 'DETAILVIEW', label: 'Szczegół w powiększeniu', aliases: ['SZCZEGOL', 'SZCZEGÓŁ', 'DET'], run: detailView },
   { name: 'ARRANGEVIEWS', label: 'Rozsuń rzuty', aliases: ['ROZSUN', 'ROZSUŃ'], run: spreadViews },
 ];

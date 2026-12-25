@@ -232,9 +232,9 @@ export class CanvasView {
     let p = raw;
     const ask = this.cad.ask;
     if (this.wantsPoint) {
-      const free = ask?.kind === 'point' && ask.noSnap && !this.grip;
+      const free = this.grip ? this.grip.grip.noSnap : (ask?.kind === 'point' || ask?.kind === 'number') && ask.noSnap;
       const { base } = this;
-      if (!free && this.modes.osnap) this.snap = findSnap(this.doc, raw, this.view.scale, { modes: this.modes.snaps, base, edge: ask?.kind === 'point' && !!ask.edge, ...(this.grip && { exclude: new Set([this.grip.entity.id]) }) });
+      if (!free && this.modes.osnap) this.snap = findSnap(this.doc, raw, this.view.scale, { modes: this.modes.snaps, base, edge: ask?.kind === 'point' && !!ask.edge, measure: ask?.kind === 'number' && !ask.angle, ...(this.grip && { exclude: new Set([this.grip.entity.id]) }) });
       if (this.snap) p = this.snap.p;
       else {
         if (!free && this.modes.snapGrid) p = toGrid(p, this.view.gridStep());
@@ -476,7 +476,7 @@ export class CanvasView {
 
   private grips(): { entity: Entity; grip: Grip }[] {
     if (this.sel.size > MAX_GRIP_OBJECTS || this.cad.active) return [];
-    return this.sel.entities.flatMap((entity) => gripsOf(entity, entity.type === 'viewport' ? viewportFactor(entity, this.doc.modelSettings) : 1, this.doc.settings).map((grip) => ({ entity, grip })));
+    return this.sel.entities.flatMap((entity) => gripsOf(entity, entity.type === 'viewport' ? viewportFactor(entity, this.doc.modelSettings) : 1, this.doc.settings, this.doc).map((grip) => ({ entity, grip })));
   }
 
   // ── Warstwa podglądu ──────────────────────────────────────────────────────
@@ -507,7 +507,7 @@ export class CanvasView {
     if (this.screen && ask?.kind === 'pick' && ask.hint && this.hover) {
       try { drawOnCanvas(g, view, this.doc, asEntities(ask.hint(this.hover, view.toWorld(this.screen))), { ...look, color: c.snap, width: 3 }); } catch { /* podpowiedź jest opcjonalna */ }
     }
-    if (this.grip) drawOnCanvas(g, view, this.doc, this.light([this.grip.grip.move(this.cursor)]), { ...look, color: c.select, width: 1.5 });
+    if (this.grip) drawOnCanvas(g, view, this.doc, this.light([this.grip.grip.move(this.cursor), ...(this.grip.grip.preview?.(this.cursor) ?? []).map((d) => ({ layer: '0', color: null, linetype: null, weight: null, ...d, id: -1 }) as Entity)]), { ...look, color: c.select, width: 1.5 });
     else if (this.screen && this.wantsPoint) drawOnCanvas(g, view, this.doc, this.light(asEntities(this.cad.preview(this.cursor))), { ...look, color: c.select, width: 1.5 });
 
     for (const { grip } of this.grips()) {

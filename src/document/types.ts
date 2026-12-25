@@ -207,6 +207,8 @@ export interface Section extends Frame {
  * Rzut brył na arkuszu. Obiekt mówi tylko, co i skąd widać; linie liczy silnik i trzyma je Projections,
  * więc zmiana bryły ani jej cofnięcie nie zmieniają samego rzutu.
  */
+/** Szczegół: koło wycięte z rzutu parent, pokazane w większej skali. Środek koła to punkt o tego rzutu. */
+export interface Detail { readonly name: string; readonly parent: EntityId; /** Promień w jednostkach modelu. */ readonly r: number }
 export interface ViewEnt extends Common {
   readonly type: 'view'; readonly look: LookName;
   /** Miejsce na papierze (mm), w które trafia punkt o. Wspólny punkt o utrzymuje rzuty w jednej linii. */
@@ -219,6 +221,8 @@ export interface ViewEnt extends Common {
   readonly hidden: boolean; readonly axes: boolean;
   /** Z tym polem rzut jest przekrojem, a look nie ma znaczenia. */
   readonly section?: Section;
+  /** Z tym polem rzut pokazuje tylko koło z innego rzutu; look, section i sources powtarza po nim. */
+  readonly detail?: Detail;
 }
 
 export type Entity =

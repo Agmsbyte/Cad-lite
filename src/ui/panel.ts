@@ -16,7 +16,7 @@ import { PAPERS, SCALES, fitModel, paperName, resizeLayout, scaleLabel } from '.
 import { measure, transform } from '../document/entity';
 import { baseName } from '../document/pictures';
 import type { View } from '../interaction/view';
-import { DEFAULT_LAYER, type BlockDef, type DimEnt, type Finish, type LeaderEnt, type Entity, type ImageEnt, type InsertEnt, type Layer, type Layout, MODEL, type PartsEnt, type Settings, type Units, type ViewEnt } from '../document/types';
+import { DEFAULT_LAYER, type BlockDef, type DimEnt, type Detail, type Finish, type LeaderEnt, type Entity, type ImageEnt, type InsertEnt, type Layer, type Layout, MODEL, type PartsEnt, type Settings, type Units, type ViewEnt } from '../document/types';
 import { rotation, scaling } from '../geometry/mat';
 import { DEG, angleOf, dist } from '../geometry/vec';
 import type { CommandManager, Selection } from '../interaction/command';
@@ -24,7 +24,7 @@ import { HATCHES, LINETYPES, WEIGHTS } from '../render/patterns';
 import { $, h, icon } from './dom';
 import { ICONS } from './icons';
 
-const typeName = (e: Entity): string => (isMark(e) ? 'Znak chropowatości' : isFrame(e) ? 'Ramka tolerancji' : isDatum(e) ? 'Baza' : TYPE_NAMES[e.type]);
+const typeName = (e: Entity): string => (isMark(e) ? 'Znak chropowatości' : isFrame(e) ? 'Ramka tolerancji' : isDatum(e) ? 'Baza' : e.type === 'view' && e.detail ? 'Szczegół' : TYPE_NAMES[e.type]);
 const TYPE_NAMES: Record<Entity['type'], string> = {
   solid: 'Bryła', line: 'Linia', polyline: 'Polilinia', circle: 'Okrąg', arc: 'Łuk', ellipse: 'Elipsa', point: 'Punkt',
   text: 'Tekst', hatch: 'Kreskowanie', dim: 'Wymiar', insert: 'Wstawienie bloku', viewport: 'Rzut modelu', view: 'Rzut brył', image: 'Obraz', leader: 'Odnośnik', parts: 'Wykaz części',
@@ -264,7 +264,7 @@ export class Panel {
         ];
       }
       case 'view': return [
-        ...(e.section ? this.sectionFields(e, put) : this.choice('w-look', 'Widok', e.look, Object.entries(LOOKS).map(([k, l]) => [k, l.label] as const), (look) => put({ ...e, look: look as typeof e.look }))),
+        ...(e.detail ? this.detailFields(e, e.detail, put) : e.section ? this.sectionFields(e, put) : this.choice('w-look', 'Widok', e.look, Object.entries(LOOKS).map(([k, l]) => [k, l.label] as const), (look) => put({ ...e, look: look as typeof e.look }))),
         ...this.choice('w-scale', 'Skala', String(e.scale), scaleOptions(e.scale), (s) => put({ ...e, scale: Number(s) })),
         ...this.check('w-hidden', 'Niewidoczne', e.hidden, (hidden) => put({ ...e, hidden })),
         ...this.check('w-axes', 'Osie', e.axes, (axes) => put({ ...e, axes })),
@@ -299,6 +299,16 @@ export class Panel {
     return [
       h('label', { htmlFor: 'w-name' }, 'Oznaczenie'), name,
       h('div', { class: 'buttons wide' }, h('button', { type: 'button', class: 'btn', onclick: () => { const next = flipSection(this.doc, e); if (next) put(next); else this.say('Rzut, przez który szedł przekrój, już nie istnieje'); } }, 'Odwróć kierunek')),
+    ];
+  }
+
+  private detailFields(e: ViewEnt, d: Detail, put: (next: Entity) => void): Node[] {
+    const name = h('input', { id: 'w-name', value: d.name, maxlength: 3, autocomplete: 'off', onchange: () => { const n = name.value.trim(); if (n) put({ ...e, detail: { ...d, name: n } }); else name.value = d.name; } });
+    const on = this.doc.views.parent(e);
+    return [
+      h('label', { htmlFor: 'w-name' }, 'Oznaczenie'), name,
+      ...this.number('w-r', `Promień [${this.doc.modelSettings.units}]`, d.r, (r) => r > 0 && put({ ...e, detail: { ...d, r } }), { min: 0 }),
+      ...(on ? [h('div', { class: 'buttons wide' }, h('button', { type: 'button', class: 'btn', title: 'Rzut, na którym jest kółko', onclick: () => this.sel.replace([on.id]) }, 'Zaznacz rzut'))] : [h('label', {}, 'Rzut'), h('output', {}, 'usunięty')]),
     ];
   }
 

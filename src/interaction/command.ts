@@ -12,7 +12,7 @@ interface AskBase { prompt: string; keywords?: readonly Keyword[]; def?: string 
 export type Ask =
   | (AskBase & { kind: 'point'; base?: Vec | null; preview?: (p: Vec) => readonly Draft[]; noSnap?: boolean; box?: Vec; /** Gdy w pobliżu nie ma punktu, przyciąga do najbliższej linii. */ edge?: boolean })
   /** rise: liczba to wysokość; widok 3D pokazuje obrysy podniesione na nią i pozwala wskazać ją myszą nad punktem at. */
-  | (AskBase & { kind: 'number'; base?: Vec | null; angle?: boolean; preview?: (n: number) => readonly Draft[]; positive?: boolean; rise?: { at: Vec; outline: readonly Draft[] } })
+  | (AskBase & { kind: 'number'; base?: Vec | null; noSnap?: boolean; angle?: boolean; preview?: (n: number) => readonly Draft[]; positive?: boolean; rise?: { at: Vec; outline: readonly Draft[] } })
   | (AskBase & { kind: 'select' })
   | (AskBase & { kind: 'pick'; accept?: (e: Entity) => boolean; hint?: (e: Entity, p: Vec) => readonly Draft[] })
   | (AskBase & { kind: 'text' })
@@ -272,7 +272,10 @@ export class CommandManager {
   click(p: Vec): void {
     const ask = this.ask;
     if (ask?.kind === 'point') this.answer({ t: 'point', p });
-    else if (ask?.kind === 'number' && ask.base) this.answer({ t: 'number', n: measureFrom(ask.base, p, !!ask.angle) });
+    else if (ask?.kind === 'number' && ask.base) {
+      const n = measureFrom(ask.base, p, !!ask.angle);
+      if (ask.positive && !(n > 0)) this.host.print('Wskaż miejsce dalej od środka albo wpisz liczbę'); else this.answer({ t: 'number', n });
+    }
   }
 
   /** Obiekty podglądu dla położenia kursora. */

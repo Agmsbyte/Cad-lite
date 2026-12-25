@@ -73,7 +73,7 @@ export function viewUnder(doc: Drawing, pts: readonly Vec[]): ViewEnt | null {
 
 /** Pierwsza wolna litera na arkuszu. */
 export function sectionName(doc: Drawing): string {
-  const used = new Set(viewsOf(doc, doc.active).map((e) => e.section?.name));
+  const used = new Set(viewsOf(doc, doc.active).flatMap((e) => [e.section?.name, e.detail?.name]));
   for (let i = 0; ; i++) { const name = String.fromCharCode(65 + (i % 26)) + (i >= 26 ? String(Math.floor(i / 26)) : ''); if (!used.has(name)) return name; }
 }
 

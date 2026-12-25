@@ -511,7 +511,7 @@ const GROUPS: [string, string[]][] = [
   ['Bryły', ['EXTRUDE', 'REVOLVE', 'BOX', 'CYLINDER', 'SPHERE', 'UNION', 'SUBTRACT', 'INTERSECT', 'FILLETEDGE', 'CHAMFEREDGE', 'MOVEZ', 'ROTATE3D']],
   ['Bloki', ['BLOCK', 'INSERT', 'BEDIT']],
   ['Podkład', ['IMAGE', 'PDFATTACH', 'IMAGESCALE']],
-  ['Arkusz', ['MVIEW', 'VIEWBASE', 'SECTIONVIEW', 'ARRANGEVIEWS']],
+  ['Arkusz', ['MVIEW', 'VIEWBASE', 'SECTIONVIEW', 'DETAILVIEW', 'ARRANGEVIEWS']],
   ['Zmierz', ['DIST', 'AREA']],
 ];
 $('tools').append(...GROUPS.flatMap(([name, list]) => [h('h2', {}, name), h('div', {}, ...list.map((n) => {

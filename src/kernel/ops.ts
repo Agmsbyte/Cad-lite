@@ -306,7 +306,8 @@ class Runner {
     const extra = cut ? { cuts } : {};
     if (!shapes.length) return { visible: [], hidden: [], axes: [], ...extra };
     const hlr = s.use(new oc.HLRBRep_Algo());
-    for (const x of shapes) hlr.Add(x, 0);
+    // Po łączeniu brył szew walca traci informację, że ściana jest po obu stronach gładka, i wyszedłby jako krawędź.
+    for (const x of shapes) { oc.BRepLib.EncodeRegularity(x, 1e-4); hlr.Add(x, 0); }
     const axes = s.use(new oc.gp_Ax2(this.point(0, 0, 0), s.use(new oc.gp_Dir(back.x, back.y, back.z)), s.use(new oc.gp_Dir(right.x, right.y, right.z))));
     hlr.Projector(s.use(new oc.HLRAlgo_Projector(axes)));
     hlr.Update();

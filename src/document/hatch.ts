@@ -162,11 +162,11 @@ export function refreshHatches(doc: Drawing, tx: Transaction, changes: readonly 
 /** Przepina powiązania w nowych obiektach na ich nowe otoczenie; niepełne odpadają. */
 export function relink(tx: Transaction, made: readonly Entity[], ids: ReadonlyMap<EntityId, EntityId>): Entity[] {
   return made.map((e) => {
-    // Skopiowany przekrój trzyma się skopiowanego rzutu, a bez niego starego.
-    if (e.type === 'view' && e.section) {
-      const parent = ids.get(e.section.parent);
-      if (parent === undefined) return e;
-      const next = { ...e, section: { ...e.section, parent } };
+    // Skopiowany przekrój i szczegół trzymają się skopiowanego rzutu, a bez niego starego.
+    if (e.type === 'view' && (e.section || e.detail)) {
+      const [a, b] = [e.section && ids.get(e.section.parent), e.detail && ids.get(e.detail.parent)];
+      if (a === undefined && b === undefined) return e;
+      const next = { ...e, ...(a !== undefined && { section: { ...e.section!, parent: a } }), ...(b !== undefined && { detail: { ...e.detail!, parent: b } }) };
       tx.replace(next);
       return next;
     }
