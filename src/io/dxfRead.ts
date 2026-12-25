@@ -4,13 +4,15 @@ import { I3, type Vec3 } from '../geometry/mat3d';
 import { clipSegment } from '../geometry/clip';
 import { boxOf, emptyBox, inflate, isEmpty, union } from '../geometry/bbox';
 import { dimLabel, formatNumber } from '../document/dimension';
+import { isFit, parseTol } from '../document/tolerance';
 import { type Vec, DEG, TAU, add, angleOf, dist, len, mid, mul, norm, normAngle, polar, projectT, lerp, sub } from '../geometry/vec';
 import { type Context, boundsOf, curvesOf, ellipsePoints, strip, transform } from '../document/entity';
+import { undocked } from '../document/finish';
 import { leaderShape, leaderSide } from '../document/leader';
 import { partsShape } from '../document/parts';
 import { LINE_SPACING, textBox, wrapText } from '../document/strokeFont';
 import {
-  type BlockDef, DEFAULT_LAYER, DEFAULT_SETTINGS, type Draft, type DimEnt, type EllipseEnt, type Entity, type EntityId, type HAlign, type Layer, type LeaderEnt, type Linetype, type PartsEnt, type Picture, type Settings, type Sheet, type TextEnt, UNIT_MM, type Units, paperMm, paperUnit,
+  type BlockDef, DEFAULT_LAYER, DEFAULT_SETTINGS, type Draft, type DimEnt, type DimTol, type EllipseEnt, type Entity, type EntityId, type HAlign, type Layer, type LeaderEnt, type Linetype, type PartsEnt, type Picture, type Settings, type Sheet, type TextEnt, UNIT_MM, type Units, paperMm, paperUnit,
 } from '../document/types';
 import { HATCHES, LINETYPES, WEIGHTS } from '../render/patterns';
 import { aciToColor } from './aci';
@@ -115,7 +117,7 @@ class Reader {
   private readonly endless = new Map<Entity, 'line' | 'ray'>();
   private readonly dimInfo = new Map<Entity, { block: string; text: number }>();
   /** Styl pierwszego wymiaru staje się ustawieniem rysunku, pozostałe zapisują różnicę. */
-  private dimBase: { scale: number; text: number; arrow: number; decimals: number } | null = null;
+  private dimBase: { scale: number; text: number; arrow: number; decimals: number; comma: boolean } | null = null;
   /** Szerokość liter według stylu: razem ze współczynnikiem stylu i samego kroju. */
   private readonly textStyles = new Map<string, number>();
   private readonly fontOnly = new Map<string, number>();
@@ -241,13 +243,15 @@ class Reader {
     const scale = base?.scale ?? (this.head(mm === 1 ? '$LTSCALE' : '$DIMSCALE', 1) || 1);
     const layer = decode(this.header.get('$CLAYER')?.[0]?.value ?? '0');
     const size = (n: number, def: number) => (n > 0 ? round(n * mm) : def);
+    const { comma: _, ...rest } = DEFAULT_SETTINGS;
     return {
-      ...DEFAULT_SETTINGS, units,
+      ...rest, units,
       annoScale: round((scale > 0 ? scale : 1) * (UNIT_MM[units] / mm)),
       dimText: size(base?.text ?? this.head('$DIMTXT', 0), DEFAULT_SETTINGS.dimText),
       dimArrow: size(base?.arrow ?? this.head('$DIMASZ', 0), DEFAULT_SETTINGS.dimArrow),
       decimals: Math.min(8, Math.max(0, Math.round(base?.decimals ?? this.head('$DIMDEC', 1)))),
       currentLayer: this.layers.has(layer) ? layer : '0',
+      ...((base ? base.comma : this.head('$DIMDSEP', 46) === 44) && { comma: true as const }),
     };
   }
 
@@ -276,9 +280,10 @@ class Reader {
     const size = info.text / base;
     const dim: DimEnt = Math.abs(size - 1) > 0.01 ? { ...rest, size: round(size) } : rest;
     const seen = (this.dimBlocks.get(info.block) ?? []).filter((t): t is TextEnt => t.type === 'text').map((t) => t.text.replace(/\n/g, ' ')).join(' ').trim();
-    if (!seen || sameLabel(seen, dimLabel(dim, settings))) return dim;
+    if (!seen || sameLabel(seen, dimLabel(dim, settings), !!dim.tol)) return dim;
     this.kept++;
-    return { ...dim, text: seen };
+    const { tol: __, ...plain } = dim;
+    return { ...plain, text: seen };
   }
 
   /** Odtwarza skojarzenie kreskowań. Zostaje tylko takie, z którego naprawdę wychodzi zapisany obrys. */
@@ -651,23 +656,34 @@ class Reader {
     }
   }
 
-  /** Treść wykazów części zapisana przy wstawieniach ich bloków. */
+  /** Treść wykazów części i znaków chropowatości zapisana przy wstawieniach ich bloków. */
   private readonly partsData = new Map<EntityId, string>();
 
-  /** Blok wykazu wraca jako wykaz, o ile nikt nie zmienił go w innym programie. */
+  /** Blok wykazu albo znaku wraca jako taki obiekt, o ile nikt nie zmienił go w innym programie. */
   private parts(list: Entity[], settings: Settings): Entity[] {
     if (!this.partsData.size) return list;
     return list.map((e) => {
       const data = e.type === 'insert' ? this.partsData.get(e.id) : undefined;
       if (e.type !== 'insert' || !data || e.sx !== 1 || e.sy !== 1 || e.rot) return e;
-      let raw: Partial<PartsEnt>;
-      try { raw = JSON.parse(data) as Partial<PartsEnt>; } catch { return e; }
+      let raw: Partial<PartsEnt> & Partial<LeaderEnt>;
+      try { raw = JSON.parse(data) as typeof raw; } catch { return e; }
       const { id, layer, color, linetype, weight, p } = e;
+      const words = (texts: Iterable<string>) => [...texts].map((t) => t.replace(/\s+/g, ' ')).sort().join('|');
+      const seen = words((this.blocks.get(e.block)?.entities ?? []).flatMap((x) => (x.type === 'text' ? [x.text] : [])));
+      if (raw.finish) {
+        const { tips, at, text, end, side, size, finish } = raw;
+        const mark = { id, layer, color, linetype, weight, type: 'leader', tips, at, text, look: 'finish', finish, ...(end && { end }), ...(side && { side }), ...(size && { size }) } as LeaderEnt;
+        if (!isEntity(mark)) return e;
+        const shape = leaderShape(mark, settings);
+        if (seen !== words([...(shape.text ? [shape.text] : []), ...(shape.extra ?? [])].map((t) => t.text))) return e;
+        this.partsBlocks.add(e.block);
+        // Wstawienie mogło zostać przesunięte w innym programie.
+        const d = sub(p, mark.tips[0]!);
+        return len(d) < 1e-9 ? mark : { ...mark, tips: mark.tips.map((q) => add(q, d)), at: add(mark.at, d), finish: undocked(mark.finish!) };
+      }
       const next = { id, layer, color, linetype, weight, type: 'parts', p, cols: raw.cols, rows: raw.rows, up: raw.up, ...(raw.dock && { dock: true }), ...(raw.size && { size: raw.size }) } as PartsEnt;
       if (!isEntity(next)) return e;
-      const words = (texts: Iterable<string>) => [...texts].map((t) => t.replace(/\s+/g, ' ')).sort().join('|');
-      const seen = (this.blocks.get(e.block)?.entities ?? []).flatMap((x) => (x.type === 'text' ? [x.text] : []));
-      if (words(seen) !== words(partsShape(next, settings).texts.map((t) => t.text))) return e;
+      if (seen !== words(partsShape(next, settings).texts.map((t) => t.text))) return e;
       this.partsBlocks.add(e.block);
       return next;
     });
@@ -866,16 +882,19 @@ class Reader {
   }
 
   /** Liczby stylu wymiaru razem z nadpisaniami zapisanymi przy obiekcie (DSTYLE). */
-  private dimNumbers(r: Rec): { scale: number; text: number; arrow: number; decimals: number; factor: number } {
+  private dimNumbers(r: Rec): { scale: number; text: number; arrow: number; decimals: number; factor: number; comma: boolean; tol: DimTol | undefined } {
     const style = this.styles.get((r.str(3) ?? 'STANDARD').trim().toUpperCase());
     const over = new Map<number, number>();
     const at = r.tags.findIndex((t) => t.code === 1000 && t.value.trim() === 'DSTYLE');
     if (at >= 0) for (let i = at + 2; i + 1 < r.tags.length && r.tags[i]!.code === 1070; i += 2) over.set(toNum(r.tags[i]!.value, 0), toNum(r.tags[i + 1]!.value, 0));
     // Pole nieobecne w stylu ma wartość domyślną AutoCAD-a, a bez stylu liczy się nagłówek pliku.
     const get = (code: number, name: string, def: number): number => over.get(code) ?? (style ? style.num(code, def) : this.head(name, def));
+    // Odchyłka dolna ma w stylu odwrotny znak.
+    const [up, low] = [get(47, '$DIMTP', 0), 0 - get(48, '$DIMTM', 0)];
+    const tol: DimTol | undefined = up <= low ? undefined : get(72, '$DIMLIM', 0) ? { t: 'lim', up, low } : !get(71, '$DIMTOL', 0) ? undefined : up === -low ? { t: 'sym', v: up } : { t: 'dev', up, low };
     return {
       scale: get(40, '$DIMSCALE', 1) || 1, text: get(140, '$DIMTXT', 0.18) || 0.18, arrow: get(41, '$DIMASZ', 0.18),
-      decimals: get(271, '$DIMDEC', 4), factor: Math.abs(get(144, '$DIMLFAC', 1)) || 1,
+      decimals: get(271, '$DIMDEC', 4), factor: Math.abs(get(144, '$DIMLFAC', 1)) || 1, comma: get(278, '$DIMDSEP', 46) === 44, tol,
     };
   }
 
@@ -884,8 +903,8 @@ class Reader {
   private dimension(r: Rec): Draft[] | null {
     const kind = r.num(70) & 7;
     const raw = decode(r.str(1) ?? '');
-    const text = raw && raw !== '<>' ? { text: plainMText(raw) } : {};
     const st = this.dimNumbers(r);
+    const text = labelOf(raw, st.tol);
     this.dimBase ??= st;
     const factor = kind !== 2 && kind !== 5 && Math.abs(st.factor - 1) > 1e-9 ? { factor: st.factor } : {};
     const [a, b, def] = [r.pt(13), r.pt(14), r.pt(10)];
@@ -928,9 +947,33 @@ const OCS_TYPES = new Set(['CIRCLE', 'ARC', 'LWPOLYLINE', 'POLYLINE', 'INSERT', 
 /** Kroje TrueType są węższe od naszego pisma kreskowego; bez poprawki teksty wychodziłyby z tabelek. */
 const fontWidth = (r: Rec): number => (/\.(ttf|otf|ttc)$/i.test((r.str(3) ?? '').trim()) ? 0.88 : 1);
 
-/** Czy dwa opisy wymiaru znaczą to samo mimo innych odstępów, znaków średnicy i zer na końcu? */
-export function sameLabel(a: string, b: string): boolean {
-  const tidy = (s: string) => s.replace(/\s+/g, '').replace(/[⌀ø]/g, 'Ø').replace(/,/g, '.').replace(/\d+(\.\d+)?/g, (n) => String(Number(n)));
+/** Tolerancja dopisana w tekście zaraz za wartością wymiaru: pole ISO, ± albo dwie odchyłki; reszta tekstu zostaje. */
+function labelOf(raw: string, style: DimTol | undefined): { text?: string; tol?: DimTol } {
+  const own = raw.replace(/^\\A\d;/, '');
+  const k = own.indexOf('<>');
+  if (k < 0) return own ? { text: plainMText(own) } : style ? { tol: style } : {};
+  let rest = own.slice(k + 2);
+  let tol: DimTol | undefined = style;
+  // Odchyłki w ułamku z daszkiem, np. {\H0.7x;\S+0.021^ 0;}, z nawiasem albo bez.
+  const stack = /^\s*(\(?)\s*\{?(?:\\[HWACQT][^;]*;)*\\S([^;^/#]*)\^([^;]*);(?:\\[HWACQT][^;]*;)*\}?\s*(\)?)/;
+  const code = /^\s*([A-Za-z]{1,2}\d{1,2}(?:\/[A-Za-z]{1,2}\d{1,2})?)(?![\w./])/.exec(rest);
+  if (code && isFit(code[1]!)) {
+    rest = rest.slice(code[0].length);
+    const more = stack.exec(rest) ?? /^\s*\(±[\d.,]+\)/.exec(rest);
+    if (more) rest = rest.slice(more[0].length);
+    tol = { t: 'fit', code: code[1]!, ...(more && { dev: true as const }) };
+  } else {
+    const [both, two] = [/^\s*±\s*[\d.,]*\d/.exec(rest), stack.exec(rest)];
+    const read = both ? parseTol(both[0]) : two && !two[1] ? parseTol(`${two[2]!.trim()} ${two[3]!.trim()}`) : null;
+    if (read) { tol = read; rest = rest.slice((both ?? two)![0].length); }
+  }
+  const text = plainMText(own.slice(0, k + 2) + rest);
+  return { ...(text !== '<>' && { text }), ...(tol && { tol }) };
+}
+
+/** Czy dwa opisy wymiaru znaczą to samo mimo innych odstępów, znaków średnicy i zer na końcu? Przy tolerancji nie liczy się też kreska między odchyłkami. */
+export function sameLabel(a: string, b: string, stacked = false): boolean {
+  const tidy = (s: string) => (stacked ? s.replace(/[/^+()]/g, ' ') : s.replace(/\s+/g, '')).replace(/[⌀ø]/g, 'Ø').replace(/,/g, '.').replace(/\d+(\.\d+)?/g, (n) => String(Number(n))).replace(/\s+/g, '');
   return tidy(a) === tidy(b);
 }
 

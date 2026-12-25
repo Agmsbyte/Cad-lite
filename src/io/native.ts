@@ -1,15 +1,16 @@
 import { type BlockDef, DEFAULT_LAYER, DEFAULT_SETTINGS, type Entity, type Layer, type Linetype, type Settings, type Shape, type Sheet, type EntityId, type Projection, type ViewEnt, type Picture } from '../document/types';
 import { settled } from '../document/blockEdit';
 import { LOOKS } from '../document/looks';
+import { isFit } from '../document/tolerance';
 import type { Drawing } from '../document/document';
 
 /** Format własny: JSON z numerem wersji. Każda zmiana struktury podnosi VERSION i dopisuje migrację. */
 export const MAGIC = 'cad-lite';
 /** Program nazywał się wcześniej Kreska; jego pliki mają tę samą budowę i nadal się otwierają. */
 const OLD_MAGIC = 'kreska';
-export const VERSION = 7;
+export const VERSION = 8;
 /** Rysunek bez nowszych obiektów zapisuje się w starszej wersji, żeby otwierał się też w starszym programie. */
-const [FLAT_VERSION, SOLID_VERSION, VIEW_VERSION, PICTURE_VERSION, NOTE_VERSION] = [2, 3, 4, 5, 6];
+const [FLAT_VERSION, SOLID_VERSION, VIEW_VERSION, PICTURE_VERSION, NOTE_VERSION, PARTS_VERSION] = [2, 3, 4, 5, 6, 7];
 export const EXTENSION = '.cadlite';
 
 export interface DrawingData { settings: Settings; layers: Layer[]; blocks: BlockDef[]; entities: Entity[]; layouts: Sheet[]; linetypes: Linetype[]; projections?: [EntityId, Projection, true?][] }
@@ -29,6 +30,8 @@ const migrations: Record<number, (raw: Raw) => Raw> = {
   5: (raw) => raw,
   // Wersja 7 dodała wykaz części.
   6: (raw) => raw,
+  // Wersja 8 dodała tolerancje wymiarów i znaki chropowatości.
+  7: (raw) => raw,
 };
 
 export function snapshot(doc: Drawing): DrawingData {
@@ -61,12 +64,19 @@ export function save(doc: Drawing): string {
     ...data, blocks: data.blocks.map((b) => ({ ...b, entities: pack(b.entities) })),
     entities: pack(data.entities), layouts: data.layouts.map((l) => ({ ...l, entities: pack(l.entities) })),
   };
-  const has = (type: Entity['type']) => [data.entities, ...data.blocks.map((b) => b.entities), ...(data.layouts ?? []).map((l) => l.entities)].some((l) => l.some((e) => e.type === type));
-  const version = has('parts') ? VERSION : has('leader') ? NOTE_VERSION : pictures.size ? PICTURE_VERSION : data.projections ? VIEW_VERSION : shapes.size ? SOLID_VERSION : FLAT_VERSION;
+  const any = (test: (e: Entity) => boolean) => [data.entities, ...data.blocks.map((b) => b.entities), ...(data.layouts ?? []).map((l) => l.entities)].some((l) => l.some(test));
+  const has = (type: Entity['type']) => any((e) => e.type === type);
+  const version = any((e) => (e.type === 'dim' && !!e.tol) || (e.type === 'leader' && e.look === 'finish')) ? VERSION : has('parts') ? PARTS_VERSION : has('leader') ? NOTE_VERSION : pictures.size ? PICTURE_VERSION : data.projections ? VIEW_VERSION : shapes.size ? SOLID_VERSION : FLAT_VERSION;
   return JSON.stringify({
     format: MAGIC, version, ...(shapes.size || pictures.size ? packed : data),
     ...(shapes.size && { shapes: [...shapes.keys()] }), ...(pictures.size && { pictures: [...pictures.keys()] }),
   });
+}
+
+/** Rysunek zapisany bez wyboru separatora zostaje przy kropce, z którą powstał. */
+function settingsOf(raw: Partial<Settings> | undefined): Settings {
+  const { comma: _, ...rest } = DEFAULT_SETTINGS;
+  return { ...rest, ...raw };
 }
 
 export function parse(text: string): DrawingData {
@@ -87,7 +97,7 @@ export function parse(text: string): DrawingData {
   const dropped = list('entities').length - entities.length;
   if (dropped) console.warn(`Pominięto uszkodzone obiekty: ${dropped}`);
   return {
-    settings: { ...DEFAULT_SETTINGS, ...(raw['settings'] as Partial<Settings> | undefined) },
+    settings: settingsOf(raw['settings'] as Partial<Settings> | undefined),
     layers: list('layers').filter((l) => typeof l['name'] === 'string').map((l) => ({ ...DEFAULT_LAYER, ...l }) as Layer),
     blocks: list('blocks').filter((b) => typeof b['name'] === 'string' && Array.isArray(b['entities']) && isVec(b['base']))
       .map((b) => ({ ...b, entities: unpack(b['entities']).filter(isEntity) }) as unknown as BlockDef),
@@ -130,11 +140,14 @@ const isPicture = (x: unknown): x is Picture => {
     && ['w', 'h'].every((k) => num(p[k]) && (p[k] as number) > 0);
 };
 
+const isFinish = (x: unknown): boolean => { const f = x as Raw; return !!f && typeof f === 'object' && ['any', 'cut', 'keep'].includes(f['kind'] as string) && (f['n'] === undefined || num(f['n'])) && (f['method'] === undefined || typeof f['method'] === 'string') && ['all', 'dock'].every((k) => f[k] === undefined || f[k] === true); };
+const isTol = (x: unknown): boolean => { const t = x as Raw; return !!t && (t['t'] === 'fit' ? typeof t['code'] === 'string' && isFit(t['code']) : t['t'] === 'sym' ? num(t['v']) && (t['v'] as number) > 0 : (t['t'] === 'dev' || t['t'] === 'lim') && num(t['up']) && num(t['low'])); };
+
 /** Wymagane pola każdego typu. Plik z zewnątrz nie może wprowadzić do modelu NaN ani braków. */
 const SHAPE: Record<Entity['type'], (e: Raw) => boolean> = {
   image: (e) => !!e['picture'] && typeof e['picture'] === 'object' && isVec(e['p']) && isVec(e['u']) && isVec(e['v']) && (e['fade'] === undefined || (num(e['fade']) && (e['fade'] as number) >= 0 && (e['fade'] as number) < 1)),
   leader: (e) => Array.isArray(e['tips']) && e['tips'].length > 0 && e['tips'].every(isVec) && isVec(e['at']) && typeof e['text'] === 'string'
-    && ['dot', 'none', undefined].includes(e['end'] as string) && ['side', 'circle', undefined].includes(e['look'] as string) && ['left', 'right', undefined].includes(e['side'] as string) && (e['size'] === undefined || (num(e['size']) && (e['size'] as number) > 0))
+    && ['dot', 'none', undefined].includes(e['end'] as string) && ['side', 'circle', 'finish', undefined].includes(e['look'] as string) && (e['look'] === 'finish') === isFinish(e['finish']) && ['left', 'right', undefined].includes(e['side'] as string) && (e['size'] === undefined || (num(e['size']) && (e['size'] as number) > 0))
     && (e['links'] === undefined || (!!e['links'] && typeof e['links'] === 'object' && Object.entries(e['links']).every(([k, id]) => /^\d+$/.test(k) && num(id)))),
   parts: (e) => isVec(e['p']) && typeof e['up'] === 'boolean' && (e['dock'] === undefined || e['dock'] === true) && (e['size'] === undefined || (num(e['size']) && (e['size'] as number) > 0))
     && Array.isArray(e['cols']) && e['cols'].length > 2 && e['cols'].every((c: Raw) => !!c && typeof c['title'] === 'string' && num(c['w']) && (c['w'] as number) > 3 && (c['ha'] === undefined || c['ha'] === 'center'))
@@ -151,7 +164,7 @@ const SHAPE: Record<Entity['type'], (e: Raw) => boolean> = {
   text: (e) => isVec(e['p']) && typeof e['text'] === 'string' && num(e['h']) && num(e['rot']),
   hatch: (e) => (e['assoc'] === undefined || (Array.isArray(e['assoc']) && (e['assoc'] as unknown[]).every(num))) && Array.isArray(e['loops']) && (e['loops'] as unknown[]).every(isPath) && num(e['scale']) && num(e['angle']) && typeof e['pattern'] === 'string'
     && (e['lines'] === undefined || (Array.isArray(e['lines']) && (e['lines'] as Raw[]).every((l) => ['angle', 'x', 'y', 'dx', 'dy'].every((k) => num(l?.[k])) && (l['dy'] as number) > 0 && Array.isArray(l['dashes']) && (l['dashes'] as unknown[]).every(num)))),
-  dim: (e) => isVec(e['a']) && isVec(e['b']) && isVec(e['at']) && ['linear', 'aligned', 'radius', 'diameter', 'angular'].includes(e['kind'] as string)
+  dim: (e) => (e['tol'] === undefined || isTol(e['tol'])) && isVec(e['a']) && isVec(e['b']) && isVec(e['at']) && ['linear', 'aligned', 'radius', 'diameter', 'angular'].includes(e['kind'] as string)
     && (e['links'] === undefined || (!!e['links'] && typeof e['links'] === 'object' && Object.entries(e['links']).every(([k, id]) => ['a', 'b', 'c'].includes(k) && num(id)))),
   insert: (e) => isVec(e['p']) && typeof e['block'] === 'string' && num(e['sx']) && num(e['sy']) && num(e['rot']),
   viewport: (e) => isVec(e['p']) && isVec(e['center']) && ['w', 'h', 'scale'].every((k) => num(e[k]) && (e[k] as number) > 0) && Array.isArray(e['hidden']) && typeof e['border'] === 'boolean',

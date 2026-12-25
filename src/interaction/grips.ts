@@ -1,9 +1,10 @@
-import { type Vec, add, dist, len, lerp, mul, normAngle, perp, polar, sub } from '../geometry/vec';
+import { type Vec, add, dist, len, lerp, mul, normAngle, perp, polar, sub, v } from '../geometry/vec';
 import { arcCurve, imageCorners, transform, viewportCorners } from '../document/entity';
 import { box3 } from '../document/solid';
 import { scaling, translation } from '../geometry/mat';
 import { arcFrom3, bulgeOf, pathCurves, pointAt } from '../geometry/curves';
-import type { Entity, ViewportEnt } from '../document/types';
+import { isMark, settle, stands, undocked } from '../document/finish';
+import { type Entity, type Settings, type ViewportEnt, paperUnit } from '../document/types';
 
 /** Uchwyt: punkt na obiekcie i przepis, jak zmienia go przeciągnięcie. */
 export interface Grip { p: Vec; move: (to: Vec) => Entity; shape: 'point' | 'side' }
@@ -15,8 +16,8 @@ export function resizeViewport(e: ViewportEnt, a: Vec, b: Vec, factor = 1): View
   return { ...e, p, w, h, center: { x: e.center.x + (p.x - e.p.x) / factor, y: e.center.y + (p.y - e.p.y) / factor } };
 }
 
-/** factor = ile mm papieru ma jednostka modelu; potrzebny tylko rzutom. */
-export function gripsOf(e: Entity, factor = 1): Grip[] {
+/** factor = ile mm papieru ma jednostka modelu; potrzebny tylko rzutom. s przydaje się znakom chropowatości, których wielkość zależy od skali opisu. */
+export function gripsOf(e: Entity, factor = 1, s?: Settings): Grip[] {
   const shift = (from: Vec): Grip => ({ p: from, shape: 'point', move: (to) => transform(e, translation(sub(to, from))) });
   switch (e.type) {
     case 'line': return [
@@ -113,7 +114,16 @@ export function gripsOf(e: Entity, factor = 1): Grip[] {
     ];
     case 'point': case 'text': case 'insert': case 'view': return [shift(e.p)];
     case 'parts': return [shift(e.p)];
-    case 'leader': return [
+    case 'leader': if (isMark(e)) {
+      const tip = e.tips[0]!;
+      const still = stands(e);
+      const n = e.finish.n ?? Math.PI / 2;
+      const move = (to: Vec): Entity => ({ ...e, tips: [to], ...(still && { at: to }), finish: undocked(e.finish) });
+      if (!s || e.finish.all) return [{ p: tip, shape: 'point', move }];
+      // Drugi uchwyt siedzi w połowie znaku; przeciągnięty na drugą stronę krawędzi przestawia go, a dalej wyprowadza strzałkę.
+      return [{ p: tip, shape: 'point', move }, { p: still ? polar(tip, n, 1.4 * s.dimText * paperUnit(s) * (e.size ?? 1)) : e.at, shape: 'point', move: (to) => settle(e, to, polar(v(0, 0), n - Math.PI / 2, 1), s) }];
+    }
+    return [
       { p: e.at, shape: 'point', move: (at) => ({ ...e, at }) },
       ...e.tips.map((p, i): Grip => ({ p, shape: 'point', move: (to) => ({ ...e, tips: e.tips.map((q, k) => (k === i ? to : q)) }) })),
     ];

@@ -2,7 +2,9 @@ import type { Path } from '../geometry/curves';
 import { type Vec3, apply3 } from '../geometry/mat3d';
 import { type Vec, DEG, TAU, add, dist, len, mul, normAngle, perp, polar, sub } from '../geometry/vec';
 import { boxOf, isEmpty } from '../geometry/bbox';
-import { dimShape, dimValue } from '../document/dimension';
+import { STACK, dimShape, dimValue, nominal } from '../document/dimension';
+import { tolRuns } from '../document/tolerance';
+import { isMark } from '../document/finish';
 import { leaderShape, leaderSide } from '../document/leader';
 import type { Drawing } from '../document/document';
 import { type Context, explode } from '../document/entity';
@@ -10,7 +12,7 @@ import { interiorPoint, loopSources } from '../document/hatch';
 import { layoutFrame, viewportFactor } from '../document/layout';
 import { baseName, picturesOf } from '../document/pictures';
 import { LINE_SPACING } from '../document/strokeFont';
-import { type BlockDef, DEFAULT_LAYER, type DimEnt, type Entity, type HatchEnt, type Layout, MODEL, type Units, paperMm, paperUnit, type Shape, type SolidEnt, type ImageEnt, type Picture, type Draft, type LeaderEnt, type PartsEnt } from '../document/types';
+import { type BlockDef, DEFAULT_LAYER, type DimEnt, type Settings, type Entity, type HatchEnt, type Layout, MODEL, type Units, paperMm, paperUnit, type Shape, type SolidEnt, type ImageEnt, type Picture, type Draft, type LeaderEnt, type PartsEnt } from '../document/types';
 import { HATCHES, LINETYPES } from '../render/patterns';
 import { colorToAci } from './aci';
 import { fromBase64 } from './base64';
@@ -107,7 +109,8 @@ class Writer {
     let n = 1;
     const collect = (list: Iterable<Entity>, ctx: Context) => {
       for (const e of list) {
-        if (e.type === 'parts') { this.partsBlock(e, ctx); continue; }
+        if (e.type === 'parts') { this.markBlock(e, e.p, 'WYKAZ', ctx); continue; }
+        if (isMark(e)) { this.markBlock(e, e.tips[0]!, 'CHROPOWATOSC', ctx); continue; }
         if (e.type !== 'dim') continue;
         const name = `*D${n++}`;
         this.dimNames.set(e, name);
@@ -158,23 +161,34 @@ class Writer {
     return `${this.out.join('\r\n').replace('@SEED@', this.handle())}\r\n`;
   }
 
-  /** Wykaz idzie do pliku jako blok z linii i tekstów, więc w każdym programie wygląda tak samo i jest jednym obiektem. */
-  private partsBlock(e: PartsEnt, ctx: Context): void {
+  /** Wykaz i znak chropowatości idą do pliku jako bloki z linii i tekstów, więc w każdym programie wyglądają tak samo i są jednym obiektem. */
+  private markBlock(e: PartsEnt | LeaderEnt, base: Vec, prefix: string, ctx: Context): void {
     let k = 1;
     const taken = (n: string) => [...this.doc.blocks.keys(), ...this.dimBlocks.map((b) => b.name)].some((x) => x.toUpperCase() === n);
-    while (taken(`WYKAZ_${k}`)) k++;
-    const name = `WYKAZ_${k}`;
+    while (taken(`${prefix}_${k}`)) k++;
+    const name = `${prefix}_${k}`;
     const entities = (explode(e, ctx) ?? []).map((d, i) => ({ ...d, layer: '0', color: null, linetype: null, id: -1 - i }) as Entity);
-    this.dimBlocks.push({ name, def: { name, base: e.p, entities } });
-    this.partsNames.set(e, name);
+    this.dimBlocks.push({ name, def: { name, base, entities } });
+    this.markNames.set(e, name);
   }
-  private readonly partsNames = new Map<PartsEnt, string>();
+  private readonly markNames = new Map<Entity, string>();
 
   private parts(e: PartsEnt, owner: string): void {
     const { id, layer, color, linetype, weight } = e;
-    this.entity({ id, layer, color, linetype, weight, type: 'insert', block: this.partsNames.get(e)!, p: e.p, sx: 1, sy: 1, rot: 0 }, owner);
+    this.entity({ id, layer, color, linetype, weight, type: 'insert', block: this.markNames.get(e)!, p: e.p, sx: 1, sy: 1, rot: 0 }, owner);
     const { cols, rows, up, dock, size } = e;
-    const data = JSON.stringify({ cols, rows, up, dock, size }).replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+    this.markData({ cols, rows, up, dock, size });
+  }
+
+  private finish(e: LeaderEnt, owner: string): void {
+    const { id, layer, color, linetype, weight, tips, at, text, end, side, size, finish } = e;
+    this.entity({ id, layer, color, linetype, weight, type: 'insert', block: this.markNames.get(e)!, p: tips[0]!, sx: 1, sy: 1, rot: 0 }, owner);
+    this.markData({ tips, at, text, end, side, size, finish });
+  }
+
+  /** Treść, po której nasz import odtworzy obiekt z bloku. */
+  private markData(what: object): void {
+    const data = JSON.stringify(what).replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
     // Dane rozszerzone jednego obiektu mają limit 16 KB; bardzo długi wykaz wróci jako zwykły blok.
     if (data.length > 14000) return;
     this.g(1001, APP); this.g(1000, PARTS_MARK);
@@ -203,6 +217,7 @@ class Writer {
     v('$DIMTXT', () => this.real(40, settings.dimText / pm));
     v('$DIMSTYLE', () => this.g(2, 'Standard'));
     v('$DIMDEC', () => this.g(70, settings.decimals));
+    v('$DIMDSEP', () => this.g(70, settings.comma ? 44 : 46));
     v('$TILEMODE', () => this.g(70, 1));
     v('$PSLTSCALE', () => this.g(70, settings.ltPaper === false ? 0 : 1));
     v('$MEASUREMENT', () => this.g(70, pm === 1 ? 1 : 0));
@@ -291,7 +306,7 @@ class Writer {
     const pm = paperMm(settings.units);
     this.real(40, paperUnit(settings) * pm); this.real(41, settings.dimArrow / pm); this.real(42, 1 / pm); this.real(44, 2 / pm);
     this.g(73, 0); this.g(74, 0); this.g(77, 1); this.real(140, settings.dimText / pm); this.real(147, 1 / pm);
-    this.g(78, 8); this.g(271, settings.decimals); this.g(278, 46);
+    this.g(78, 8); this.g(271, settings.decimals); this.g(278, settings.comma ? 44 : 46);
     this.g(0, 'ENDTAB');
 
     this.modelLayout = this.handle();
@@ -460,7 +475,7 @@ class Writer {
         this.g(90, e.pts.length); this.g(70, e.closed ? 1 : 0); if (!e.pts.some((p) => p.wide)) this.real(43, 0);
         for (const p of e.pts) { this.real(10, p.x); this.real(20, p.y); if (p.wide) { this.real(40, p.wide[0]); this.real(41, p.wide[1]); } if (p.bulge) this.real(42, p.bulge); }
         return;
-      case 'leader': this.leader(e, owner, space); return;
+      case 'leader': if (isMark(e)) this.finish(e, owner); else this.leader(e, owner, space); return;
       case 'parts': this.parts(e, owner); return;
       case 'text': {
         const lines = e.text.split('\n');
@@ -579,8 +594,8 @@ class Writer {
     const u = len(sub(e.b, e.a)) || 1;
     const opposite = add(e.a, sub(e.a, e.b));
     const def = { linear: onLine, aligned: onLine, diameter: opposite, radius: e.a, angular: e.at }[e.kind];
-    this.pt(10, def); this.pt(11, shape.text.p);
-    this.g(70, 32 + kind + 128); this.g(1, encode(e.text ? symbols(e.text) : '')); this.g(71, 5);
+    this.pt(10, def); this.pt(11, shape.at);
+    this.g(70, 32 + kind + 128); this.g(1, this.dimText(e, this.doc.contextOf(space).settings)); this.g(71, 5);
     this.real(42, e.kind === 'angular' ? dimValue(e) * DEG : dimValue(e));
     this.g(3, 'Standard');
     if (e.kind === 'linear' || e.kind === 'aligned') {
@@ -594,14 +609,33 @@ class Writer {
       // DXF nie ma pola na załamanie odnośnika, więc dokładne położenie idzie w danych rozszerzonych.
       this.g(1001, APP); this.pt(1010, e.at);
     }
-    if (e.size || e.factor) {
+    const tol = e.tol?.t === 'fit' ? undefined : e.tol;
+    if (e.size || e.factor || tol) {
       // Odstępstwa od stylu: skala całego wymiaru (40) i mnożnik długości (144).
       const settings = this.doc.contextOf(space).settings;
       this.g(1001, 'ACAD'); this.g(1000, 'DSTYLE'); this.g(1002, '{');
       if (e.size) { this.g(1070, 40); this.real(1040, paperUnit(settings) * paperMm(settings.units) * e.size); }
       if (e.factor) { this.g(1070, 144); this.real(1040, e.factor); }
+      if (tol) {
+        // DIMTOL albo DIMLIM, odchyłki DIMTP i DIMTM (dolna z odwrotnym znakiem), wielkość, miejsca po przecinku i równanie do dołu.
+        const [up, low] = tol.t === 'sym' ? [tol.v, -tol.v] : [tol.up, tol.low];
+        const digits = Math.max(...[up, low].map((n) => (String(Number(Math.abs(n).toFixed(5))).split('.')[1] ?? '').length));
+        this.g(1070, tol.t === 'lim' ? 72 : 71); this.g(1070, 1);
+        this.g(1070, 47); this.real(1040, up); this.g(1070, 48); this.real(1040, -low);
+        this.g(1070, 146); this.real(1040, STACK.size);
+        for (const [code, n] of [[272, digits], [283, 0], [284, 8]] as const) { this.g(1070, code); this.g(1070, n); }
+      }
       this.g(1002, '}');
     }
+  }
+
+  /** Pasowanie nie ma w DXF własnych pól, więc idzie za wartością wymiaru jako tekst, a odchyłki jako ułamek z daszkiem. */
+  private dimText(e: DimEnt, settings: Settings): string {
+    if (e.tol?.t !== 'fit') return encode(e.text ? symbols(e.text) : '');
+    const [first, stack] = tolRuns(e.tol, nominal(e, settings), settings);
+    const odd = typeof stack === 'object' ? `{\\H${STACK.size}x;\\S${[stack.up, stack.low].map((n) => (n === '0' ? ' 0' : n)).join('^')};})` : '';
+    // Dopisek użytkownika może zawierać $, więc bez wzorca zamiany.
+    return encode(symbols(e.text || '<>')).replace('<>', () => `<>${encode(symbols(first as string))}${odd}`);
   }
 
   private objects(): void {

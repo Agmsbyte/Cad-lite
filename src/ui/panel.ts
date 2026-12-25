@@ -1,7 +1,9 @@
 import type { Drawing, Transaction } from '../document/document';
-import { formatNumber } from '../document/dimension';
+import { formatNumber, nominal } from '../document/dimension';
+import { TOL_HELP, fitLimits, formatTol, pair, parseTol } from '../document/tolerance';
 import { insertable } from '../document/blockEdit';
 import { linked } from '../document/dimLinks';
+import { finishText, isMark, stands, undocked } from '../document/finish';
 import { linkedLeader } from '../document/leaderLinks';
 import { dockPoint } from '../document/parts';
 import { attached } from '../document/hatch';
@@ -13,7 +15,7 @@ import { PAPERS, SCALES, fitModel, paperName, resizeLayout, scaleLabel } from '.
 import { measure, transform } from '../document/entity';
 import { baseName } from '../document/pictures';
 import type { View } from '../interaction/view';
-import { DEFAULT_LAYER, type BlockDef, type Entity, type ImageEnt, type InsertEnt, type Layer, type Layout, MODEL, type PartsEnt, type Settings, type Units, type ViewEnt } from '../document/types';
+import { DEFAULT_LAYER, type BlockDef, type DimEnt, type Finish, type LeaderEnt, type Entity, type ImageEnt, type InsertEnt, type Layer, type Layout, MODEL, type PartsEnt, type Settings, type Units, type ViewEnt } from '../document/types';
 import { rotation, scaling } from '../geometry/mat';
 import { DEG, angleOf, dist } from '../geometry/vec';
 import type { CommandManager, Selection } from '../interaction/command';
@@ -21,6 +23,7 @@ import { HATCHES, LINETYPES, WEIGHTS } from '../render/patterns';
 import { $, h, icon } from './dom';
 import { ICONS } from './icons';
 
+const typeName = (e: Entity): string => (isMark(e) ? 'Znak chropowatości' : TYPE_NAMES[e.type]);
 const TYPE_NAMES: Record<Entity['type'], string> = {
   solid: 'Bryła', line: 'Linia', polyline: 'Polilinia', circle: 'Okrąg', arc: 'Łuk', ellipse: 'Elipsa', point: 'Punkt',
   text: 'Tekst', hatch: 'Kreskowanie', dim: 'Wymiar', insert: 'Wstawienie bloku', viewport: 'Rzut modelu', view: 'Rzut brył', image: 'Obraz', leader: 'Odnośnik', parts: 'Wykaz części',
@@ -119,14 +122,14 @@ export class Panel {
     const same = <T>(get: (e: Entity) => T): T | undefined => { const v = get(list[0]!); return list.every((e) => get(e) === v) ? v : undefined; };
     const setAll = (name: string, patch: Partial<Pick<Entity, 'layer' | 'color' | 'linetype' | 'weight'>>) => this.change(name, (tx) => { for (const e of list) if (this.doc.isEditable(e)) tx.replace({ ...e, ...patch } as Entity); });
     const one = list.length === 1 ? list[0]! : null;
-    const kinds = [...new Set(list.map((e) => TYPE_NAMES[e.type]))];
+    const kinds = [...new Set(list.map(typeName))];
     const color = same((e) => e.color);
     const ref = this.doc.layerOf(list[0]!);
     const picker = h('input', { id: 'p-color', type: 'color', 'aria-label': 'Kolor', value: toHex(color ?? ref.color), onchange: () => setAll('Kolor', { color: picker.value }) });
     const weight = same((e) => e.weight);
     const type = same((e) => e.linetype);
     return h('section', {},
-      h('h2', {}, one ? TYPE_NAMES[one.type] : `Zaznaczone: ${list.length}`, h('button', { type: 'button', onclick: () => this.sel.clear() }, 'Odznacz')),
+      h('h2', {}, one ? typeName(one) : `Zaznaczone: ${list.length}`, h('button', { type: 'button', onclick: () => this.sel.clear() }, 'Odznacz')),
       one ? null : h('p', {}, kinds.join(', ')),
       h('div', { class: 'fields' },
         ...this.choice('p-layer', 'Warstwa', same((e) => e.layer) ?? null, [...this.doc.layers.keys()].map((n) => [n, n] as const), (layer) => setAll('Warstwa', { layer })),
@@ -179,6 +182,7 @@ export class Panel {
         ...this.choice('p-ha', 'Wyrównanie', e.ha, [['left', 'Do lewej'], ['center', 'Do środka'], ['right', 'Do prawej']], (v) => put({ ...e, ha: v as typeof e.ha })),
       ];
       case 'dim': return [...text('p-text', 'Tekst', e.text ?? '', (s) => { const { text: _, ...rest } = e; put(s.trim() ? { ...e, text: s } : rest as Entity); }, 'puste = pomiar, <> = wartość'),
+        ...this.tolerance(e, put),
         ...row('Powiązanie', e.links ? 'podąża za obiektem' : 'brak'),
         h('div', { class: 'buttons wide' }, ...(e.links
           ? [
@@ -194,7 +198,7 @@ export class Panel {
         ...(e.dock ? [] : [...xy('p-p', 'Róg', e.p, (p) => put({ ...e, p })), ...this.choice('p-up', 'Wiersze', e.up ? 'up' : 'down', [['up', 'W górę, nagłówek na dole'], ['down', 'W dół, nagłówek na górze']], (s) => put({ ...e, up: s === 'up' }))]),
         ...this.number('p-size', 'Wielkość', e.size ?? 1, (n) => { const { size: _, ...rest } = e; if (n > 0) put(n === 1 ? rest : { ...rest, size: n }); }, { min: 0 }),
       ];
-      case 'leader': return [
+      case 'leader': if (isMark(e)) return this.surface(e, put); return [
         ...text('p-text', e.look === 'circle' ? 'Numer' : 'Opis', e.text, (s) => s.trim() && put({ ...e, text: s.trim() })),
         ...this.choice('p-look', 'Wygląd', e.look ?? '', [['', 'Tekst nad półką'], ['side', 'Tekst obok linii'], ['circle', 'Numer w kółku']], (s) => { const { look: _, ...rest } = e; put(s ? { ...rest, look: s as 'side' | 'circle' } : rest); }),
         ...this.choice('p-end', 'Koniec linii', e.end ?? '', [['', 'Strzałka'], ['dot', 'Kropka'], ['none', 'Bez znaku']], (s) => { const { end: _, ...rest } = e; put(s ? { ...rest, end: s as 'dot' | 'none' } : rest); }),
@@ -352,8 +356,59 @@ export class Panel {
         ...this.number('s-text', 'Tekst [mm]', s.dimText, (n) => n > 0 && set({ dimText: n }), { min: 0 }),
         ...this.number('s-arrow', 'Strzałki [mm]', s.dimArrow, (n) => n > 0 && set({ dimArrow: n }), { min: 0 }),
         ...this.number('s-dec', 'Po przecinku', s.decimals, (n) => set({ decimals: Math.min(8, Math.round(n)) }), { min: 0 }),
+        ...this.choice('s-comma', 'Separator', s.comma ? ',' : '.', [[',', 'przecinek: 12,5'], ['.', 'kropka: 12.5']], (v) => set({ comma: v === ',' })),
       ),
       h('p', {}, 'Skala opisu ustala wielkość wymiarów i wzorów linii. Wybierz tę, w której wydrukujesz rysunek.'));
+  }
+
+  private surface(e: LeaderEnt & { finish: Finish }, put: (e: Entity) => void): Node[] {
+    const s = this.doc.settings;
+    const { finish: f } = e;
+    const patch = (next: Finish) => put({ ...e, finish: next });
+    const value = h('textarea', { id: 'p-text', rows: Math.min(4, Math.max(2, e.text.split('\n').length)), value: e.text, placeholder: 'Ra 3,2', onchange: () => put({ ...e, text: finishText(value.value, s) }) });
+    const method = h('input', { id: 'p-method', value: f.method ?? '', placeholder: 'np. szlifowane', autocomplete: 'off', onchange: () => { const { method: _, ...rest } = f; const m = method.value.trim(); patch(m ? { ...rest, method: m } : rest); } });
+    const linked = !!e.links;
+    return [
+      h('label', { htmlFor: 'p-text' }, 'Chropowatość'), value,
+      ...this.choice('p-kind', 'Rodzaj', f.kind, [['cut', 'Z usuwaniem materiału'], ['keep', 'Bez usuwania'], ['any', 'Dowolna obróbka']], (kind) => patch({ ...f, kind: kind as Finish['kind'] })),
+      h('label', { htmlFor: 'p-method' }, 'Obróbka'), method,
+      ...(f.all && this.doc.layout ? this.check('p-dock', this.doc.layout.frame ? 'Nad tabelką' : 'W rogu', !!f.dock, (on) => patch(on ? { ...f, dock: true } : undocked(f))) : []),
+      ...this.number('p-size', 'Wielkość', e.size ?? 1, (n) => { const { size: _, ...rest } = e; if (n > 0) put(n === 1 ? rest : { ...rest, size: n }); }, { min: 0 }),
+      h('label', {}, 'Powiązanie'), h('output', {}, f.all ? 'cały rysunek' : linked ? 'podąża za krawędzią' : 'brak'),
+      ...(f.all ? [] : [h('div', { class: 'buttons wide' },
+        ...(!stands(e) ? [h('button', { type: 'button', class: 'btn', title: 'Znak bez strzałki, wprost na krawędzi', onclick: () => put({ ...e, at: e.tips[0]! }) }, 'Postaw na krawędzi')] : []),
+        h('button', { type: 'button', class: 'btn', onclick: () => patch({ ...f, n: (f.n ?? Math.PI / 2) + Math.PI }) }, 'Druga strona'),
+        linked ? h('button', { type: 'button', class: 'btn', title: 'Znak przestanie podążać za krawędzią', onclick: () => { const { links: _, ...rest } = e; put(rest as Entity); } }, 'Odłącz')
+          : h('button', { type: 'button', class: 'btn', onclick: () => { const next = linkedLeader(this.doc, e); if (next === e) this.say('Znak nie stoi na żadnej krawędzi'); else put(next); } }, 'Powiąż z krawędzią'))]),
+    ];
+  }
+
+  /** Tolerancja jednym polem: to samo, co wpisuje się na rysunku. */
+  private tolerance(e: DimEnt, put: (e: Entity) => void): Node[] {
+    const s = this.doc.settings;
+    const { tol, ...rest } = e;
+    const shown = formatTol(tol, s);
+    const input = h('input', { id: 'p-tol', value: shown, placeholder: 'H7, ±0,1, +0,2 -0,1', autocomplete: 'off', onchange: () => {
+      const next = parseTol(input.value);
+      if (next === null) { this.say(`Nie rozumiem tej tolerancji. Wpisz ${TOL_HELP}`); input.value = shown; return; }
+      put(next ? { ...rest, tol: next.t === 'fit' && tol?.t === 'fit' && tol.dev ? { ...next, dev: true } : next.t === 'dev' && tol?.t === 'lim' ? { ...next, t: 'lim' } : next } : rest);
+    } });
+    const fits = e.kind !== 'radius' && e.kind !== 'angular';
+    const limits = tol?.t === 'fit' && fits ? fitLimits(tol.code, nominal(e, s), s) : null;
+    const spare = e.text === '(<>)';
+    const row = (label: string, text: string): Node[] => [h('label', {}, label), h('output', {}, text)];
+    return [
+      h('label', { htmlFor: 'p-tol' }, 'Tolerancja'), input,
+      ...(tol?.t === 'fit' && !tol.code.includes('/') ? [
+        ...(limits ? this.check('p-dev', 'Z odchyłkami', !!tol.dev, (dev) => put({ ...rest, tol: { t: 'fit', code: tol.code, ...(dev && { dev: true as const }) } })) : []),
+        ...row('Odchyłki', limits ? (({ up, low }) => `${up} / ${low}`)(pair(limits.up, limits.low, s)) : fits ? 'poza normą dla tego wymiaru' : 'tylko przy średnicy i długości'),
+      ] : []),
+      ...(tol && tol.t !== 'fit' ? this.check('p-lim', 'Graniczne', tol.t === 'lim', (on) => {
+        const [up, low] = tol.t === 'sym' ? [tol.v, -tol.v] : [tol.up, tol.low];
+        put({ ...rest, tol: on ? { t: 'lim', up, low } : up === -low ? { t: 'sym', v: up } : { t: 'dev', up, low } });
+      }) : []),
+      ...(!e.text || spare ? this.check('p-aux', 'Pomocniczy', spare, (on) => { const { text: _, ...plain } = e; put(on ? { ...plain, text: '(<>)' } : plain); }) : []),
+    ];
   }
 
   // ── Warstwy ───────────────────────────────────────────────────────────────

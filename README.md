@@ -30,6 +30,8 @@ Folder `pdf` to czytnik pdf.js (3 MB, na początek pobiera się ok. 0,6 MB po ko
 | Arkusze | kartki A4–A0 z ramką i tabelką, rzuty w różnych skalach, warstwy osobno w każdym rzucie, rysowanie na papierze |
 | Precyzja | przyciąganie do 9 rodzajów punktów, ortho, śledzenie biegunowe, siatka, współrzędne z klawiatury |
 | Odnośniki | strzałka lub kropka, linia i półka z opisem; kilka strzałek do jednego opisu, numery pozycji w kółkach liczone po kolei; skojarzone z obiektami i rzutami |
+| Tolerancje | pasowania ISO 286 do 500 mm z odchyłkami liczonymi z tabel normy (`H7`, `js6`, `H7/g6`), odchyłki `±0,1` i `+0,2 -0,1`, wymiary graniczne i pomocnicze; do DXF idą jako tolerancje wymiaru |
+| Chropowatość | znaki ISO 1302 w trzech odmianach, z wartościami Ra i Rz i sposobem obróbki; stoją na krawędzi i idą za nią, a znak zbiorczy trzyma się miejsca nad tabelką |
 | Wykaz części | tabela nad tabelką rysunkową zbiera numery z kółek; edycja jak w arkuszu kalkulacyjnym, wklejanie z Excela, zapis CSV; zmiana numeru działa w obie strony |
 | Podkłady PDF | strona jako linie, łuki i teksty, do których działa przyciąganie, albo jako obraz (skany); skala z opisu na rysunku, z listy albo według znanego wymiaru; jeden obiekt na zablokowanej warstwie |
 | Obrazy | podkład do obrysowania i logotyp na arkuszu: z pliku, przeciągnięte albo ze schowka (PNG, JPEG, WebP, GIF, SVG); skalowanie według znanego wymiaru, wyblaknięcie, przezroczystość; w PDF w pełnej jakości |
@@ -61,6 +63,8 @@ Zasady, których warto pilnować:
 - Wymiar pamięta obiekty, na których stoją jego punkty (`links`). W modelu przenosi go ta sama transakcja (`src/document/dimLinks.ts`). Na rzucie robi to `Drawing.followViews` poza historią cofania, bo linie rzutów też są poza nią.
 - Odnośnik (`leader`) może wskazywać dowolne miejsce na krawędzi albo wnętrze pola, a nie tylko punkt charakterystyczny. Szuka go w zmienionym obiekcie `src/document/leaderLinks.ts`: najpierw przekształceniem całości, potem położeniem na tej samej krawędzi.
 - Wykaz części (`parts`) aktualizuje transakcja (`refreshParts` w `src/document/parts.ts`), więc kółko i wiersz cofają się razem. Program nigdy sam nie kasuje wpisanych danych.
+- Tabele pasowań (`src/document/fits.ts`) są przepisane z ISO 286-1, a nie liczone ze wzorów. Porównano je z czterema innymi zestawieniami, a różnice wyjaśniono szerokością pola. Pasowanie liczy się z wymiaru pokazanego na rysunku, żeby szum współrzędnych nie zmieniał przedziału.
+- Znak chropowatości jest odnośnikiem (`leader`) o innym wyglądzie (`src/document/finish.ts`), więc śledzenie krawędzi, kopiowanie i cofanie ma wspólne. Przy śledzeniu rzutów liczy się tylko położenie: silnik 3D oddaje krawędzie za każdym razem w innej kolejności.
 - Rozsuwanie rzutów (`src/document/arrange.ts`) traktuje rzut z wymiarami i dopiskami jako całość, a rzuty w jednej osi jako jedną zmienną. Szuka układu o najmniejszym ruchu. Kolizje sprzed zmiany zostawia, bo ktoś mógł je ustawić celowo.
 - `src/io/pdfRead.ts` wykonuje operatory strony, które podaje pdf.js, i zapisuje je jako obiekty: krzywe zamienia na łuki, cienkie pola na linie, przycięcia i desenie na gotową geometrię. Nie zna przeglądarki, więc testy uruchamiają go w Node. Czytnik działa w osobnym wątku, który można przerwać (`src/ui/pdfClient.ts`).
 - Podkład jest zwykłym blokiem. Przyciąganie i wskazywanie w dużych blokach korzysta z indeksu (`src/document/blockIndex.ts`), więc 100 tysięcy linii nie spowalnia myszy.
@@ -107,8 +111,10 @@ python scripts/check_dxf.py out/kontrola.dxf out/arkusz.png Kontrola
 - Zamianę PDF na linie sprawdzono na 1134 plikach testowych pdf.js i 131 rysunkach z publicznych DXF, porównując obraz z `pdftoppm`.
 - Import pomija bryły ACIS (3DSOLID), regiony, maski (WIPEOUT), tolerancje geometryczne i obiekty nakładek. Program wypisuje, co pominął. Binarnego DXF nie czyta.
 - Linie konstrukcyjne (XLINE, RAY) po wczytaniu mają długość rysunku, a multilinie i tabele są zwykłymi obiektami.
-- Gdy wymiar w pliku ma inny zapis niż w programie (stopy i cale, tolerancje), zostaje tekst z pliku i nie zmienia się razem z geometrią.
+- Gdy wymiar w pliku ma inny zapis niż w programie (stopy i cale, nietypowe dopiski), zostaje tekst z pliku i nie zmienia się razem z geometrią.
 - Odnośnik w DXF to LEADER z opisem MTEXT. Odnośniki z innych programów wczytują się jako odnośniki, gdy mają prostą linię i jeden opis; krzywoliniowe, łamane i z blokiem zamiast tekstu zostają liniami i tekstem. Położenie tekstu się nie zmienia.
+- Pasowania poza ISO 286 (powyżej 500 mm, pola `za`, `zb`, `zc`) zapisują się jako samo oznaczenie, bez odchyłek. Nie ma jeszcze tolerancji kształtu i położenia ani baz.
+- Znak chropowatości w DXF jest blokiem z linii i tekstów. U nas wraca jako znak, o ile nikt nie zmienił jego treści.
 - Wykaz części w DXF jest blokiem z linii i tekstów. U nas wraca jako wykaz, o ile nikt nie zmienił jego treści w innym programie i nie ma więcej niż ok. 14 tysięcy znaków.
 - Wykaz nie dzieli się na kilka arkuszy ani kolumn. Liczbę sztuk wpisuje się ręcznie.
 - Wymiary i odnośniki wczytane z DXF nie są powiązane z obiektami; wiąże je komenda POWIAZ. Do DXF powiązania nie trafiają.

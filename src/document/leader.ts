@@ -1,15 +1,17 @@
 import { type Curve, arc, seg } from '../geometry/curves';
 import { type Vec, TAU, add, dist, mul, norm, perp, polar, sub, v } from '../geometry/vec';
+import { finishShape } from './finish';
 import { LINE_SPACING, type TextGeom, textBox, textWidth } from './strokeFont';
 import { type LeaderEnt, type Settings, paperUnit } from './types';
 
 /** Odnośnik rozłożony na to, co widać. fills to groty i kropki jako wielokąty wypukłe. */
-export interface LeaderShape { curves: Curve[]; fills: Vec[][]; text: (TextGeom & { type: 'text' }) | null; quad: Vec[] | null }
+export interface LeaderShape { curves: Curve[]; fills: Vec[][]; text: (TextGeom & { type: 'text' }) | null; /** Pozostałe napisy znaku chropowatości. */ extra?: (TextGeom & { type: 'text' })[]; quad: Vec[] | null }
 
 /** Strona, w którą idzie półka: od wskazanych miejsc na zewnątrz. */
 export const leaderSide = (e: Pick<LeaderEnt, 'tips' | 'at' | 'side'>): 1 | -1 => (e.side ? (e.side === 'right' ? 1 : -1) : e.at.x >= e.tips.reduce((n, p) => n + p.x, 0) / e.tips.length - 1e-9 ? 1 : -1);
 
 export function leaderShape(e: LeaderEnt, s: Settings): LeaderShape {
+  if (e.look === 'finish' && e.finish) return finishShape({ ...e, finish: e.finish }, s);
   const u = paperUnit(s) * (e.size ?? 1);
   const h = s.dimText * u;
   const size = s.dimArrow * u;

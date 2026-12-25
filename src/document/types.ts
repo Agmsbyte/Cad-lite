@@ -69,7 +69,13 @@ export interface DimEnt extends Common {
   readonly factor?: number;
   /** Obiekty, z którymi wędrują punkty wymiaru. */
   readonly links?: DimLinks;
+  readonly tol?: DimTol;
 }
+/** Tolerancja: pole ISO 286 (dev = z odchyłkami), odchyłka w obie strony, górna i dolna albo wymiary graniczne. Liczby w jednostkach rysunku, kąty w stopniach. */
+export type DimTol =
+  | { readonly t: 'fit'; readonly code: string; readonly dev?: true }
+  | { readonly t: 'sym'; readonly v: number }
+  | { readonly t: 'dev' | 'lim'; readonly up: number; readonly low: number };
 export type DimLinks = Readonly<Partial<Record<'a' | 'b' | 'c', EntityId>>>;
 export interface InsertEnt extends Common {
   readonly type: 'insert'; readonly block: string; readonly p: Vec;
@@ -121,13 +127,28 @@ export interface LeaderEnt extends Common {
   /** Koniec linii: strzałka na krawędzi (brak pola), kropka wewnątrz pola albo sama linia. */
   readonly end?: 'dot' | 'none';
   /** side = tekst obok krótkiej półki, circle = numer pozycji w kółku; brak = tekst nad półką. */
-  readonly look?: 'side' | 'circle';
+  readonly look?: 'side' | 'circle' | 'finish';
+  /** Znak chropowatości; jest zawsze i tylko przy look = 'finish'. */
+  readonly finish?: Finish;
   /** Strona opisu; brak = na zewnątrz od strzałek. */
   readonly side?: 'left' | 'right';
   /** Wielkość względem ustawień rysunku; brak = 1. */
   readonly size?: number;
   /** Obiekt, za którym idzie strzałka o danym numerze. */
   readonly links?: Readonly<Record<number, EntityId>>;
+}
+
+export interface Finish {
+  /** Dowolna obróbka, obróbka z usuwaniem materiału albo bez niego. */
+  readonly kind: 'any' | 'cut' | 'keep';
+  /** Kierunek, w którym znak odstaje od krawędzi, w radianach. */
+  readonly n?: number;
+  /** Sposób obróbki nad kreską. */
+  readonly method?: string;
+  /** Znak zbiorczy: dotyczy wszystkich powierzchni bez własnego oznaczenia. */
+  readonly all?: true;
+  /** Znak zbiorczy trzyma się miejsca nad tabelką i wykazem. */
+  readonly dock?: true;
 }
 
 /** Kolumna wykazu; szerokość w milimetrach papieru. */
@@ -234,6 +255,8 @@ export interface Settings {
   /** Wysokość tekstu i strzałek wymiarowych w mm na papierze. */
   readonly dimText: number; readonly dimArrow: number;
   readonly decimals: number;
+  /** Przecinek w wymiarach; brak = kropka, jak w rysunkach zapisanych, zanim pojawił się wybór. */
+  readonly comma?: boolean;
   /** Długość jednostki wzoru dla typów linii wczytanych z pliku (LTSCALE). */
   readonly ltScale?: number;
   /** false = kreski w rzutach mają długość z modelu, a nie z papieru (PSLTSCALE = 0). */
@@ -248,7 +271,7 @@ export const DEFAULT_LAYER: Layer = {
 };
 
 export const DEFAULT_SETTINGS: Settings = {
-  units: 'mm', currentLayer: '0', annoScale: 1, dimText: 3.5, dimArrow: 3, decimals: 1,
+  units: 'mm', currentLayer: '0', annoScale: 1, dimText: 3.5, dimArrow: 3, decimals: 1, comma: true,
 };
 
 /** Ile milimetrów ma jednostka rysunku. */

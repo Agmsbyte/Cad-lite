@@ -5,6 +5,7 @@ import { type Mat, apply, compose, inverse, translation } from '../geometry/mat'
 import type { Vec } from '../geometry/vec';
 import type { Drawing, EntityChange, Transaction } from './document';
 import { type Context, boundsOf, curvesOf, transform } from './entity';
+import { isMark } from './finish';
 import { SCALES, TITLE_H, scaleLabel } from './layout';
 import { type ViewLines, viewMatrix } from './projection';
 import { type Entity, type EntityId, type Layout, UNIT_MM, type ViewEnt } from './types';
@@ -68,7 +69,8 @@ function itemsOf(doc: Drawing, layout: Layout, was: Before = {}, pending?: Reado
     let host = links.map((id) => byId.get(id)).find(Boolean);
     const map = host && pending?.get(host.view.id);
     if (map) box = boxOf([{ x: box.minX, y: box.minY }, { x: box.maxX, y: box.maxY }].map((p) => apply(map, p)));
-    const fixed = e.type === 'parts' || e.type === 'viewport';
+    // Znak zbiorczy dotyczy całego arkusza, więc nie jedzie z rzutem, na który trafił.
+    const fixed = e.type === 'parts' || e.type === 'viewport' || (isMark(e) && !!e.finish.all);
     if (!host && !fixed && doc.isEditable(e)) {
       // Wymiar i odnośnik poznajemy po tym, co wskazują, bo sam opis stoi nieraz daleko od rzutu.
       const [points, reach] = e.type === 'dim' ? [[e.a, e.b], 1] as const : e.type === 'leader' ? [e.tips, 1] as const : [[{ x: (box.minX + box.maxX) / 2, y: (box.minY + box.maxY) / 2 }], NEAR] as const;
@@ -89,11 +91,21 @@ function itemsOf(doc: Drawing, layout: Layout, was: Before = {}, pending?: Reado
   return [...views.map((x): Item => ({ key: String(x.view.id), view: doc.isEditable(x.view) ? x.view : null, box: x.box!, core: x.lines.body, solid: false, curves: x.curves, notes: x.notes })), ...out];
 }
 
+/** Czy punkt leży w pustym środku rzutu, czyli z każdej strony ma jakąś jego kreskę? */
+function enclosed({ core, curves }: Item, p: Vec): boolean {
+  const e = 1e-6;
+  const rays: BBox[] = [
+    { minX: p.x, maxX: core.maxX + 1, minY: p.y - e, maxY: p.y + e }, { minX: core.minX - 1, maxX: p.x, minY: p.y - e, maxY: p.y + e },
+    { minX: p.x - e, maxX: p.x + e, minY: p.y, maxY: core.maxY + 1 }, { minX: p.x - e, maxX: p.x + e, minY: core.minY - 1, maxY: p.y },
+  ];
+  return p.x > core.minX && p.x < core.maxX && p.y > core.minY && p.y < core.maxY && rays.every((r) => curves.some((k) => curveTouchesBox(k, r)));
+}
+
 /** Czy kreski naprawdę się spotykają? Same prostokąty izometrii potrafią zachodzić na siebie pustymi rogami. */
 function collide(a: Item, b: Item): boolean {
   if (apart(a.box, b.box)) return false;
   const c = cross(a.box, b.box);
-  const inside = (i: Item) => i.solid || i.curves.some((k) => curveTouchesBox(k, c));
+  const inside = (i: Item) => i.solid || i.curves.some((k) => curveTouchesBox(k, c)) || (!!i.view && enclosed(i, { x: (c.minX + c.maxX) / 2, y: (c.minY + c.maxY) / 2 }));
   return inside(a) && inside(b);
 }
 
@@ -345,7 +357,7 @@ export function refreshArrangement(doc: Drawing, tx: Transaction, changes: reado
   for (const layout of [...doc.layouts.values()]) {
     const sized = layouts.find((c) => c.after?.id === layout.id && c.before && (c.before.width !== layout.width || c.before.height !== layout.height || c.before.frame !== layout.frame));
     const ctx = doc.contextOf(layout.id);
-    const room = (e: Entity | undefined) => (e?.type === 'parts' ? boundsOf(e, ctx) : null);
+    const room = (e: Entity | undefined) => (e && (e.type === 'parts' || (isMark(e) && e.finish.dock)) ? boundsOf(e, ctx) : null);
     const grown = changes.filter((c) => {
       if (c.space !== layout.id || !c.after) return false;
       if (c.after.type === 'view') return c.before?.type === 'view' && c.before.scale !== c.after.scale;

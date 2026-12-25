@@ -1,6 +1,7 @@
 import { nextNumber } from '../document/leader';
-import { anchorAt, linkedLeader } from '../document/leaderLinks';
-import type { Draft, LeaderEnt } from '../document/types';
+import { finishText, isMark, settle } from '../document/finish';
+import { anchorAt, edgeAt, linkedLeader } from '../document/leaderLinks';
+import type { Draft, Finish, LeaderEnt } from '../document/types';
 import { type Vec, dist } from '../geometry/vec';
 import { type CommandContext, type CommandDef, type Script, askEntity, askPoint, askText, needPoint } from '../interaction/command';
 
@@ -52,7 +53,7 @@ function* number(ctx: CommandContext): Script {
 }
 
 function* addTips(ctx: CommandContext): Script {
-  const usable = (e: { type: string }): e is LeaderEnt => e.type === 'leader';
+  const usable = (e: { type: string }): e is LeaderEnt => e.type === 'leader' && !isMark(e);
   const chosen = ctx.selection.entities.filter(usable);
   let e = chosen.length === 1 ? chosen[0]! : null;
   if (!e) {
@@ -70,8 +71,50 @@ function* addTips(ctx: CommandContext): Script {
   }
 }
 
+const KINDS = { D: ['any', 'Dowolna obróbka'], U: ['cut', 'Usuwanie materiału'], B: ['keep', 'Bez usuwania'] } as const;
+
+/** Znaki chropowatości, jeden po drugim; rodzaj i wartość podpowiada ostatni znak na rysunku. */
+function* surface(ctx: CommandContext): Script {
+  const { doc } = ctx;
+  const { settings } = doc;
+  const last = [...doc.entities.values()].filter(isMark).reduce<LeaderEnt | null>((a, b) => (a && a.id > b.id ? a : b), null);
+  let kind: Finish['kind'] = last?.finish?.kind ?? 'cut';
+  let text = last?.text || finishText('3.2', settings);
+  const ask = function* () { const s = yield* askText('Wartość, np. 3,2 albo Rz 25', text); return s === null ? null : (text = finishText(s, settings)); };
+  for (;;) {
+    const tip = yield* askPoint('Krawędź powierzchni', { edge: true, keywords: [{ key: 'R', label: 'Rodzaj' }, { key: 'Z', label: 'Zbiorczy' }] });
+    if (!tip) return;
+    if (tip === 'R') {
+      const a = yield { kind: 'text', prompt: 'Rodzaj', keywords: Object.entries(KINDS).map(([key, [, label]]) => ({ key, label })) };
+      const key = a.t === 'key' ? a.key : a.t === 'text' ? a.s.trim().toUpperCase() : '';
+      if (Object.hasOwn(KINDS, key)) kind = KINDS[key as keyof typeof KINDS][0];
+      continue;
+    }
+    if (tip === 'Z') {
+      const make = (p: Vec): Note => ({ type: 'leader', tips: [p], at: p, text, look: 'finish', finish: { kind, n: Math.PI / 2, all: true } });
+      const sheet = doc.layout;
+      const p = sheet ? null : yield* needPoint('Położenie znaku', { preview: (q) => [make(q)] });
+      if ((yield* ask()) === null) return;
+      if (p) { place(ctx, make(p)); return; }
+      // Na arkuszu jest jeden taki znak i ma stałe miejsce.
+      for (const e of [...doc.entities.values()]) if (isMark(e) && e.finish.dock) ctx.tx.erase(e.id);
+      const note = make({ x: 0, y: 0 });
+      place(ctx, { ...note, finish: { ...note.finish!, dock: true } });
+      return;
+    }
+    if (typeof tip === 'string') return;
+    const host = anchorAt(doc, tip);
+    const edge = host && !host.inside ? edgeAt(doc, host.id, tip) : null;
+    const make = (at: Vec): Note => settle<Note>({ type: 'leader', tips: [tip], at: tip, text, look: 'finish', finish: { kind } }, at, edge, settings);
+    const at = yield* needPoint('Strona krawędzi albo dalsze miejsce ze strzałką', { base: tip, preview: (q) => [make(q)] });
+    if ((yield* ask()) === null) return;
+    place(ctx, make(at));
+  }
+}
+
 export const LEADERS: readonly CommandDef[] = [
   { name: 'LEADER', label: 'Odnośnik z opisem', aliases: ['LE', 'ODNOSNIK', 'ODNOŚNIK', 'MLEADER', 'MLD'], run: describe },
   { name: 'BALLOON', label: 'Numer pozycji w kółku', aliases: ['POZYCJA', 'BAL'], run: number, keepOnCancel: true },
+  { name: 'SURFACE', label: 'Znak chropowatości', aliases: ['CHROPOWATOSC', 'CHROPOWATOŚĆ', 'CHROP'], run: surface, keepOnCancel: true },
   { name: 'LEADERADD', label: 'Dodaj strzałkę do odnośnika', aliases: ['DODAJSTRZALKE', 'DODAJSTRZAŁKĘ'], run: addTips, keepOnCancel: true },
 ];

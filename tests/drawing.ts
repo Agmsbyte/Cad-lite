@@ -1,7 +1,7 @@
 import { Drawing } from '../src/document/document';
 import { sampleDrawing } from '../src/document/sample';
 import { PARTS_COLS } from '../src/document/parts';
-import { DEFAULT_LAYER, type Draft } from '../src/document/types';
+import { DEFAULT_LAYER, type DimTol, type Draft } from '../src/document/types';
 import { TAU, v } from '../src/geometry/vec';
 import { addLayout, viewportDraft, viewportsOf } from '../src/document/layout';
 
@@ -19,6 +19,11 @@ export function fullDrawing(): Drawing {
     { type: 'text', p: v(10, 250), text: 'dwa\nwiersze', h: 5, rot: 0, ha: 'right', va: 'top' },
     { type: 'insert', block: 'Otwor_14', p: v(200, 200), sx: 2, sy: -3, rot: 1 },
     { type: 'dim', kind: 'aligned', a: v(0, 150), b: v(30, 190), at: v(0, 190), text: 'około <>' },
+    ...([{ t: 'fit', code: 'H7' }, { t: 'fit', code: 'H7', dev: true }, { t: 'fit', code: 'js6', dev: true }, { t: 'sym', v: 0.1 }, { t: 'dev', up: 0.2, low: -0.1 }, { t: 'dev', up: 0, low: -0.05 }, { t: 'lim', up: 0.2, low: -0.1 }] as DimTol[]).flatMap((tol, i): Draft[] => [
+      { type: 'dim', kind: 'linear', a: v(-300, 120 - i * 25), b: v(-250, 120 - i * 25), at: v(-275, 130 - i * 25), angle: 0, tol }, { type: 'dim', kind: 'diameter', a: v(-210, 120 - i * 25), b: v(-200, 120 - i * 25), at: v(-190, 125 - i * 25), tol },
+    ]),
+    ...([Math.PI / 2, Math.PI, 0, -Math.PI / 2] as const).flatMap((n, i): Draft[] => (['cut', 'keep', 'any'] as const).map((kind, k) => ({ type: 'leader', tips: [v(-300 + i * 45, -90 - k * 40)], at: v(-300 + i * 45, -90 - k * 40), text: k ? 'Rz 25' : 'Ra 0,8\nRz 6,3', look: 'finish', finish: { kind, n, ...(k === 1 && { method: 'odlew żeliwny' }) } }))),
+    { type: 'leader', tips: [v(-100, -170)], at: v(-100, -170), text: 'Ra 6,3', look: 'finish', finish: { kind: 'cut', n: Math.PI / 2, all: true } }, { type: 'leader', tips: [v(-60, -100)], at: v(-85, -85), text: 'Ra 1,6', look: 'finish', finish: { kind: 'cut', n: Math.PI / 2 } },
     { type: 'parts', p: v(-300, 300), up: false, cols: PARTS_COLS, rows: [['1', 'Płyta „żółta” spawana z żebrami usztywniającymi', '2', 'S355', 'PN-EN 10025', ''], ['2', 'Śruba M12×40', '8', '8.8', '', 'ocynk']] },
     { type: 'leader', tips: [v(-100, 200), v(-90, 195)], at: v(-120, 230), text: 'Otwory „Ø14”\nżółte' },
     { type: 'leader', tips: [v(-100, 250)], at: v(-70, 270), text: 'Beton C25/30', look: 'side', end: 'dot' },

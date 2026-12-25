@@ -1,12 +1,13 @@
 import { type Curve, arc, seg } from '../geometry/curves';
 import { type Vec, DEG, add, angleOf, cross, dist, dot, len, lerp, mid, mul, norm, normAngle, perp, polar, sub, v } from '../geometry/vec';
 import { textBox, textWidth } from './strokeFont';
+import { type Run, limits, local, tolRuns } from './tolerance';
 import { type DimEnt, type Settings, type TextEnt, paperUnit } from './types';
 
 type DimText = Pick<TextEnt, 'type' | 'p' | 'text' | 'h' | 'rot' | 'ha' | 'va'>;
 
 /** Wymiar rozłożony na to, co widać. Z tego korzysta ekran, PDF, DXF i zaznaczanie. */
-export interface DimShape { curves: Curve[]; arrows: Vec[][]; text: DimText; textQuad: Vec[]; value: number }
+export interface DimShape { curves: Curve[]; arrows: Vec[][]; /** Napis w kawałkach; więcej niż jeden tylko wtedy, gdy odchyłki stoją jedna nad drugą. */ texts: DimText[]; /** Środek napisu na jego linii bazowej. */ at: Vec; textQuad: Vec[]; value: number }
 
 export function formatNumber(n: number, decimals: number): string {
   const s = n.toFixed(decimals);
@@ -21,10 +22,46 @@ export function dimValue(e: DimEnt): number {
   return angularSpan(e).sweep / DEG;
 }
 
-export function dimLabel(e: DimEnt, s: Settings): string {
-  const n = formatNumber(dimValue(e), s.decimals);
-  const auto = { linear: n, aligned: n, radius: `R${n}`, diameter: `Ø${n}`, angular: `${n}°` }[e.kind];
-  return e.text ? e.text.replace('<>', auto) : auto;
+/** Wymiar nominalny do pasowania: ten, który widać na rysunku. 0 dla promienia i kąta, bo norma ich nie obejmuje. */
+export const nominal = (e: DimEnt, s: Settings): number => (e.kind === 'radius' || e.kind === 'angular' ? 0 : Number(dimValue(e).toFixed(s.decimals)));
+
+/** Opis wymiaru w kawałkach, z tolerancją i dopiskami użytkownika. */
+export function dimRuns(e: DimEnt, s: Settings): Run[] {
+  const value = dimValue(e);
+  const n = local(formatNumber(value, s.decimals), s);
+  const [lead, unit] = [{ linear: '', aligned: '', radius: 'R', diameter: 'Ø', angular: '' }[e.kind], e.kind === 'angular' ? '°' : ''];
+  const own: Run[] = !e.tol ? [lead + n + unit]
+    : e.tol.t === 'lim' ? [lead, limits(Number(value.toFixed(s.decimals)), e.tol.up, e.tol.low, s, unit)]
+      : [lead + n + unit, ...tolRuns(e.tol, nominal(e, s), s, unit)];
+  const text = e.text || '<>';
+  const k = text.indexOf('<>');
+  const all: Run[] = k < 0 ? [text] : [text.slice(0, k), ...own, text.slice(k + 2)];
+  return all.reduce<Run[]>((out, r) => {
+    const last = out[out.length - 1];
+    if (typeof r === 'string' && typeof last === 'string') out[out.length - 1] = last + r; else out.push(r);
+    return out;
+  }, []).filter((r) => r !== '');
+}
+
+export const dimLabel = (e: DimEnt, s: Settings): string => dimRuns(e, s).map((r) => (typeof r === 'string' ? r : `${r.up} ${r.low}`)).join(' ');
+
+/** Pismo odchyłek względem wymiaru i wysokość górnej odchyłki nad dolną, w wysokościach wymiaru. */
+export const STACK = { size: 0.7, up: 0.98 };
+/** Zero staje pod cyframi, a nie pod znakiem sąsiedniej odchyłki. */
+const indent = (own: string, other: string): number => (/^[+-]/.test(own) || !/^[+-]/.test(other) ? 0 : textWidth('+'));
+
+/** Rozstawia kawałki w jednym wierszu; wymiary w wysokościach pisma. */
+function setLabel(runs: readonly Run[]): { width: number; height: number; parts: { text: string; x: number; y: number; h: number }[] } {
+  const parts: { text: string; x: number; y: number; h: number }[] = [];
+  let x = 0;
+  for (const r of runs) {
+    if (typeof r === 'string') { parts.push({ text: r, x, y: 0, h: 1 }); x += textWidth(r); continue; }
+    x += x > 0 ? 0.15 : 0;
+    const [a, b] = [indent(r.up, r.low), indent(r.low, r.up)];
+    parts.push({ text: r.up, x: x + a * STACK.size, y: STACK.up, h: STACK.size }, { text: r.low, x: x + b * STACK.size, y: 0, h: STACK.size });
+    x += Math.max(a + textWidth(r.up), b + textWidth(r.low)) * STACK.size;
+  }
+  return { width: x, height: runs.some((r) => typeof r !== 'string') ? STACK.up + STACK.size : 1, parts };
 }
 
 /** Kąt wymiarowany leży po tej stronie ramion, po której wskazano położenie łuku. */
@@ -45,7 +82,8 @@ export function dimShape(e: DimEnt, s: Settings): DimShape {
   // Przy tekście 3,5 mm: odstęp 1 mm, a linie pomocnicze wychodzą 2 mm poza wymiarową.
   const gap = (h * 2) / 7;
   const over = (h * 4) / 7;
-  const label = dimLabel(e, s);
+  const label = setLabel(dimRuns(e, s));
+  const tw = label.width * h;
   const value = dimValue(e);
   const curves: Curve[] = [];
   const arrows: Vec[][] = [];
@@ -54,9 +92,15 @@ export function dimShape(e: DimEnt, s: Settings): DimShape {
     const side = mul(perp(dir), size / 6);
     arrows.push([tip, add(back, side), sub(back, side)]);
   };
-  const done = (text: DimText): DimShape => ({ curves, arrows, text, textQuad: textBox(text), value });
-  const makeText = (p: Vec, rot: number, ha: TextEnt['ha'] = 'center', va: TextEnt['va'] = 'base'): DimText =>
-    ({ type: 'text', p, text: label, h, rot, ha, va });
+  /** Kończy wymiar napisem, którego środek linii bazowej jest w punkcie p. */
+  const done = (p: Vec, rot: number): DimShape => {
+    const [only] = label.parts;
+    const texts: DimText[] = label.parts.length === 1 ? [{ type: 'text', p, text: only!.text, h, rot, ha: 'center', va: 'base' }]
+      : label.parts.map((t) => ({ type: 'text', p: add(add(p, polar(v(0, 0), rot, t.x * h - tw / 2)), polar(v(0, 0), rot + Math.PI / 2, t.y * h)), text: t.text, h: h * t.h, rot, ha: 'left', va: 'base' }));
+    const across = polar(v(0, 0), rot, tw / 2);
+    const high = polar(v(0, 0), rot + Math.PI / 2, label.height * h);
+    return { curves, arrows, texts, at: p, textQuad: texts.length === 1 ? textBox(texts[0]!) : [sub(p, across), add(p, across), add(add(p, across), high), add(sub(p, across), high)], value };
+  };
 
   if (e.kind === 'linear' || e.kind === 'aligned') {
     let dir = e.kind === 'linear' ? polar(v(0, 0), e.angle ?? 0, 1) : norm(sub(e.b, e.a));
@@ -74,7 +118,6 @@ export function dimShape(e: DimEnt, s: Settings): DimShape {
       if (len(w) > gap * 1.5) curves.push(seg(add(o, mul(norm(w), gap)), add(d, mul(norm(w), over))));
     }
     const span = dist(p, q);
-    const tw = textWidth(label) * h;
     let rot = angleOf(dir);
     // Tekst czytelny od dołu lub od prawej, zgodnie z rysunkiem technicznym.
     if (rot > Math.PI / 2 + 1e-6 || rot <= -Math.PI / 2 + 1e-6) rot += Math.PI;
@@ -87,11 +130,11 @@ export function dimShape(e: DimEnt, s: Settings): DimShape {
       curves.push(seg(add(p, mul(dir, -ext)), add(q, mul(dir, ext))));
       arrow(p, dir); arrow(q, mul(dir, -1));
     }
-    if (tw + 2 * gap <= span) return done(makeText(add(mid(p, q), up), rot));
+    if (tw + 2 * gap <= span) return done(add(mid(p, q), up), rot);
     // Za ciasno: tekst idzie za strzałkę na przedłużeniu linii.
     const start = size * 2.4;
     curves.push(seg(q, add(q, mul(dir, start + tw))));
-    return done(makeText(add(add(q, mul(dir, start + tw / 2)), up), rot));
+    return done(add(add(q, mul(dir, start + tw / 2)), up), rot);
   }
 
   if (e.kind === 'radius' || e.kind === 'diameter') {
@@ -99,7 +142,6 @@ export function dimShape(e: DimEnt, s: Settings): DimShape {
     const d = norm(sub(e.b, e.a));
     const tip = e.b;
     const away = sub(e.at, e.a);
-    const tw = textWidth(label) * h;
     // Tekst poza okręgiem albo po drugiej stronie środka (typowe dla zaokrągleń) dostaje odnośnik z półką.
     if (len(away) > r || dot(away, d) < 0) {
       const land = v(e.at.x >= tip.x ? 1 : -1, 0);
@@ -107,7 +149,7 @@ export function dimShape(e: DimEnt, s: Settings): DimShape {
       const end = add(elbow, mul(land, tw + 2 * gap));
       curves.push(seg(tip, elbow), seg(elbow, end));
       arrow(tip, norm(sub(tip, elbow)));
-      return done(makeText(add(mid(elbow, end), v(0, gap)), 0));
+      return done(add(mid(elbow, end), v(0, gap)), 0);
     }
     let rot = angleOf(d);
     if (rot > Math.PI / 2 + 1e-6 || rot <= -Math.PI / 2 + 1e-6) rot += Math.PI;
@@ -116,7 +158,7 @@ export function dimShape(e: DimEnt, s: Settings): DimShape {
     arrow(tip, d);
     if (e.kind === 'diameter') arrow(start, mul(d, -1));
     const at = e.kind === 'radius' ? mid(start, tip) : lerp(start, tip, 0.72);
-    return done(makeText(add(at, polar(v(0, 0), rot + Math.PI / 2, gap)), rot));
+    return done(add(at, polar(v(0, 0), rot + Math.PI / 2, gap)), rot);
   }
 
   const { c, a0, sweep, r } = angularSpan(e);
@@ -134,7 +176,7 @@ export function dimShape(e: DimEnt, s: Settings): DimShape {
   const m = a0 + sweep / 2;
   const down = Math.sin(m) < -1e-9;
   const rot = down ? m + Math.PI / 2 : m - Math.PI / 2;
-  return done(makeText(polar(c, m, r + (down ? gap + h : gap)), rot));
+  return done(polar(c, m, r + (down ? gap + h * label.height : gap)), rot);
 }
 
 /** Który z dwóch kierunków (poziomy, pionowy) wynika z położenia kursora. */

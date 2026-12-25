@@ -1,13 +1,14 @@
 import { type BBox, boxOf } from '../geometry/bbox';
 import { insideLoops } from '../geometry/clip';
-import { type Curve, closestPoint, distanceTo, endOf, flattenPath, isFull, paramOf, pointAt, startOf } from '../geometry/curves';
-import { type Mat, apply, compose, inverse } from '../geometry/mat';
+import { type Curve, closestPoint, distanceTo, endOf, flattenPath, isFull, paramOf, pointAt, startOf, tangentAt } from '../geometry/curves';
+import { type Mat, apply, applyDir, compose, inverse } from '../geometry/mat';
 import { type Vec, add, angleOf, cross, dist, dot, lerp, normAngle, polar, sub } from '../geometry/vec';
 import { dependsOn } from './blockEdit';
 import { partsNear } from './blockIndex';
 import { RANK, near, pickBest, trace, traceArc, viewShift } from './dimLinks';
 import type { Drawing, EntityChange, Transaction } from './document';
 import { type Context, boundsOf, curvesOf, ellipsePoints, insertMatrix } from './entity';
+import { isMark, normalAt } from './finish';
 import { boxMap } from './hatch';
 import { type SnapHit, fixedPoints, pointsOf } from './points';
 import type { ViewState } from './projection';
@@ -53,6 +54,8 @@ const withLinks = (e: LeaderEnt, links: Record<number, EntityId>): LeaderEnt => 
 
 /** Odnośnik z powiązaniami; ten sam obiekt, gdy strzałki nie stoją na niczym. */
 export function linkedLeader(doc: Drawing, e: LeaderEnt, space = doc.active): LeaderEnt {
+  // Znak zbiorczy niczego nie wskazuje, a zwykły dotyczy krawędzi, nie wnętrza.
+  if (isMark(e)) { const a = e.finish.all ? null : anchorAt(doc, e.tips[0]!, space, e.links?.[0]); return a && !a.inside ? withLinks(e, { 0: a.id }) : e; }
   const links = Object.fromEntries(e.tips.flatMap((p, k) => { const a = anchorAt(doc, p, space, e.links?.[k]); return a ? [[k, a.id]] : []; }));
   return Object.keys(links).length ? withLinks(e, links) : e;
 }
@@ -89,13 +92,17 @@ function mapOf(h0: readonly SnapHit[], h1: readonly SnapHit[]): Mat | null {
 /** Obiekt przed zmianą i po niej jako punkty, krzywe i zasięg. */
 interface Look { hits: readonly SnapHit[]; curves: readonly Curve[]; box: BBox }
 
-/** Odnajduje punkt w obiekcie, którego budowa mogła się zmienić; null = nie ma go już gdzie postawić. */
-function follow(old: Look, now: Look, p: Vec): Vec | null {
+/**
+ * Odnajduje punkt w obiekcie, którego budowa mogła się zmienić; null = nie ma go już gdzie postawić.
+ * ordered = kolejność punktów i kresek coś znaczy. Rzuty tego nie obiecują: silnik 3D po każdej zmianie bryły
+ * oddaje krawędzie w innej kolejności, więc wtedy liczy się tylko położenie.
+ */
+function follow(old: Look, now: Look, p: Vec, ordered: boolean): Vec | null {
   const tol = near(p);
-  const m = mapOf(old.hits, now.hits);
+  const m = ordered ? mapOf(old.hits, now.hits) : null;
   if (m) return apply(m, p);
   const i = old.curves.findIndex((c) => distanceTo(c, p) <= tol);
-  if (old.curves.length === now.curves.length && i >= 0 && old.curves.every((c, k) => c.t === now.curves[k]!.t)) {
+  if (ordered && old.curves.length === now.curves.length && i >= 0 && old.curves.every((c, k) => c.t === now.curves[k]!.t)) {
     const [c, d] = [old.curves[i]!, now.curves[i]!];
     if (c.t === 'arc' && d.t === 'arc' && isFull(c)) return polar(d.c, angleOf(sub(p, c.c)), d.r);
     return pointAt(d, Math.min(1, Math.max(0, paramOf(c, p))));
@@ -132,11 +139,36 @@ function placed(e: LeaderEnt, to: ReadonlyMap<number, Vec>): LeaderEnt {
   return { ...e, tips, ...(together && { at: add(e.at, d) }) };
 }
 
+/** Kierunek krawędzi, na której leży punkt; null, gdy żadna przez niego nie przechodzi. */
+function directionAt(curves: readonly Curve[], p: Vec, tol: number): Vec | null {
+  const best = curves.map((c) => ({ c, d: distanceTo(c, p) })).reduce<{ c: Curve; d: number } | null>((a, b) => (a && a.d <= b.d ? a : b), null);
+  return best && best.d <= tol ? tangentAt(best.c, Math.min(1, Math.max(0, paramOf(best.c, p)))) : null;
+}
+
+/** Kierunek krawędzi wskazanego obiektu w danym punkcie. */
+export function edgeAt(doc: Drawing, id: EntityId, p: Vec, space = doc.active): Vec | null {
+  const ctx = doc.contextOf(space);
+  const e = doc.entitiesOf(space).get(id);
+  if (!e) return null;
+  const parts = e.type === 'insert' ? partsNear(e, around(p, near(p)), ctx) : null;
+  return directionAt((parts ?? [e]).flatMap((x) => curvesOf(x, ctx, near(p))), p, near(p) * 10);
+}
+
+/** Znak chropowatości obraca się razem z krawędzią i zostaje po tej samej jej stronie. */
+function turned(e: LeaderEnt, edge: Vec | null, m: Mat | null): LeaderEnt {
+  if (!isMark(e) || e.finish.n === undefined) return e;
+  const old = polar({ x: 0, y: 0 }, e.finish.n, 1);
+  const side = m ? applyDir(m, old) : old;
+  const n = edge ? normalAt(edge, side) : angleOf(side);
+  const same = Math.abs(Math.sin((n - e.finish.n) / 2)) < 1e-9;
+  return same ? e : { ...e, finish: { ...e.finish, n } };
+}
+
 // ── Zmiany w transakcji ─────────────────────────────────────────────────────
 
-/** Tak jak refreshDims: odnośniki idą za obiektami w tym samym kroku cofania. Zwraca liczbę tych, które straciły powiązanie. */
-export function refreshLeaders(doc: Drawing, tx: Transaction, changes: readonly EntityChange[], blocks: readonly { name: string; before: BlockDef }[]): number {
-  let lost = 0;
+/** Tak jak refreshDims: odnośniki idą za obiektami w tym samym kroku cofania. Zwraca te, które straciły powiązanie. */
+export function refreshLeaders(doc: Drawing, tx: Transaction, changes: readonly EntityChange[], blocks: readonly { name: string; before: BlockDef }[]): ('leader' | 'finish')[] {
+  const lost: ('leader' | 'finish')[] = [];
   const oldBlocks = blocks.length ? new Map([...doc.blocks, ...blocks.map((b) => [b.name, b.before] as const)]) : doc.blocks;
   for (const space of new Set([...changes.map((c) => c.space), ...(blocks.length ? doc.spaces : [])])) {
     const mine = new Map(changes.filter((c) => c.space === space).map((c) => [c.key, c]));
@@ -157,6 +189,8 @@ export function refreshLeaders(doc: Drawing, tx: Transaction, changes: readonly 
       const links: Record<number, EntityId> = {};
       const to = new Map<number, Vec>();
       let gone = false;
+      let edge: Vec | null = null;
+      let map: Mat | null = null;
       for (const [key, host] of Object.entries(e.links)) {
         const k = Number(key);
         const p = e.tips[k];
@@ -164,7 +198,7 @@ export function refreshLeaders(doc: Drawing, tx: Transaction, changes: readonly 
         const now = entities.get(host);
         if (own && !own.before) { if (now) links[k] = host; continue; }
         const was = own?.before?.type === 'leader' && own.before.tips.length === e.tips.length ? own.before.tips[k] : undefined;
-        if (was && dist(was, p) > 0) { const a = anchorAt(doc, p, space, host); if (a) links[k] = a.id; continue; }
+        if (was && dist(was, p) > 0) { const a = anchorAt(doc, p, space, host); if (a && !(a.inside && isMark(e))) { links[k] = a.id; edge = edgeAt(doc, a.id, p, space); } continue; }
         links[k] = host;
         const change = mine.get(host);
         if (!change && !redefined.has(host)) continue;
@@ -179,15 +213,19 @@ export function refreshLeaders(doc: Drawing, tx: Transaction, changes: readonly 
         const shift = old.type === 'view' && now.type === 'view' ? viewShift(doc.views.state(old), doc.views.state(now)) : null;
         const same = old.type === 'insert' && now.type === 'insert' && old.block === now.block ? ctx.blocks.get(now.block) : undefined;
         if (shift) q = apply(shift, p);
-        else if (old.type === 'insert' && now.type === 'insert' && same && oldBlocks.get(old.block) === same && old.sx && old.sy) q = apply(compose(insertMatrix(now, same.base), inverse(insertMatrix(old, same.base))), p);
+        else if (old.type === 'insert' && now.type === 'insert' && same && oldBlocks.get(old.block) === same && old.sx && old.sy) { map = compose(insertMatrix(now, same.base), inverse(insertMatrix(old, same.base))); q = apply(map, p); }
         else {
           const look = (x: Entity, c: Context): Look => ({ hits: fixedPoints(x, c), curves: curvesOf(x, c), box: boundsOf(x, c) });
-          q = follow(look(old, before), look(now, ctx), p);
+          const [a, b] = [look(old, before), look(now, ctx)];
+          const ordered = now.type !== 'view';
+          q = follow(a, b, p, ordered);
+          if (isMark(e) && ordered) map = mapOf(a.hits, b.hits);
         }
+        if (q && isMark(e)) edge = edgeAt(doc, now.id, q, space);
         if (q) to.set(k, q); else { delete links[k]; gone = true; }
       }
-      if (gone) lost++;
-      const next = to.size ? placed(e, to) : e;
+      if (gone) lost.push(isMark(e) ? 'finish' : 'leader');
+      const next = isMark(e) && (to.size || edge) ? turned(placed(e, to), edge, map) : to.size ? placed(e, to) : e;
       const sameLinks = JSON.stringify(links) === JSON.stringify(e.links);
       if (next !== e || !sameLinks) tx.replace(sameLinks ? next : withLinks(next, links));
     }
@@ -203,13 +241,15 @@ export function followLeader(e: LeaderEnt, view: EntityId, old: ViewState, now: 
   const look = ({ lines }: ViewState): Look => { const curves = [...lines.visible, ...lines.hidden]; return { hits: pointsOf(curves), curves, box: lines.body ?? boxOf([]) }; };
   const [a, b] = shift ? [null, null] : [look(old), look(now)];
   const to = new Map<number, Vec>();
+  let edge: Vec | null = null;
   let lost = false;
   for (const [key, host] of Object.entries(e.links ?? {})) {
     const p = e.tips[Number(key)];
     if (host !== view || !p) continue;
-    const q = shift ? apply(shift, p) : follow(a!, b!, p);
+    const q = shift ? apply(shift, p) : follow(a!, b!, p, false);
     if (q) to.set(Number(key), q); else lost = true;
+    if (q && b && isMark(e)) edge = directionAt(b.curves, q, near(q) * 10);
   }
-  return { dim: to.size && !lost ? placed(e, to) : e, lost };
+  return { dim: to.size && !lost ? turned(placed(e, to), edge, null) : e, lost };
 }
 

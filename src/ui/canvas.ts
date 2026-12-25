@@ -476,7 +476,7 @@ export class CanvasView {
 
   private grips(): { entity: Entity; grip: Grip }[] {
     if (this.sel.size > MAX_GRIP_OBJECTS || this.cad.active) return [];
-    return this.sel.entities.flatMap((entity) => gripsOf(entity, entity.type === 'viewport' ? viewportFactor(entity, this.doc.modelSettings) : 1).map((grip) => ({ entity, grip })));
+    return this.sel.entities.flatMap((entity) => gripsOf(entity, entity.type === 'viewport' ? viewportFactor(entity, this.doc.modelSettings) : 1, this.doc.settings).map((grip) => ({ entity, grip })));
   }
 
   // ── Warstwa podglądu ──────────────────────────────────────────────────────
