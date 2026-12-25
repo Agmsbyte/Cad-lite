@@ -3,14 +3,13 @@ import { describeHole, moveFeature, sameBore, withIds } from '../document/featur
 import type { HoleSeen } from '../document/holeNotes';
 import { retie, setOf, untie } from '../document/holePattern';
 import { hubLap, keyFor } from '../document/keys';
-import { hubAt, hubDepth, hubReach, pocketOutline } from '../document/pocket';
+import { hubAt, hubDepth, hubReach, pocketLoops } from '../document/pocket';
 import { LOOKS, dot3, frameOf, project, unproject } from '../document/looks';
 import { FLAT } from '../document/projection';
 import { coreOf, threadsFor } from '../document/screws';
 import { type Draft, type EntityId, type Feature, MODEL, type SolidEnt, UNIT_MM } from '../document/types';
 import { viewUnder, viewsOf } from '../document/viewSet';
 import { type Vec3, invert3, scale3 } from '../geometry/mat3d';
-import { flatten } from '../geometry/curves';
 import { type Vec, DEG, TAU, angleOf, polar, v } from '../geometry/vec';
 import { type Answer, type Ask, type CommandContext, type CommandDef, type Script, askNumber, askPoint } from '../interaction/command';
 import type { HoleSpec, HoleSpot } from '../kernel/protocol';
@@ -42,6 +41,9 @@ function found(doc: Drawing, t: HoleTarget): { e: SolidEnt; list: Feature[] } | 
   const list = t.ids.flatMap((id) => all.filter((f) => f.id === id).map((f) => moveFeature(f, e.m)));
   return list.length ? { e, list } : null;
 }
+
+/** Otwory, których okno jest otwarte; po odebraniu nikt na nie już nie czeka. */
+export const takePending = (): HoleTarget | null => { const t = pending; pending = null; return t; };
 
 /** Wymiary otworu, którego okno ma się otworzyć, w milimetrach. */
 export function targetHole(doc: Drawing): { spec: HoleSpec; text: string; count: number } | null {
@@ -233,7 +235,7 @@ function* move(ctx: CommandContext): Script {
       return (found(doc, { solid: seen.owner, ids })?.list ?? []).flatMap((f): Draft[] => {
         if (Math.abs(dot3(f.dir, frame.back)) < 1 - 1e-6) return [];
         const c = { x: f.at.x + d.x, y: f.at.y + d.y, z: f.at.z + d.z };
-        return f.slot ? [{ type: 'polyline', closed: true, pts: pocketOutline({ ...f, at: c }, frame).flatMap((x) => flatten(x, f.d * 1e-3, true)).map((x) => m.toPaper(x)) }] : [{ type: 'circle', c: m.toPaper(project(frame, c)), r: (f.d / 2) * k }];
+        return f.slot ? pocketLoops({ ...f, at: c }, frame).map((l) => ({ type: 'polyline', closed: true, pts: l.map((x) => m.toPaper(x)) })) : [{ type: 'circle', c: m.toPaper(project(frame, c)), r: (f.d / 2) * k }];
       });
     };
     const a = yield* askPoint(`Nowe miejsce: ${times(ids.length, name)}${scope === 'set' ? ', cały szyk' : ''}`, {
@@ -245,7 +247,7 @@ function* move(ctx: CommandContext): Script {
     if (a === 'K') {
       const now = project(frame, seen.f.slot!.u);
       const hub = seen.f.slot!.use === 'hub' && !!seen.f.slot!.bore;
-      const turn = yield* askNumber('Kąt długości w stopniach', { def: Math.round((((angleOf(now) + TAU) % (hub ? TAU : Math.PI)) / DEG) * 1e4) * 1e-4 * DEG, angle: true });
+      const turn = yield* askNumber('Kąt długości w stopniach', { def: Math.round((((angleOf(now) + TAU) % (hub || seen.f.slot!.loops ? TAU : Math.PI)) / DEG) * 1e4) * 1e-4 * DEG, angle: true });
       if (typeof turn !== 'number') continue;
       const own = found(doc, { solid: seen.owner, ids: [seen.f.id!] })!;
       const u = unproject(frame, polar(v(0, 0), turn, 1));

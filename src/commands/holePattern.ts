@@ -3,14 +3,15 @@ import { localFeature, moveFeature, sameBore, withIds } from '../document/featur
 import { loose, places, setOf, stepOf } from '../document/holePattern';
 import { type Frame, LOOKS, dot3, frameOf, project, unproject } from '../document/looks';
 import { firstHit } from '../document/pierce';
-import { girth, outlineAt } from '../document/pocket';
+import { girth, pocketLoops } from '../document/pocket';
 import { FLAT } from '../document/projection';
 import { box3 } from '../document/solid';
 import { type Draft, type Feature, type HolePattern, MODEL, type SolidEnt } from '../document/types';
 import { viewUnder } from '../document/viewSet';
-import { flatten } from '../geometry/curves';
+import { insideLoops } from '../geometry/clip';
+import { distanceTo, seg } from '../geometry/curves';
 import type { Vec3 } from '../geometry/mat3d';
-import { type Vec, DEG, TAU, angleOf, cross, dist, perp, polar, sub, v } from '../geometry/vec';
+import { type Vec, DEG, TAU, add, angleOf, mul, cross, dist, perp, polar, sub, v } from '../geometry/vec';
 import { type Answer, type Ask, type CommandContext, type CommandDef, type Script, askNumber, askPoint } from '../interaction/command';
 import { say, pick, ready, rebuild, takeChosen, times } from './holeEdit';
 import { specOfFeature } from './holes';
@@ -21,12 +22,27 @@ const MOST = 500;
 const wide = girth;
 /** Obrys otworu na rzucie: okrąg albo wielokąt kieszeni. */
 interface Foot { readonly c: Vec; readonly r: number; readonly poly: readonly Vec[] | null }
-const footOf = (f: Feature, frame: Frame, p: Vec3 = f.at, u: Vec3 | undefined = f.slot?.u): Foot => ({ c: project(frame, p), r: wide(f) / 2, poly: f.slot ? outlineAt(f, project(frame, p), project(frame, u!)).flatMap((k) => flatten(k, f.d * 1e-3, true)) : null });
+const footOf = (f: Feature, frame: Frame, p: Vec3 = f.at, u: Vec3 | undefined = f.slot?.u): Foot => {
+  const g = f.slot && u ? { ...f, at: p, slot: { ...f.slot, u } } : f;
+  return { c: project(frame, p), r: wide(f) / 2, poly: g.slot ? pocketLoops(g, frame)[0]! : null };
+};
 const ring32 = (f: Foot): readonly Vec[] => f.poly ?? Array.from({ length: 32 }, (_, i) => polar(f.c, (i / 32) * TAU, f.r));
+const turnAt = (a: Vec, b: Vec, c: Vec): number => (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+const convex = (p: readonly Vec[]): boolean => { const t = p.map((q, i) => turnAt(q, p[(i + 1) % p.length]!, p[(i + 2) % p.length]!)); const big = Math.max(...t.map(Math.abs)) * 1e-9; return t.every((x) => x > -big) || t.every((x) => x < big); };
+/** Czy dowolne wielokąty nachodzą na siebie? Samo zetknięcie się boków to jeszcze nie kolizja. */
+function tangled(p: readonly Vec[], q: readonly Vec[], tol: number): boolean {
+  const sides = (l: readonly Vec[]) => l.map((a, i) => [a, l[(i + 1) % l.length]!] as const).filter(([a, b]) => dist(a, b) > tol);
+  const off = (a: Vec, b: Vec, c: Vec) => turnAt(a, b, c) / dist(a, b);
+  const other = sides(q);
+  if (sides(p).some(([a, b]) => other.some(([c, d]) => { const [s, t, u, w] = [off(a, b, c), off(a, b, d), off(c, d, a), off(c, d, b)]; return Math.min(s, t) < -tol && Math.max(s, t) > tol && Math.min(u, w) < -tol && Math.max(u, w) > tol; }))) return true;
+  const deep = (l: readonly Vec[], o: readonly Vec[]) => { const e = sides(o); return [...l, ...sides(l).map(([a, b]) => mul(add(a, b), 0.5))].some((x) => insideLoops(x, [o]) && e.every(([a, b]) => distanceTo(seg(a, b), x) > tol * 10)); };
+  return deep(p, q) || deep(q, p);
+}
 /** Czy dwa obrysy na siebie nachodzą? Wypukłe wielokąty rozdziela kierunek prostopadły do któregoś z boków. */
 function clash(a: Foot, b: Foot): boolean {
   if (dist(a.c, b.c) > a.r + b.r) return false;
   if (!a.poly && !b.poly) return dist(a.c, b.c) < a.r + b.r - 1e-9;
+  if (![a, b].every((x) => !x.poly || convex(x.poly))) return tangled(ring32(a), ring32(b), 1e-6 * (a.r + b.r));
   const [p, q] = [ring32(a), ring32(b)];
   const tol = 1e-6 * (a.r + b.r);
   return [p, q].every((side) => side.every((s, i) => {
@@ -113,7 +129,7 @@ function* pattern(ctx: CommandContext): Script {
   const spotsOf = (s: State) => places(goalOf(s)).map((q) => ({ ...q, state: q.i || q.j ? check(q.p, q.u) : 'ok' as const }));
   const ghost = (s: State): Draft[] => spotsOf(s).flatMap(({ p, u, state }): Draft[] => {
     const [c, r] = [m.toPaper(project(frame, p)), (source.slot ? source.d / 2 : size / 2) * m.k];
-    if (state === 'ok' && source.slot) return [{ type: 'polyline', closed: true, pts: footOf(source, frame, p, u).poly!.map((q) => m.toPaper(q)) }];
+    if (state === 'ok' && source.slot) return pocketLoops({ ...source, at: p, slot: { ...source.slot, u: u! } }, frame).map((l) => ({ type: 'polyline', closed: true, pts: l.map((q) => m.toPaper(q)) }));
     // Przekreślone miejsca zostaną pominięte.
     return state === 'ok' ? [{ type: 'circle', c, r }] : [45, 135].map((a) => ({ type: 'line', a: polar(c, a * DEG, r), b: polar(c, a * DEG, -r) }));
   });

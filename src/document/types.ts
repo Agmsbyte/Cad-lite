@@ -1,6 +1,7 @@
 import type { Curve, Path } from '../geometry/curves';
 import type { Mat3D, Vec3 } from '../geometry/mat3d';
 import type { Vec } from '../geometry/vec';
+import type { Loop } from '../kernel/protocol';
 import type { Frame, LookName } from './looks';
 
 /** Trwały identyfikator obiektu, niezależny od miejsca w pamięci. */
@@ -156,7 +157,9 @@ export type HolePattern = { readonly skip?: readonly (readonly [number, number])
   | { readonly kind: 'grid'; readonly u: Vec3; readonly v: Vec3; readonly nu: number; readonly nv: number }
   | { readonly kind: 'ring'; readonly c: Vec3; readonly t: Vec3; readonly n: number; readonly sweep: number });
 /** Kieszeń: kierunek długości, długość i promień naroży. use mówi, do czego służy; bore to promień otworu piasty, w którym jest rowek. */
-export interface Slot { readonly u: Vec3; readonly length: number; readonly r: number; readonly use?: 'key' | 'hub'; readonly bore?: number }
+export interface Slot { readonly u: Vec3; readonly length: number; readonly r: number; readonly use?: 'key' | 'hub'; readonly bore?: number;
+  /** Dowolny kształt: obrys i wyspy w układzie kieszeni (x wzdłuż u, y wzdłuż dir × u). length i szerokość to wtedy jego gabaryt, a at leży w środku kieszeni. */
+  readonly loops?: readonly Loop[] }
 /** Otwór w układzie rysunku i obiekt, do którego należy. */
 export interface HoleAt { readonly owner: EntityId; readonly f: Feature }
 export interface SolidEnt extends Common { readonly type: 'solid'; readonly shape: Shape; readonly m: Mat3D }

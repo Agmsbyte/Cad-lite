@@ -23,7 +23,7 @@ const points = (l: Loop): Vec[] => {
 const areaOf = (pts: readonly Vec[]): number => Math.abs(signedArea(pathCurves({ pts, closed: true })));
 
 /** Zamknięte obrysy ze wskazanych obiektów. Obrys leżący w innym staje się otworem, a leżący w otworze – znowu bryłą. */
-export function profilesOf(list: readonly Entity[], ctx: CommandContext): Profile[] {
+export function profilesOf(list: readonly Entity[], ctx: Pick<CommandContext, 'doc'>): Profile[] {
   const loops: Loop[] = [];
   const out: Profile[] = [];
   const loose: Entity[] = [];
@@ -32,7 +32,7 @@ export function profilesOf(list: readonly Entity[], ctx: CommandContext): Profil
     else if (e.type === 'circle') loops.push(ring(e.c, e.r));
     else if (e.type === 'ellipse' && normAngle(e.t1 - e.t0) < 1e-9 && e.ratio <= 1) loops.push({ c: e.c, major: e.major, ratio: e.ratio });
     else if (e.type === 'hatch' && e.loops[0]) out.push({ outer: e.loops[0], holes: e.loops.slice(1) });
-    else if (canBound(e) && e.type !== 'solid') loose.push(e);
+    else if (canBound(e) && e.type !== 'solid' && e.type !== 'view') loose.push(e);
   }
   // Osobne linie i łuki łączą się w obszary, które wspólnie zamykają.
   if (loose.length) for (const r of allRegions(loose.flatMap((e) => curvesOf(e, ctx.doc, 1e-3)))) out.push({ outer: r.outer, holes: r.holes });
@@ -50,7 +50,7 @@ const outlines = (list: readonly Profile[]): Draft[] => list.flatMap((p) => [p.o
   (isOval(l) ? { type: 'ellipse', ...l, t0: 0, t1: TAU } : { type: 'polyline', pts: l.pts, closed: true }));
 
 /** Pyta o obrysy: zaznaczone obiekty albo punkt wewnątrz obszaru. */
-function* askProfiles(ctx: CommandContext, what: string): Generator<Ask, Profile[] | null, Answer> {
+export function* askProfiles(ctx: CommandContext, what: string): Generator<Ask, Profile[] | null, Answer> {
   for (;;) {
     const a = yield { kind: 'select', prompt: `Wybierz zamknięte obrysy ${what} i naciśnij Enter`, keywords: [{ key: 'P', label: 'Punkt wewnątrz' }] };
     if (a.t === 'key') {

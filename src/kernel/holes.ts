@@ -291,7 +291,7 @@ export class Holes {
       const p = walk(f.at, f.dir, dot3(minus(mid, f.at), f.dir) - far);
       const u = f.slot?.u ?? across(f.dir);
       const w = cross3(f.dir, u);
-      const R = (Math.max(Math.min(f.d, f.slot?.length ?? Infinity), f.head?.d ?? 0) / 2) * 0.97;
+      const R = (f.slot?.loops ? -toOutline(f, 0, 0) : Math.max(Math.min(f.d, f.slot?.length ?? Infinity), f.head?.d ?? 0) / 2) * 0.97;
       return [p, ...(still[i] ? [walk(p, u, R), walk(p, u, -R), walk(p, w, R), walk(p, w, -R)] : [])].map((q) => ({ p: q, q: walk(q, f.dir, far * 2), i }));
     });
     const walls: { axis: [number, number][]; all: [number, number][] }[] = next.map(() => ({ axis: [], all: [] }));
@@ -315,7 +315,7 @@ export class Holes {
       // Nowy otwór zaczyna się od zewnątrz, a przesuwany na powierzchni najbliższej tej, na której był.
       const n = was ? axis.reduce((best, w, j) => (Math.abs(w[0] - here) < Math.abs(axis[best]![0] - here) - tol ? j : best), 0) : 0;
       const start = axis[n]![0];
-      return { f: { ...f, ...id, at: walk(from, f.dir, start) }, up: n ? (start - axis[n - 1]![1]) / 2 : far, end: f.depth ?? axis.at(-1)![1] - start + far * 0.1 + f.d };
+      return { f: { ...f, ...id, at: walk(from, f.dir, start) }, up: n ? (start - axis[n - 1]![1]) / 2 : far, end: f.depth ?? (f.slot?.loops ? far * 2 : axis.at(-1)![1] - start + far * 0.1 + f.d) };
     });
     let out = body;
     if (made.length) {

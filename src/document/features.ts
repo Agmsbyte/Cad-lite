@@ -1,6 +1,8 @@
 import { dot3 } from './looks';
-import { type Mat3D, type Vec3, apply3, invert3 } from '../geometry/mat3d';
-import { describePocket } from './pocket';
+import { type Mat3D, type Vec3, apply3, det3, invert3 } from '../geometry/mat3d';
+import type { Vec } from '../geometry/vec';
+import { type Loop, isOval } from '../kernel/protocol';
+import { acrossOf, describePocket, spanOf } from './pocket';
 import type { Feature, Slot } from './types';
 
 /** Otwór lub gwint razem z bryłą przesuniętą, obróconą albo przeskalowaną przez m. */
@@ -15,9 +17,26 @@ export function moveFeature(f: Feature, m: Mat3D): Feature {
     ...(f.reach !== undefined && { reach: f.reach * k }), ...(f.lead !== undefined && { lead: f.lead * k }), ...(f.walls && { walls: f.walls.map(([a, b]) => [a * k, b * k] as const) }),
     ...(f.thread && { thread: { ...f.thread, d: f.thread.d * k, core: f.thread.core * k, length: f.thread.length === null ? null : f.thread.length * k } }),
     ...(f.head && { head: { ...f.head, d: f.head.d * k, depth: f.head.depth * k } }),
-    ...(f.slot && { slot: { ...f.slot, u: { x: way(f.slot.u).x / k, y: way(f.slot.u).y / k, z: way(f.slot.u).z / k }, length: f.slot.length * k, r: f.slot.r * k, ...(f.slot.bore !== undefined && { bore: f.slot.bore * k }) } }),
+    ...(f.slot && { slot: { ...f.slot, u: { x: way(f.slot.u).x / k, y: way(f.slot.u).y / k, z: way(f.slot.u).z / k }, length: f.slot.length * k, r: f.slot.r * k, ...(f.slot.bore !== undefined && { bore: f.slot.bore * k }), ...(f.slot.loops && { loops: scaledLoops(f.slot.loops, k, det3(m) < 0) }) } }),
     ...(s && { pattern: s.kind === 'grid' ? { ...s, u: way(s.u), v: way(s.v) } : { ...s, c: apply3(m, s.c.x, s.c.y, s.c.z), t: way(s.t) } }),
   };
+}
+/** Kształt kieszeni w innej skali. Odbicie bryły odwraca szerokość, a razem z nią kierunek łuków. */
+function scaledLoops(loops: readonly Loop[], k: number, flip: boolean): readonly Loop[] {
+  if (!flip && Math.abs(k - 1) < 1e-12) return loops;
+  const s = flip ? -1 : 1;
+  const at = (p: Vec): Vec => ({ x: p.x * k + 0, y: p.y * k * s + 0 });
+  return loops.map((l): Loop => (isOval(l) ? { c: at(l.c), major: at(l.major), ratio: l.ratio } : { ...l, pts: l.pts.map((p) => ({ ...at(p), ...(p.bulge && { bulge: p.bulge * s }) })) }));
+}
+/** Czy to ten sam kształt, z dokładnością do zaokrągleń? */
+function sameLoops(a: readonly Loop[] | undefined, b: readonly Loop[] | undefined, size: number): boolean {
+  if (a === b || !a || !b) return a === b;
+  const near = (p: Vec, q: Vec) => Math.hypot(p.x - q.x, p.y - q.y) < size * 1e-6;
+  return a.length === b.length && a.every((l, i) => {
+    const o = b[i]!;
+    if (isOval(l) || isOval(o)) return isOval(l) && isOval(o) && near(l.c, o.c) && near(l.major, o.major) && Math.abs(l.ratio - o.ratio) < 1e-6;
+    return l.pts.length === o.pts.length && l.pts.every((p, j) => near(p, o.pts[j]!) && Math.abs((p.bulge ?? 0) - (o.pts[j]!.bulge ?? 0)) < 1e-6);
+  });
 }
 export const localFeature = (f: Feature, m: Mat3D): Feature => moveFeature(f, invert3(m));
 
@@ -46,7 +65,7 @@ export function joinFeatures(lists: readonly (readonly Feature[])[]): Feature[] 
 export function sameBore(f: Feature, s: Pick<Feature, 'd' | 'depth' | 'flat' | 'head'> & { readonly slot?: Omit<Slot, 'u'> }): boolean {
   const near = (a: number, b: number) => Math.abs(a - b) <= 1e-6 * Math.max(1, Math.abs(a));
   if (!near(f.d, s.d) || (f.depth === null) !== (s.depth === null) || (f.depth !== null && (!near(f.depth, s.depth!) || !!f.flat !== !!s.flat))) return false;
-  if (f.slot || s.slot) return !!f.slot && !!s.slot && f.slot.use === s.slot.use && near(f.slot.length, s.slot.length) && Math.abs(f.slot.r - s.slot.r) < 1e-6 * Math.max(1, f.d);
+  if (f.slot || s.slot) return !!f.slot && !!s.slot && f.slot.use === s.slot.use && sameLoops(f.slot.loops, s.slot.loops, Math.max(f.d, f.slot.length)) && near(f.slot.length, s.slot.length) && Math.abs(f.slot.r - s.slot.r) < 1e-6 * Math.max(1, f.d);
   return !f.head || !s.head ? !f.head && !s.head : f.head.kind === s.head.kind && near(f.head.d, s.head.d) && near(f.head.depth, s.head.depth);
 }
 
@@ -74,7 +93,7 @@ export function crosses(f: Feature, back: Vec3, level: number): boolean {
   const slope = dot3(f.dir, back);
   // Płaszczyzna wzdłuż osi trafia w otwór także obok niej, a w poprzek tylko między jego końcami.
   const tilt = Math.sqrt(Math.max(0, 1 - slope ** 2));
-  const long = f.slot ? Math.abs(dot3(f.slot.u, back)) : 0;
-  const slack = f.slot ? (f.slot.length / 2 - f.slot.r) * long + (f.d / 2 - f.slot.r) * Math.sqrt(Math.max(0, tilt ** 2 - long ** 2)) + f.slot.r * tilt : (Math.max(f.d, f.thread?.d ?? 0, f.head?.d ?? 0) / 2) * tilt;
-  return Math.min(at, at + slope * end) < slack + 1e-9 && Math.max(at, at + slope * end) > -slack - 1e-9;
+  const r = Math.max(f.d, f.thread?.d ?? 0, f.head?.d ?? 0) / 2;
+  const [lo, hi] = f.slot ? spanOf(f, dot3(f.slot.u, back), dot3(acrossOf(f), back)) : [-r * tilt, r * tilt];
+  return Math.min(at, at + slope * end) + lo < 1e-9 && Math.max(at, at + slope * end) + hi > -1e-9;
 }

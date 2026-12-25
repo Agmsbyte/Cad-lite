@@ -27,7 +27,8 @@ import { LEADERS } from './commands/leaders';
 import { TOLERANCES } from './commands/tolerance';
 import { GTOL, holdFrame } from './commands/gtol';
 import { moveFeature } from './document/features';
-import { HOLE_EDITS, holdChange, holeList, targetHole } from './commands/holeEdit';
+import { HOLE_EDITS, holdChange, holeList, takePending, targetHole } from './commands/holeEdit';
+import { profilesOf } from './commands/solids';
 import { HOLES, holdHole } from './commands/holes';
 import { openHole } from './ui/holeDialog';
 import { openPocket } from './ui/pocketDialog';
@@ -366,8 +367,12 @@ const actions: Record<string, () => void | Promise<void>> = {
   image: () => { swap = null; $('image-input').click(); },
   pdf: () => $('pdf-input').click(),
   // Okno otwiera się dopiero po zamknięciu transakcji komendy, bo samo zapisuje osobny krok.
-  'hole-edit': () => queueMicrotask(() => { const now = targetHole(doc); if (now?.spec.slot) openPocket((spec, all) => { holdChange(spec as HoleSpec, all); run('HOLEEDIT'); }, now); else if (now) openHole((spec, all) => { holdChange(spec, all); run('HOLEEDIT'); }, now); }),
-  pocket: () => queueMicrotask(() => openPocket((plan) => { holdPocket(plan as PocketPlan); run('POCKET'); })),
+  'hole-edit': () => queueMicrotask(() => { const now = targetHole(doc); if (now?.spec.slot) openPocket((spec, all) => {
+    // Nowy obrys wskazuje się na rysunku, więc robi to komenda frezowania; zmiana wymiarów idzie zwykłą drogą.
+    if ('kind' in spec && spec.kind === 'shape') { const again = takePending(); if (again) { holdPocket({ ...spec, again }); run('POCKET'); } return; }
+    holdChange(spec as HoleSpec, all); run('HOLEEDIT');
+  }, now); else if (now) openHole((spec, all) => { holdChange(spec, all); run('HOLEEDIT'); }, now); }),
+  pocket: () => queueMicrotask(() => openPocket((plan) => { holdPocket(plan as PocketPlan); run('POCKET'); }, undefined, profilesOf(selection.entities, { doc }).length > 0)),
   hole: () => queueMicrotask(() => openHole((spec) => { holdHole(spec); run('HOLE'); })),
   // Miejsca otworów wskazuje się na rysunku płaskim, bo tam działa przyciąganie i współrzędne.
   flat: () => { if (space.visible) toggleSpace(); },

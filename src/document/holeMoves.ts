@@ -1,8 +1,9 @@
-import { type Vec, add, angleOf, dist, dot, mul, norm, perp, polar, sub } from '../geometry/vec';
+import { type Curve, closestT, distanceTo, pointAt } from '../geometry/curves';
+import { type Vec, add, angleOf, dist, dot, mul, norm, perp, polar, sub, v } from '../geometry/vec';
 import { along } from './features';
-import { halfAcross } from './holeNotes';
+import { sidesOf } from './holeNotes';
 import { type Frame, dot3, project } from './looks';
-import { isPocket, toOutline } from './pocket';
+import { acrossOf, extremes, isPocket, shapeOf, toOutline } from './pocket';
 import type { ViewMap } from './projection';
 import type { Feature, HoleAt, Slot } from './types';
 
@@ -41,8 +42,48 @@ export function holeMoves(old: readonly HoleAt[] | undefined, now: readonly Hole
   const seen = (f: Feature) => { const c = Math.abs(dot3(f.dir, frame.back)); return c > 1 - 1e-6 || c < 1e-6; };
   const heir = (h: HoleAt): Feature | null | undefined => { const f = next.get(key(h)); return f ?? (owners.has(h.owner) || !now.length ? null : undefined); };
   const size = (f: Feature, k: Which) => radius(f, k) ?? f.d / 2;
+  /**
+   * Miejsce na kieszeni o dowolnym obrysie. Ten sam obrys przenosi je razem z sobą, a nowy tylko wtedy, gdy ma tyle samo
+   * boków: wtedy wierzchołek przechodzi w odpowiadający mu wierzchołek, a punkt boku zachowuje swoją część boku.
+   */
+  const shapePlace = (f: Feature & { slot: Slot }, q: Vec, tol: number): ((n: Feature) => Vec) | null => {
+    const curves = (n: Feature) => shapeOf((n.slot?.loops ?? f.slot.loops)!).curves;
+    const old = curves(f);
+    const put = (n: Feature, p: Vec) => add(project(frame, n.at), add(mul(project(frame, (n.slot ?? f.slot).u), p.x), mul(project(frame, n.slot ? acrossOf(n) : acrossOf(f)), p.y)));
+    const c = project(frame, f.at);
+    if (dist(q, c) <= tol) return (n) => project(frame, n.at);
+    /** Odpowiednik na nowym obrysie; bez odpowiednika miejsce przesuwa się razem z kieszenią. */
+    const twin = (n: Feature, of: (l: readonly Curve[]) => Vec, back: Vec) => { const l = curves(n); return l.length === old.length ? of(l) : back; };
+    if (facing(f)) {
+      const local = v(dot(sub(q, c), project(frame, f.slot.u)), dot(sub(q, c), project(frame, acrossOf(f))));
+      const centre = old.findIndex((k) => k.t === 'arc' && dist(k.c, local) <= tol);
+      if (centre >= 0) return (n) => put(n, twin(n, (l) => { const k = l[centre]!; return k.t === 'arc' ? k.c : local; }, local));
+      const side = old.findIndex((k) => distanceTo(k, local) <= tol);
+      if (side < 0) return null;
+      const t = closestT(old[side]!, local);
+      return (n) => put(n, twin(n, (l) => pointAt(l[side]!, t), local));
+    }
+    // Z boku widać wejście, dno i ściany w miejscach, w których obrys sięga najdalej.
+    const axis = (n: Feature) => norm(sub(project(frame, along(n, 1)), project(frame, n.at)));
+    const wide = (n: Feature) => { const w = perp(axis(n)); const g = n.slot ? n : f; const dir = v(dot(project(frame, g.slot!.u), w), dot(project(frame, acrossOf(g)), w)); return curves(n).flatMap((k) => extremes(k, dir).map((p) => dot(p, dir))); };
+    const u = axis(f);
+    const [t, s] = [dot(sub(q, c), u), dot(sub(q, c), perp(u))];
+    const long = lengthOf(f);
+    const own = wide(f);
+    const i = own.findIndex((x) => Math.abs(x - s) <= tol);
+    const deep = [0, long].findIndex((x) => Math.abs(x - t) <= tol);
+    if (t < -tol || t > long + tol || (i < 0 && deep < 0) || s < Math.min(...own) - tol || s > Math.max(...own) + tol) return null;
+    return (n) => {
+      const list = wide(n);
+      const [lo, hi, a, b] = [Math.min(...list), Math.max(...list), Math.min(...own), Math.max(...own)];
+      const across = i >= 0 && list.length === own.length ? list[i]! : lo + ((s - a) * (hi - lo)) / (b - a || 1);
+      const e = axis(n);
+      return add(project(frame, n.at), add(mul(e, deep === 0 ? 0 : deep === 1 ? lengthOf(n) : Math.min(lengthOf(n), t)), mul(perp(e), across)));
+    };
+  };
   /** Miejsce na kieszeni: środek, środek łuku, naroże albo dowolny punkt obrysu. Punkt na boku zachowuje swoją część boku, a punkt na łuku kąt. */
   const pocketPlace = (f: Feature & { slot: Slot }, q: Vec, tol: number): ((n: Feature) => Vec) | null => {
+    if (f.slot.loops) return shapePlace(f, q, tol);
     const [c, front] = [project(frame, f.at), facing(f)];
     const axis = (n: Feature) => (front ? project(frame, (n.slot ?? f.slot).u) : norm(sub(project(frame, along(n, 1)), project(frame, n.at))));
     const u = axis(f);
@@ -51,7 +92,7 @@ export function holeMoves(old: readonly HoleAt[] | undefined, now: readonly Hole
     /** Charakterystyczne odległości od środka wzdłuż i w poprzek. Z boku są to wejście i dno oraz ściany. */
     const marks = (n: Feature): readonly [readonly number[], readonly number[]] => {
       const s = n.slot ?? f.slot;
-      return front ? [[0, s.length / 2 - s.r, s.length / 2], [0, n.d / 2 - s.r, n.d / 2]] : [[0, lengthOf(n)], [0, halfAcross(n, frame, perp(axis(n)))]];
+      return front ? [[0, s.length / 2 - s.r, s.length / 2], [0, n.d / 2 - s.r, n.d / 2]] : [[0, lengthOf(n)], [0, sidesOf(n, frame, perp(axis(n)))[1]]];
     };
     const find = (l: readonly number[], v: number) => l.findIndex((m) => Math.abs(m - Math.abs(v)) <= tol);
     const [l, w] = marks(f);
@@ -116,13 +157,22 @@ export function holeMoves(old: readonly HoleAt[] | undefined, now: readonly Hole
       const q = from.toPlane(c);
       const tol = 1e-5 * (1 + Math.hypot(q.x, q.y));
       for (const h of known) {
+        if (isPocket(h.f) && h.f.slot.loops) {
+          const [f, o] = [h.f, project(frame, h.f.at)];
+          const local = v(dot(sub(q, o), project(frame, f.slot.u)), dot(sub(q, o), project(frame, acrossOf(f))));
+          const i = facing(f) ? shapeOf(h.f.slot.loops).curves.findIndex((k) => k.t === 'arc' && dist(k.c, local) <= tol && Math.abs(k.r - r / unit) <= tol) : -1;
+          const n = i < 0 ? undefined : heir(h);
+          if (i < 0 || n === undefined) continue;
+          const k = n?.slot?.loops && shapeOf(n.slot.loops).curves[i];
+          return k && k.t === 'arc' ? { c: to.toPaper(add(project(frame, n!.at), add(mul(project(frame, n!.slot!.u), k.c.x), mul(project(frame, acrossOf(n!)), k.c.y)))), r: k.r * to.k } : null;
+        }
         if (isPocket(h.f) && facing(h.f) && Math.abs(h.f.slot.r - r / unit) <= tol) {
           const place = pocketPlace(h.f, q, tol);
           const n = place && heir(h);
           if (place && n !== undefined) return n && n.slot ? { c: to.toPaper(place(n)), r: n.slot.r * to.k } : null;
         }
         if (!facing(h.f) || isPocket(h.f) || dist(project(frame, h.f.at), q) > tol) continue;
-        const k = RADII.find((x) => { const v = radius(h.f, x); return v !== null && Math.abs(v - r / unit) <= tol; });
+        const k = RADII.find((x) => { const own = radius(h.f, x); return own !== null && Math.abs(own - r / unit) <= tol; });
         if (!k) continue;
         const n = heir(h);
         if (n === undefined) return undefined;

@@ -13,6 +13,7 @@ import { type Answer, type Ask, type CommandContext, type CommandDef, type Scrip
 import { curveToDraft } from '../document/entity';
 import type { Cylinder, HoleSpec } from '../kernel/protocol';
 import { aim, inUnits, offsetFrom, slotOf } from './holes';
+import { type ShapePlan, millShape } from './pocketShape';
 import { compute, placed } from './solids';
 
 /**
@@ -22,7 +23,8 @@ import { compute, placed } from './solids';
 export type PocketPlan =
   | { readonly kind: 'free'; readonly spec: HoleSpec }
   | { readonly kind: 'key'; readonly b: number | null; readonly t: number | null; readonly length: number }
-  | { readonly kind: 'hub'; readonly b: number | null; readonly t: number | null };
+  | { readonly kind: 'hub'; readonly b: number | null; readonly t: number | null }
+  | ShapePlan;
 let held: PocketPlan | null = null;
 export const holdPocket = (p: PocketPlan | null): void => { held = p; };
 
@@ -58,6 +60,7 @@ function* mill(ctx: CommandContext): Script {
   if (!held) { ctx.ui('pocket'); return; }
   const plan = held;
   held = null;
+  if (plan.kind === 'shape') { yield* millShape(ctx, plan); return; }
   const mm = UNIT_MM[doc.modelSettings.units];
   if (doc.layout) { if (!viewsOf(doc, doc.active).length) { ctx.print('Na tym arkuszu nie ma rzutów brył. Frezuj w modelu albo wstaw rzuty'); return; } } else ctx.ui('flat');
   const all = yield* barrels(ctx);
