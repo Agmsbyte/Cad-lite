@@ -906,19 +906,22 @@ class Reader {
   }
 
   /** Liczby stylu wymiaru razem z nadpisaniami zapisanymi przy obiekcie (DSTYLE). */
-  private dimNumbers(r: Rec): { scale: number; text: number; arrow: number; decimals: number; factor: number; comma: boolean; tol: DimTol | undefined } {
+  private dimNumbers(r: Rec): { scale: number; text: number; arrow: number; decimals: number; factor: number; comma: boolean; tol: DimTol | undefined; half: 0 | 1 | 2 } {
     const style = this.styles.get((r.str(3) ?? 'STANDARD').trim().toUpperCase());
     const over = new Map<number, number>();
     const at = r.tags.findIndex((t) => t.code === 1000 && t.value.trim() === 'DSTYLE');
     if (at >= 0) for (let i = at + 2; i + 1 < r.tags.length && r.tags[i]!.code === 1070; i += 2) over.set(toNum(r.tags[i]!.value, 0), toNum(r.tags[i + 1]!.value, 0));
     // Pole nieobecne w stylu ma wartość domyślną AutoCAD-a, a bez stylu liczy się nagłówek pliku.
     const get = (code: number, name: string, def: number): number => over.get(code) ?? (style ? style.num(code, def) : this.head(name, def));
+    /** Zgaszona strona wymiaru: linia pomocnicza razem z połową linii wymiarowej. */
+    const off = (line: number, arm: number, k: string) => !!get(line, `$DIMSE${k}`, 0) && !!get(arm, `$DIMSD${k}`, 0);
     // Odchyłka dolna ma w stylu odwrotny znak.
     const [up, low] = [get(47, '$DIMTP', 0), 0 - get(48, '$DIMTM', 0)];
     const tol: DimTol | undefined = up <= low ? undefined : get(72, '$DIMLIM', 0) ? { t: 'lim', up, low } : !get(71, '$DIMTOL', 0) ? undefined : up === -low ? { t: 'sym', v: up } : { t: 'dev', up, low };
     return {
       scale: get(40, '$DIMSCALE', 1) || 1, text: get(140, '$DIMTXT', 0.18) || 0.18, arrow: get(41, '$DIMASZ', 0.18),
       decimals: get(271, '$DIMDEC', 4), factor: Math.abs(get(144, '$DIMLFAC', 1)) || 1, comma: get(278, '$DIMDSEP', 46) === 44, tol,
+      half: off(76, 282, '2') && !get(75, '$DIMSE1', 0) && !get(281, '$DIMSD1', 0) ? 2 : off(75, 281, '1') && !get(76, '$DIMSE2', 0) && !get(282, '$DIMSD2', 0) ? 1 : 0,
     };
   }
 
@@ -931,10 +934,14 @@ class Reader {
     const text = labelOf(raw, st.tol);
     this.dimBase ??= st;
     const factor = kind !== 2 && kind !== 5 && Math.abs(st.factor - 1) > 1e-9 ? { factor: st.factor } : {};
-    const [a, b, def] = [r.pt(13), r.pt(14), r.pt(10)];
+    let [a, b] = [r.pt(13), r.pt(14)];
+    const def = r.pt(10);
+    // Wymiar połówkowy: zgaszona strona leży za osią, w połowie długości.
+    const half = (kind === 0 || kind === 1) && st.half ? { half: true as const } : {};
+    if (half.half) [a, b] = [st.half === 1 ? b : a, mid(a, b)];
     switch (kind) {
-      case 0: return [{ type: 'dim', kind: 'linear', a, b, at: def, angle: r.num(50) * DEG, ...text, ...factor }];
-      case 1: return [{ type: 'dim', kind: 'aligned', a, b, at: def, ...text, ...factor }];
+      case 0: return [{ type: 'dim', kind: 'linear', a, b, at: def, angle: r.num(50) * DEG, ...text, ...factor, ...half }];
+      case 1: return [{ type: 'dim', kind: 'aligned', a, b, at: def, ...text, ...factor, ...half }];
       case 3: case 4: {
         const edge = r.pt(15);
         const c = kind === 4 ? def : mid(def, edge);

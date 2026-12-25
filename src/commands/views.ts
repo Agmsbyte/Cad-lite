@@ -2,10 +2,11 @@ import { SPREAD, arrange, shrink } from '../document/arrange';
 import { centred, detailScale } from '../document/detail';
 import { GAP, setBreaks, turnBreaks, withBreak } from '../document/breaks';
 import { formatNumber } from '../document/dimension';
-import { type LookName, LOOKS, frameOf, project } from '../document/looks';
+import { setHalf, usual } from '../document/half';
+import { type LookName, LOOKS, dot3, frameOf, project, unproject } from '../document/looks';
 import { paperArea, scaleLabel } from '../document/layout';
 import { hiddenOn, sectionMark } from '../document/projection';
-import { type Draft, type Entity, UNIT_MM, type ViewEnt } from '../document/types';
+import { type Draft, type Entity, type Half, UNIT_MM, type ViewEnt } from '../document/types';
 import { boxMiddle, inAxis, sectionDraft, sectionName, sideOf, viewDraft, viewSet, viewSize, viewUnder, viewsOf } from '../document/viewSet';
 import { type Vec, add, dist, mul, norm, sub, v } from '../geometry/vec';
 import { type CommandContext, type CommandDef, type Script, askEntity, askNumber, askPoint, needPoint } from '../interaction/command';
@@ -127,7 +128,7 @@ function* detailView(ctx: CommandContext): Script {
   let scale = detailScale(on.scale, radius);
   const name = sectionName(doc);
   const make = (p: Vec): Draft & { type: 'view' } => centred(doc, {
-    type: 'view', look: on.look, p, o: on.o, scale, sources: on.sources, hidden: on.hidden, axes: on.axes, ...(on.section && { section: on.section }),
+    type: 'view', look: on.look, p, o: on.o, scale, sources: on.sources, hidden: on.hidden, axes: on.axes, ...(on.section && { section: on.section }), ...(on.half && { half: on.half }),
     detail: { name, parent: on.id, r: (radius * on.scale) / mm },
   } as ViewEnt, c);
   const heavy = doc.views.lines(on).visible.length > 1500;
@@ -139,6 +140,72 @@ function* detailView(ctx: CommandContext): Script {
     if (p === 'S') { const n = yield* askNumber('Mianownik skali (0,5 = 2:1, 0,2 = 5:1)', { def: scale, positive: true }); if (typeof n === 'number') scale = n; continue; }
     if (typeof p === 'string') continue;
     ctx.tx.add(make(p));
+    return;
+  }
+}
+
+/** Półprzekrój: rzut dzieli się na osi, a jego druga połowa pokazuje wnętrze. */
+function* halfView(ctx: CommandContext): Script {
+  const { doc } = ctx;
+  const plain = (e: Entity | undefined): e is ViewEnt => e?.type === 'view' && e.look !== 'iso' && !e.section && !e.detail;
+  if (!doc.layout || !viewsOf(doc, doc.active).some(plain)) { ctx.print('Półprzekrój robi się z rzutu brył na arkuszu. Wstaw go komendą RZUTY'); return; }
+  const chosen = ctx.selection.entities.filter(plain);
+  let view = chosen.length === 1 ? chosen[0]! : null;
+  while (!view) {
+    const hit = yield* askEntity('Rzut, który stanie się półprzekrojem', { accept: plain });
+    if (!hit || typeof hit === 'string') return;
+    if (plain(hit.e)) view = hit.e;
+  }
+  const e = view;
+  if (!doc.isEditable(e)) { ctx.print('Warstwa tego rzutu jest zablokowana'); return; }
+  const extent = doc.views.extent(e);
+  const { from } = doc.views.state(e);
+  if (!extent || !from) { ctx.print('Ten rzut nie ma jeszcze linii. Poczekaj, aż się przeliczy'); return; }
+  const mid = (k: 'x' | 'y') => { const line = doc.views.half(e); return line?.axis === k && e.half?.at === undefined ? line.at : k === 'x' ? (extent.minX + extent.maxX) / 2 : (extent.minY + extent.maxY) / 2; };
+  const size = Math.max(extent.maxX - extent.minX, extent.maxY - extent.minY);
+  const close = (a: number, b: number) => Math.abs(a - b) < size * 1e-3;
+  // Bryła obrotowa leżąca na boku ma oś poziomą, pozostałym zostaje pionowa.
+  const shaft = from.axes.some((c) => c.t === 'seg' && close(c.a.y, mid('y')) && close(c.b.y, mid('y')) && Math.abs(c.a.x - c.b.x) > (extent.maxX - extent.minX) * 0.6);
+  let axis: Half['axis'] = e.half?.axis ?? (shaft ? 'y' : 'x');
+  let side = e.half?.side ?? usual(axis);
+  let depth = e.half?.depth;
+  const map = doc.views.map(e);
+  const { body } = doc.views.lines(e);
+  const shape = (s: number | undefined): Draft[] => {
+    const at = map.toPaper(v(s ?? mid('x'), s ?? mid('y')))[axis];
+    const [a, b] = axis === 'x' ? [v(at, body.minY - 4), v(at, body.maxY + 4)] : [v(body.minX - 4, at), v(body.maxX + 4, at)];
+    const far = side === 1 ? (axis === 'x' ? body.maxX : body.maxY) : axis === 'x' ? body.minX : body.minY;
+    const box = axis === 'x' ? [v(at, body.minY), v(far, body.minY), v(far, body.maxY), v(at, body.maxY)] : [v(body.minX, at), v(body.maxX, at), v(body.maxX, far), v(body.minX, far)];
+    return [{ type: 'line', a, b, linetype: 'CENTER' }, { type: 'hatch', pattern: 'ANSI31', scale: 1.5, angle: 0, loops: [{ closed: true, pts: box }] }];
+  };
+  const place = () => (axis === 'x' ? (side === 1 ? 'po prawej' : 'po lewej') : side === 1 ? 'u góry' : 'na dole');
+  for (;;) {
+    const p: Vec | string | null = yield* askPoint(`Oś ${axis === 'x' ? 'pionowa' : 'pozioma'}, przekrój ${place()}`, {
+      def: 'środek', preview: (q) => shape(map.toPlane(q)[axis]),
+      keywords: [{ key: 'K', label: axis === 'x' ? 'Pozioma' : 'Pionowa' }, { key: 'S', label: 'Strona' }, { key: 'P', label: 'Płaszczyzna' }, ...(e.half ? [{ key: 'U', label: 'Cały rzut' }] : [])],
+    });
+    if (p === 'K') { axis = axis === 'x' ? 'y' : 'x'; side = usual(axis); continue; }
+    if (p === 'S') { side = side === 1 ? -1 : 1; continue; }
+    if (p === 'U') { ctx.tx.replace(setHalf(e, null)); ctx.print('Rzut znów jest cały'); return; }
+    if (p === 'P') {
+      const q = yield* askPoint('Punkt na innym rzucie, przez który przejdzie płaszczyzna', { def: 'środek bryły' });
+      if (q === null) { depth = undefined; continue; }
+      if (typeof q === 'string') continue;
+      const other = viewUnder(doc, [q]);
+      const back = frameOf(e).back;
+      if (!other || Math.abs(dot3(frameOf(other).back, back)) > 1e-6) { ctx.print('Wskaż punkt na rzucie, na którym płaszczyznę widać jako linię, na przykład z góry albo z boku'); continue; }
+      depth = dot3(unproject(frameOf(other), doc.views.map(other).toPlane(q)), back);
+      ctx.print(`Płaszczyzna przejdzie ${formatNumber(Math.abs(depth), 2).replace('.', ',')} ${doc.modelSettings.units} od początku układu`);
+      continue;
+    }
+    if (typeof p === 'string') continue;
+    const at = p && map.toPlane(p)[axis];
+    const [lo, hi] = axis === 'x' ? [extent.minX, extent.maxX] : [extent.minY, extent.maxY];
+    if (at !== null && !(at > lo + size * 1e-6 && at < hi - size * 1e-6)) { ctx.print('Oś musi przechodzić przez rzut'); continue; }
+    ctx.tx.replace(setHalf(e, { axis, side, ...(at !== null && !close(at, mid(axis)) && { at }), ...(depth !== undefined && { depth }) }));
+    const line = at ?? mid(axis);
+    const edge = !e.half && from.visible.some((c) => c.t === 'seg' && close(c.a[axis], line) && close(c.b[axis], line) && dist(c.a, c.b) > size * 1e-3);
+    ctx.print(['Granicą półprzekroju jest oś', ...(at !== null && !close(at, mid(axis)) ? ['Nie dzieli ona rzutu na połowy, a półprzekrój stosuje się do brył symetrycznych'] : []), ...(edge ? ['Na osi leży krawędź bryły i półprzekrój jej nie pokaże. Lepszy będzie zwykły przekrój'] : [])].join('. '));
     return;
   }
 }
@@ -224,6 +291,7 @@ export const VIEWS: readonly CommandDef[] = [
   { name: 'VIEWBASE', label: 'Rzuty brył', aliases: ['RZUTY', 'VB'], run: viewBase, keepOnCancel: true },
   { name: 'SECTIONVIEW', label: 'Przekrój', aliases: ['PRZEKROJ', 'PRZEKRÓJ', 'SEC'], run: sectionView },
   { name: 'DETAILVIEW', label: 'Szczegół w powiększeniu', aliases: ['SZCZEGOL', 'SZCZEGÓŁ', 'DET'], run: detailView },
+  { name: 'HALFVIEW', label: 'Półprzekrój', aliases: ['POLPRZEKROJ', 'PÓŁPRZEKRÓJ'], run: halfView },
   { name: 'BREAKVIEW', label: 'Przerwij rzut', aliases: ['PRZERWIJ'], run: breakView },
   { name: 'ARRANGEVIEWS', label: 'Rozsuń rzuty', aliases: ['ROZSUN', 'ROZSUŃ'], run: spreadViews },
 ];

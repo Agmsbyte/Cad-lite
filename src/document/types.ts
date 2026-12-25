@@ -67,6 +67,8 @@ export interface DimEnt extends Common {
   readonly size?: number;
   /** Mnożnik mierzonej długości, np. 0,5 dla szczegółu narysowanego dwa razy większego. */
   readonly factor?: number;
+  /** Wymiar połówkowy: od krawędzi a do osi b, ale z pełną wartością i jedną strzałką. */
+  readonly half?: true;
   /** Schowana część odcinka od a do b na widoku przerwanym (mm papieru); wymiar liczy się razem z nią. */
   readonly skip?: Vec;
   /** Obiekty, z którymi wędrują punkty wymiaru. */
@@ -254,6 +256,22 @@ export interface Projection {
   readonly holes?: readonly HoleAt[];
   /** Cienkie linie gwintów; pole jest tylko wtedy, gdy bryły mają gwinty. */
   readonly threads?: { readonly visible: readonly Curve[]; readonly hidden: readonly Curve[] };
+  readonly half?: HalfLine;
+}
+
+/** Półprzekrój. Oś dzieli rzut na prostej x = at albo y = at; side = 1 to przekrój po stronie większych współrzędnych. */
+export interface Half {
+  readonly axis: 'x' | 'y'; readonly side: 1 | -1;
+  /** Miejsce osi na płaszczyźnie rzutu i płaszczyzna przekroju, liczona w stronę patrzącego; brak = środek bryły, także po jej zmianie. */
+  readonly at?: number; readonly depth?: number;
+}
+/** Oś półprzekroju, tak jak ją policzył silnik. */
+export interface HalfLine extends Half {
+  readonly at: number; readonly depth: number;
+  /** Ustawienia, z których powstała. */
+  readonly key: string;
+  /** To oś obrotu bryły, więc wymiar w poprzek niej jest średnicą. */
+  readonly round?: true;
 }
 
 /** Przekrój: to, co leży bliżej patrzącego niż płaszczyzna przez punkt through, jest odcięte. */
@@ -281,7 +299,9 @@ export interface ViewEnt extends Common {
   readonly hidden: boolean; readonly axes: boolean;
   /** Z tym polem rzut jest przekrojem, a look nie ma znaczenia. */
   readonly section?: Section;
-  /** Z tym polem rzut pokazuje tylko koło z innego rzutu; look, section i sources powtarza po nim. */
+  /** Po jednej stronie osi widok, po drugiej przekrój. */
+  readonly half?: Half;
+  /** Z tym polem rzut pokazuje tylko koło z innego rzutu; look, section, half i sources powtarza po nim. */
   readonly detail?: Detail;
   /** Fragmenty schowane na rzucie, w układzie jego płaszczyzny; części po obu stronach zsuwają się na papierze. */
   readonly breaks?: readonly ViewBreak[];

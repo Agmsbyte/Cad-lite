@@ -17,8 +17,13 @@ export function clipCurve(c: Curve, o: Vec, r: number): Curve[] {
   const t = cuts(c, arc(o, r, 0, TAU));
   const full = c.t === 'arc' && isFull(c);
   if (!t.length || (full && t.length < 2)) return inside(c) && dist(startOf(c), o) <= r + eps ? [c] : [];
+  return pieces(c, t, inside);
+}
+
+/** Kawałki krzywej podzielonej w parametrach t, które spełniają warunek. */
+export function pieces(c: Curve, t: readonly number[], inside: (k: Curve) => boolean): Curve[] {
   // Pełny okrąg nie ma początku, więc dzielimy go tylko w miejscach przecięcia.
-  if (full) return t.map((a, i) => arc(c.c, c.r, c.a0 + c.sweep * a, c.sweep * ((t[i + 1] ?? t[0]! + 1) - a))).filter(inside);
+  if (t.length && c.t === 'arc' && isFull(c)) return t.map((a, i) => arc(c.c, c.r, c.a0 + c.sweep * a, c.sweep * ((t[i + 1] ?? t[0]! + 1) - a))).filter(inside);
   const at = [0, ...t, 1];
   return at.slice(1).flatMap((b, i) => { const a = at[i]!; if (b - a < 1e-9) return []; const k = a === 0 && b === 1 ? c : subCurve(c, a, b); return inside(k) ? [k] : []; });
 }

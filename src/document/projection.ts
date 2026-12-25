@@ -15,7 +15,7 @@ import { textWidth } from './strokeFont';
 import { type PlacedSolid, placedSolids } from './space';
 import type { Placed } from '../kernel/protocol';
 import { moveFeature, withIds } from './features';
-import { type Draft, type EntityId, type HoleAt, type HoleTableEnt, type Projection, type Shape, UNIT_MM, type ViewBreak, type ViewEnt } from './types';
+import { type Draft, type EntityId, type HalfLine, type HoleAt, type HoleTableEnt, type Projection, type Shape, UNIT_MM, type ViewBreak, type ViewEnt } from './types';
 
 /** Linie rzutu na papierze, w milimetrach. */
 export interface ViewLines {
@@ -75,8 +75,8 @@ export class Projections {
   sources(e: ViewEnt): Placed[] {
     const solids = this.all(e).filter((s) => s.solid.shape.brep && isSimilarity3(s.solid.m));
     const list = solids.map((s): Placed => ({ brep: s.solid.shape.brep!, m: s.solid.m, ...(s.solid.shape.features && { features: s.solid.shape.features }) }));
-    // Gwint sprawdza, co go zasłania, na siatkach, które rysunek już ma.
-    return list.some((p) => p.features?.some((f) => f.thread)) ? list.map((p, i) => ({ ...p, mesh: { pos: solids[i]!.solid.shape.pos, idx: solids[i]!.solid.shape.idx } })) : list;
+    // To, co zasłania krawędzie i gwinty, silnik sprawdza na siatkach, które rysunek już ma.
+    return list.map((p, i) => ({ ...p, mesh: { pos: solids[i]!.solid.shape.pos, idx: solids[i]!.solid.shape.idx } }));
   }
   /** Otwory i gwinty brył widocznych na rzucie, w układzie rysunku. */
   features(e: ViewEnt): HoleAt[] {
@@ -89,7 +89,7 @@ export class Projections {
     let key = this.keys.get(e);
     if (key === undefined) {
       const id = (s: Shape) => { let n = this.shapes.get(s); if (!n) this.shapes.set(s, n = ++this.count); return n; };
-      key = `${e.section ? JSON.stringify([e.section.right, e.section.up, e.section.back, e.section.through]) : e.look}|${this.all(e).filter((s) => s.solid.shape.brep).map((s) => `${id(s.solid.shape)}:${s.solid.m.join()}`).join('|')}`;
+      key = `${e.section ? JSON.stringify([e.section.right, e.section.up, e.section.back, e.section.through]) : e.look}${e.half ? JSON.stringify(e.half) : ''}|${this.all(e).filter((s) => s.solid.shape.brep).map((s) => `${id(s.solid.shape)}:${s.solid.m.join()}`).join('|')}`;
       this.keys.set(e, key);
     }
     return key;
@@ -153,6 +153,8 @@ export class Projections {
   lines(e: ViewEnt): ViewLines { return this.build(e).lines; }
   /** Rzut razem z tym, z czego powstał; pozwala porównać go z poprzednim. */
   state(e: ViewEnt): ViewState { const { from, mm, lines, map } = this.build(e); return { e, from, mm, lines, map }; }
+  /** Oś półprzekroju; null na zwykłym rzucie i zanim silnik ją policzy. */
+  half(e: ViewEnt): HalfLine | null { return (e.half && this.build(e).from?.half) ?? null; }
   /** Zasięg widocznych linii na płaszczyźnie rzutu; null, gdy silnik jeszcze ich nie policzył. */
   extent(e: ViewEnt): BBox | null { const { from } = this.build(e); return from?.visible.length ? extentOf(from) : null; }
   /** Przejście między płaszczyzną rzutu a papierem, razem z przerwaniami. */
@@ -225,7 +227,11 @@ function assemble(e: ViewEnt, from: Projection | null, mm: number, tag: string, 
   const [thin, buried] = [cut(move(from.threads?.visible ?? [])), e.hidden ? cut(move(from.threads?.hidden ?? [])) : []];
   // Oś wzdłuż przerwania przechodzi przez nie bez przerywania, tak jak każe norma.
   const along = (c: Curve): boolean => !!torn && c.t === 'seg' && ((Math.abs(c.a.y - c.b.y) < 1e-6 && torn.zones.x.length > 0 && !torn.zones.y.some((z) => c.a.y > z.a && c.a.y < z.b)) || (Math.abs(c.a.x - c.b.x) < 1e-6 && torn.zones.y.length > 0 && !torn.zones.x.some((z) => c.a.x > z.a && c.a.x < z.b)));
-  const centers = e.axes ? move(from.axes).map(longer) : [];
+  // Granicą półprzekroju jest oś: rysuje się zawsze, w miejsce osi walców, które na niej leżą.
+  const line = e.half && from.half;
+  const ends = line && extentOf(from);
+  const limit = !line || !ends ? [] : [line.axis === 'x' ? seg(v(line.at, ends.minY), v(line.at, ends.maxY)) : seg(v(ends.minX, line.at), v(ends.maxX, line.at))];
+  const centers = [...(e.axes ? move(from.axes) : []), ...move(limit)].map(longer);
   const axes = [...cut(centers.filter((c) => !along(c))), ...centers.filter(along).map((c) => (c.t === 'seg' ? seg(torn!.tear(c.a), torn!.tear(c.b)) : c))];
   const rim = R ? arc(e.p, R, 0, 2 * Math.PI) : null;
   const boxed = (b: BBox, list: readonly Curve[]) => list.reduce((x, c) => union(x, curveBox(c)), b);

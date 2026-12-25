@@ -518,13 +518,13 @@ function run(name: string): void {
 
 const GROUPS: [string, string[]][] = [
   ['Rysuj', ['LINE', 'PLINE', 'CIRCLE', 'ARC', 'RECTANG', 'POLYGON', 'ELLIPSE', 'POINT', 'HATCH', 'TEXT']],
-  ['Wymiaruj', ['DIMLINEAR', 'DIMALIGNED', 'DIMRADIUS', 'DIMDIAMETER', 'DIMANGULAR', 'DIMTOL', 'GTOL', 'DATUM']],
+  ['Wymiaruj', ['DIMLINEAR', 'DIMALIGNED', 'DIMRADIUS', 'DIMDIAMETER', 'DIMHALF', 'DIMANGULAR', 'DIMTOL', 'GTOL', 'DATUM']],
   ['Opisz', ['LEADER', 'LEADERADD', 'SURFACE', 'HOLENOTE', 'HOLETABLE', 'BALLOON', 'PARTSLIST']],
   ['Zmień', ['MOVE', 'COPY', 'ROTATE', 'SCALE', 'MIRROR', 'TRIM', 'EXTEND', 'OFFSET', 'FILLET', 'CHAMFER', 'ARRAY', 'JOIN', 'EXPLODE', 'ERASE']],
   ['Bryły', ['EXTRUDE', 'REVOLVE', 'BOX', 'CYLINDER', 'SPHERE', 'UNION', 'SUBTRACT', 'INTERSECT', 'FILLETEDGE', 'CHAMFEREDGE', 'HOLE', 'THREAD', 'HOLEEDIT', 'HOLEMOVE', 'HOLEERASE', 'HOLEFIND', 'MOVEZ', 'ROTATE3D']],
   ['Bloki', ['BLOCK', 'INSERT', 'BEDIT']],
   ['Podkład', ['IMAGE', 'PDFATTACH', 'IMAGESCALE']],
-  ['Arkusz', ['MVIEW', 'VIEWBASE', 'SECTIONVIEW', 'DETAILVIEW', 'BREAKVIEW', 'ARRANGEVIEWS']],
+  ['Arkusz', ['MVIEW', 'VIEWBASE', 'SECTIONVIEW', 'HALFVIEW', 'DETAILVIEW', 'BREAKVIEW', 'ARRANGEVIEWS']],
   ['Zmierz', ['DIST', 'AREA']],
 ];
 $('tools').append(...GROUPS.flatMap(([name, list]) => [h('h2', {}, name), h('div', {}, ...list.map((n) => {

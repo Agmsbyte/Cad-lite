@@ -15,7 +15,8 @@ export function formatNumber(n: number, decimals: number): string {
 }
 
 export function dimValue(e: DimEnt): number {
-  const k = e.factor ?? 1;
+  // Wymiar połówkowy kończy się na osi, a pokazuje całość.
+  const k = (e.factor ?? 1) * (e.half ? 2 : 1);
   // Na widoku przerwanym liczy się też to, co schowane.
   const b = e.skip ? add(e.b, e.skip) : e.b;
   if (e.kind === 'aligned') return k * dist(e.a, b);
@@ -78,6 +79,9 @@ function angularSpan(e: DimEnt): { c: Vec; a0: number; sweep: number; r: number 
   return normAngle(at - a) <= span ? { c, a0: a, sweep: span, r } : { c, a0: b, sweep: normAngle(a - b), r };
 }
 
+/** Tekst czytelny od dołu lub od prawej, zgodnie z rysunkiem technicznym. */
+const upright = (rot: number): number => (rot > Math.PI / 2 + 1e-6 || rot <= -Math.PI / 2 + 1e-6 ? rot + Math.PI : rot);
+
 export function dimShape(e: DimEnt, s: Settings): DimShape {
   const u = paperUnit(s) * (e.size ?? 1);
   const h = s.dimText * u;
@@ -114,6 +118,18 @@ export function dimShape(e: DimEnt, s: Settings): DimShape {
     let q = add(e.b, mul(n, dot(sub(e.at, e.b), n)));
     let from = e.a;
     let to = e.b;
+    if (e.half) {
+      const [w, reach] = [dot(sub(q, p), dir) < 0 ? mul(dir, -1) : dir, dist(p, q)];
+      const off = sub(p, e.a);
+      if (len(off) > gap * 1.5) curves.push(seg(add(e.a, mul(norm(off), gap)), add(p, mul(norm(off), over))));
+      // Linia wychodzi za oś, a gdy napis się nie mieści, ciągnie się aż pod nim.
+      const fits = tw + 2 * gap <= reach;
+      const end = add(q, mul(w, Math.max(size * 1.2, fits ? 0 : tw + 2 * gap - reach)));
+      curves.push(seg(p, end));
+      arrow(p, mul(w, -1));
+      const turn = upright(angleOf(dir));
+      return done(add(mid(p, fits ? q : end), polar(v(0, 0), turn + Math.PI / 2, gap)), turn);
+    }
     if (dot(sub(q, p), dir) < 0) { [p, q] = [q, p]; [from, to] = [to, from]; }
     // Pomocnicze linie zostawiają odstęp przy obiekcie.
     for (const [o, d] of [[from, p], [to, q]] as const) {
@@ -121,9 +137,7 @@ export function dimShape(e: DimEnt, s: Settings): DimShape {
       if (len(w) > gap * 1.5) curves.push(seg(add(o, mul(norm(w), gap)), add(d, mul(norm(w), over))));
     }
     const span = dist(p, q);
-    let rot = angleOf(dir);
-    // Tekst czytelny od dołu lub od prawej, zgodnie z rysunkiem technicznym.
-    if (rot > Math.PI / 2 + 1e-6 || rot <= -Math.PI / 2 + 1e-6) rot += Math.PI;
+    const rot = upright(angleOf(dir));
     const up = polar(v(0, 0), rot + Math.PI / 2, gap);
     if (span > size * 2.6) {
       curves.push(seg(p, q));
@@ -154,8 +168,7 @@ export function dimShape(e: DimEnt, s: Settings): DimShape {
       arrow(tip, norm(sub(tip, elbow)));
       return done(add(mid(elbow, end), v(0, gap)), 0);
     }
-    let rot = angleOf(d);
-    if (rot > Math.PI / 2 + 1e-6 || rot <= -Math.PI / 2 + 1e-6) rot += Math.PI;
+    const rot = upright(angleOf(d));
     const start = e.kind === 'radius' ? e.a : add(e.a, mul(d, -r));
     curves.push(seg(start, tip));
     arrow(tip, d);

@@ -1,14 +1,16 @@
 import type { OpenCascadeInstance as OC, TopoDS_Edge, TopoDS_Face, TopoDS_Shape, TopoDS_Wire } from 'replicad-opencascadejs';
+import { joinHalves } from '../document/half';
 import { type Frame, dot3, project } from '../document/looks';
 import { moveFeature } from '../document/features';
-import type { Feature, Projection, Shape } from '../document/types';
+import type { Feature, Half, HalfLine, Projection, Shape } from '../document/types';
 import { type Arc, type Curve, type Path, arc, flatten, isFull, pathCurves, pointAt, reversed, seg, signedArea } from '../geometry/curves';
 import { tidy } from '../geometry/tidy';
 import { fromBase64, toBase64 } from '../io/base64';
 import { type Mat3D, type Vec3, apply3, isSimilarity3 } from '../geometry/mat3d';
 import { allRegions } from '../geometry/region';
-import { type Vec, TAU, angleOf, cross, dist, sub } from '../geometry/vec';
+import { type Vec, TAU, angleOf, cross, dist, normAngle, sub } from '../geometry/vec';
 import { coverOf } from './cover';
+import { withoutGhosts } from './ghosts';
 import { Holes } from './holes';
 import { type Job, type JobResult, KernelError, type Loop, type Placed, type Profile, isOval } from './protocol';
 import { threadLines } from './threadLines';
@@ -34,6 +36,9 @@ export function runJob(oc: OC, job: Job): JobResult {
     scope.end();
   }
 }
+
+/** Okrąg, w którym widać walec patrząc wzdłuż jego osi. */
+interface Round { readonly c: Vec; readonly r: number; readonly tol: number }
 
 export class Runner {
   private readonly holes = new Holes(this);
@@ -75,7 +80,7 @@ export class Runner {
       case 'survey': return { features: this.surveyed(job.a) };
       case 'recognize': { const shape = this.load(job.a.brep); return { features: this.holes.recognize(shape, job.a.features ?? [], job.a.mesh ?? this.triangles(shape)) }; }
       case 'cylinders': return { cylinders: this.holes.cylinders(this.load(job.a.brep)) };
-      case 'project': return { projection: this.project(job.a, job.frame, job.cut) };
+      case 'project': return { projection: job.half ? this.halved(job.a, job.frame, job.half) : this.project(job.a, job.frame, job.cut) };
       case 'stepOut': return { text: this.stepOut(job.a, job.toMm) };
       case 'stepIn': return this.stepIn(job.text, job.fromMm);
     }
@@ -347,31 +352,69 @@ export class Runner {
     hlr.Update();
     hlr.Hide();
     const out = s.use(new oc.HLRBRep_HLRToShape(hlr));
+    const meshes = solids.map((p, i) => (p.mesh ? { idx: p.mesh.idx, pos: carried(p.mesh.pos, p.m) } : this.triangles(whole[i]!)));
+    const cover = coverOf(meshes, frame, cut && dot3(cut, back));
+    const rounds = whole.flatMap((x) => { const tol = this.detail(x).size * 1e-6; return [...this.barrels(x)].flatMap((b): Round[] => (Math.abs(dot3(b.d, back)) > 1 - 1e-9 ? [{ c: project(frame, b.o), r: b.r, tol }] : [])); });
     // Ostre krawędzie i zarysy. Linie styczności (przejście ściany w zaokrąglenie) na rysunku technicznym się pomija.
-    const visible = [out.VCompound(), out.OutLineVCompound()].flatMap((c) => this.flat(c));
-    const hidden = [out.HCompound(), out.OutLineHCompound()].flatMap((c) => this.flat(c));
+    const sharp = withoutGhosts(this.flat(out.VCompound(), rounds), shapes.flatMap((x) => this.edgesOf(x).map((e) => e.line)), cover, frame, Math.max(...whole.map((x) => this.detail(x).sag)));
+    const visible = [...sharp.visible, ...this.flat(out.OutLineVCompound())];
+    const hidden = [...sharp.hidden, ...[out.HCompound(), out.OutLineHCompound()].flatMap((c) => this.flat(c, rounds))];
     const known = solids.flatMap((p) => (p.features ?? []).filter((f) => f.thread).map((f) => moveFeature(f, p.m)));
-    const lines = known.length ? threadLines(known, frame, coverOf(solids.map((p, i) => (p.mesh ? { idx: p.mesh.idx, pos: carried(p.mesh.pos, p.m) } : this.triangles(whole[i]!))), frame, cut && dot3(cut, back)), Math.max(...whole.map((x) => this.detail(x).sag)), cut) : null;
+    const lines = known.length ? threadLines(known, frame, cover, Math.max(...whole.map((x) => this.detail(x).sag)), cut) : null;
     return {
       ...tidy([...visible, ...(lines?.ends.visible ?? [])], [...hidden, ...(lines?.ends.hidden ?? [])]), axes: tidy(whole.flatMap((x) => this.axes(x, frame, cut))).visible,
       ...(lines && { threads: { visible: lines.visible, hidden: lines.hidden } }), ...extra,
     };
   }
 
+  /** Półprzekrój: zwykły widok i pełny przekrój złożone na osi. */
+  private halved(solids: readonly Placed[], frame: Frame, half: Half): Projection {
+    const { back } = frame;
+    const line = this.middle(solids, frame, half);
+    const through = { x: back.x * line.depth, y: back.y * line.depth, z: back.z * line.depth };
+    return joinHalves(this.project(solids, frame), this.project(solids, frame, through), line);
+  }
+
+  /** Oś i płaszczyzna półprzekroju: wskazane albo w środku brył. */
+  private middle(solids: readonly Placed[], frame: Frame, half: Half): HalfLine {
+    const { oc, s } = this;
+    const { back } = frame;
+    const across = half.axis === 'x' ? frame.right : frame.up;
+    const box = s.use(new oc.Bnd_Box());
+    const cylinders: { o: Vec3; d: Vec3 }[] = [];
+    for (const p of solids) {
+      const shape = this.placed(p);
+      oc.BRepBndLib.Add(shape, box, false);
+      for (const b of this.barrels(shape)) if (b.turn > Math.PI - 1e-6) cylinders.push(b);
+    }
+    const [lo, hi] = [s.use(box.CornerMin()), s.use(box.CornerMax())];
+    /** Środek wzdłuż kierunku w. Oś walca jest dokładniejsza niż pudełko, które przy krzywych ścianach bywa za luźne. */
+    const centre = (w: Vec3): number => {
+      const ends = [lo.X(), hi.X()].flatMap((x) => [lo.Y(), hi.Y()].flatMap((y) => [lo.Z(), hi.Z()].map((z) => dot3({ x, y, z }, w))));
+      const [a, b] = [Math.min(...ends), Math.max(...ends)];
+      const near = cylinders.filter((c) => Math.abs(dot3(c.d, w)) < 1e-6).map((c) => dot3(c.o, w)).sort((p, q) => Math.abs(p - (a + b) / 2) - Math.abs(q - (a + b) / 2))[0];
+      return near !== undefined && Math.abs(near - (a + b) / 2) < (b - a) * 1e-3 ? near : (a + b) / 2;
+    };
+    const [at, depth] = [half.at ?? centre(across), half.depth ?? centre(back)];
+    const tol = 1e-6 * Math.max(1, Math.abs(at), Math.abs(depth));
+    const round = cylinders.some((c) => Math.abs(dot3(c.d, back)) < 1e-6 && Math.abs(dot3(c.d, across)) < 1e-6 && Math.abs(dot3(c.o, across) - at) < tol && Math.abs(dot3(c.o, back) - depth) < tol);
+    return { axis: half.axis, side: half.side, at, depth, key: JSON.stringify(half), ...(round && { round: true as const }) };
+  }
+
   /** Krawędzie rzutu jako odcinki i łuki. Elipsy i inne krzywe zamieniają się w łamane. */
-  private flat(shape: TopoDS_Shape): Curve[] {
+  private flat(shape: TopoDS_Shape, rounds: readonly Round[] = []): Curve[] {
     const { oc, s } = this;
     if (!shape) return [];
     s.use(shape);
     if (shape.IsNull()) return [];
     oc.BRepLib.BuildCurves3d(shape);
     const curves: Curve[] = [];
-    for (const x of this.each(shape, 'EDGE')) curves.push(...this.curveOf(x, (p) => ({ x: p.x, y: p.y }), { x: 0, y: 0, z: 1 }));
+    for (const x of this.each(shape, 'EDGE')) curves.push(...this.curveOf(x, (p) => ({ x: p.x, y: p.y }), { x: 0, y: 0, z: 1 }, rounds));
     return curves;
   }
 
   /** Krawędź na płaszczyźnie o normalnej n: odcinek i łuk zostają dokładne, inne krzywe stają się łamaną. */
-  private curveOf(edge: TopoDS_Shape, flat: (p: Vec3) => Vec, n: Vec3): Curve[] {
+  private curveOf(edge: TopoDS_Shape, flat: (p: Vec3) => Vec, n: Vec3, rounds: readonly Round[] = []): Curve[] {
     const { oc, s } = this;
     const c = s.use(new oc.BRepAdaptor_Curve(s.use(oc.TopoDS.Edge(edge))));
     const [t0, t1] = [c.FirstParameter(), c.LastParameter()];
@@ -389,6 +432,13 @@ export class Runner {
     }
     const points = s.use(new oc.GCPnts_TangentialDeflection(c, 0.06, Math.max(dist(at(t0), at((t0 + t1) / 2)) * 1e-3, 1e-7)));
     const line = Array.from({ length: points.NbPoints() }, (_, i): Vec => flat(xyz(s.use(points.Value(i + 1)))));
+    // Brzeg otworu w ścianie walca jest krzywą, ale patrząc wzdłuż otworu widać okrąg.
+    const round = line.length > 2 && rounds.find((k) => line.every((p) => Math.abs(dist(p, k.c) - k.r) < k.tol));
+    if (round) {
+      const angles = line.map((p) => angleOf(sub(p, round.c)));
+      const sweep = angles.slice(1).reduce((sum, a, i) => { const d = normAngle(a - angles[i]!); return sum + (d > Math.PI ? d - 2 * Math.PI : d); }, 0);
+      return [arc(round.c, round.r, angles[0]!, Math.abs(Math.abs(sweep) - 2 * Math.PI) < 1e-6 ? Math.sign(sweep) * 2 * Math.PI : sweep)];
+    }
     return line.slice(1).map((p, i) => seg(line[i]!, p));
   }
 
@@ -436,27 +486,35 @@ export class Runner {
     return { shape: rest, faces };
   }
 
+  /** Ściany walcowe: punkt osi, jej kierunek, promień, zakres wzdłuż osi i kąt, który obejmuje ściana. */
+  private *barrels(shape: TopoDS_Shape): Generator<{ o: Vec3; d: Vec3; r: number; span: [number, number]; turn: number }> {
+    const { oc, s } = this;
+    for (const x of this.each(shape, 'FACE')) {
+      const f = s.use(new oc.BRepAdaptor_Surface(s.use(oc.TopoDS.Face(x)), true));
+      if (f.GetType() !== oc.GeomAbs_SurfaceType.GeomAbs_Cylinder) continue;
+      const cyl = s.use(f.Cylinder());
+      const axis = s.use(cyl.Axis());
+      const [o, d] = [s.use(axis.Location()), s.use(axis.Direction())];
+      yield { o: { x: o.X(), y: o.Y(), z: o.Z() }, d: { x: d.X(), y: d.Y(), z: d.Z() }, r: cyl.Radius(), span: [f.FirstVParameter(), f.LastVParameter()], turn: f.LastUParameter() - f.FirstUParameter() };
+    }
+  }
+
   /** Osie walców i otworów: krzyż, gdy patrzymy wzdłuż osi, a linia, gdy z boku. Zaokrąglenia krawędzi osi nie mają. */
   private axes(shape: TopoDS_Shape, frame: Frame, cut?: Vec3): Curve[] {
-    const { oc, s } = this;
     const { back } = frame;
     // Oś części odciętej przekrojem nie ma już czego opisywać.
     const limit = cut ? dot3(cut, back) + 1e-6 : Infinity;
     const curves: Curve[] = [];
-    for (const x of this.each(shape, 'FACE')) {
-      const f = s.use(new oc.BRepAdaptor_Surface(s.use(oc.TopoDS.Face(x)), true));
-      if (f.GetType() !== oc.GeomAbs_SurfaceType.GeomAbs_Cylinder || f.LastUParameter() - f.FirstUParameter() < Math.PI - 1e-6) continue;
-      const cyl = s.use(f.Cylinder());
-      const axis = s.use(cyl.Axis());
-      const [o, d] = [s.use(axis.Location()), s.use(axis.Direction())];
-      const along = d.X() * back.x + d.Y() * back.y + d.Z() * back.z;
-      const on = (t: number): Vec3 => ({ x: o.X() + d.X() * t, y: o.Y() + d.Y() * t, z: o.Z() + d.Z() * t });
+    for (const { o, d, r, span, turn } of this.barrels(shape)) {
+      if (turn < Math.PI - 1e-6) continue;
+      const along = dot3(d, back);
+      const on = (t: number): Vec3 => ({ x: o.x + d.x * t, y: o.y + d.y * t, z: o.z + d.z * t });
       const at = (t: number) => project(frame, on(t));
-      if (Math.min(dot3(on(f.FirstVParameter()), back), dot3(on(f.LastVParameter()), back)) > limit) continue;
+      if (Math.min(dot3(on(span[0]), back), dot3(on(span[1]), back)) > limit) continue;
       if (Math.abs(along) > 1 - 1e-6) {
-        const [c, r] = [at(0), cyl.Radius()];
+        const c = at(0);
         curves.push(seg({ x: c.x - r, y: c.y }, { x: c.x + r, y: c.y }), seg({ x: c.x, y: c.y - r }, { x: c.x, y: c.y + r }));
-      } else if (Math.abs(along) < 1e-6) curves.push(seg(at(f.FirstVParameter()), at(f.LastVParameter())));
+      } else if (Math.abs(along) < 1e-6) curves.push(seg(at(span[0]), at(span[1])));
     }
     return curves;
   }

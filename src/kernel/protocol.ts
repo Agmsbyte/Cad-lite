@@ -1,7 +1,7 @@
 import type { Path } from '../geometry/curves';
 import type { Frame } from '../document/looks';
 import type { Mat3D, Vec3 } from '../geometry/mat3d';
-import type { Feature, Projection, Shape } from '../document/types';
+import type { Feature, Half, Projection, Shape } from '../document/types';
 import type { Vec } from '../geometry/vec';
 
 /** Pełna elipsa: środek, dłuższa półoś i stosunek półosi (najwyżej 1). */
@@ -37,7 +37,7 @@ export type Job =
   /** Znane otwory i te, które da się odczytać z samej bryły. */
   | { op: 'recognize'; a: Placed }
   /** cut: punkt płaszczyzny przekroju, prostopadłej do kierunku patrzenia. */
-  | { op: 'project'; a: readonly Placed[]; frame: Frame; cut?: Vec3 }
+  | { op: 'project'; a: readonly Placed[]; frame: Frame; cut?: Vec3; half?: Half }
   /** toMm i fromMm: ile milimetrów ma jednostka rysunku. */
   | { op: 'stepOut'; a: readonly Placed[]; toMm: number }
   | { op: 'stepIn'; text: string; fromMm: number };

@@ -302,6 +302,33 @@ function dimLinear(kind: 'linear' | 'aligned') {
   };
 }
 
+/** Wymiar połówkowy: w półprzekroju widać tylko jedną krawędź otworu, więc druga strzałka zastąpiona jest osią. */
+function* dimHalf(ctx: CommandContext): Script {
+  const { doc } = ctx;
+  const a = yield* askPoint('Krawędź po jednej stronie osi');
+  if (!a || typeof a === 'string') return;
+  const view = doc.layout ? viewUnder(doc, [a]) : null;
+  const axis = view && doc.views.half(view);
+  let b: Vec;
+  if (axis) {
+    const map = doc.views.map(view);
+    b = map.toPaper({ ...map.toPlane(a), [axis.axis]: axis.at });
+  } else b = yield* needPoint('Punkt na osi symetrii', { base: a, preview: (q) => [line(a, q)] });
+  if (dist(a, b) < 1e-9) { ctx.print('Krawędź leży na osi, więc nie ma czego mierzyć'); return; }
+  const scale = dimScale(ctx, [a, b]);
+  if (!scale) return;
+  // W poprzek osi obrotu mierzy się średnicę.
+  let round = !!axis?.round;
+  for (;;) {
+    const make = (at: Vec): Draft => ({ type: 'dim', kind: 'linear', a, b, at, half: true, ...scale, angle: axis ? (axis.axis === 'x' ? 0 : Math.PI / 2) : linearAngle(a, b, at), ...(round && { text: 'Ø<>' }) });
+    const at: Vec | string | null = yield* askPoint('Położenie linii wymiarowej', { preview: (q) => [make(q)], keywords: [{ key: 'S', label: round ? 'Bez znaku Ø' : 'Znak Ø' }] });
+    if (at === null) return;
+    if (typeof at === 'string') { round = !round; continue; }
+    ctx.tx.add(linkedDim(ctx, make(at)));
+    return;
+  }
+}
+
 function dimRound(kind: 'radius' | 'diameter') {
   return function* (ctx: CommandContext): Script {
     const hit = yield* askEntity('Wskaż okrąg lub łuk', { accept: (e) => ['circle', 'arc', 'view', 'solid'].includes(e.type) });
@@ -399,6 +426,7 @@ export const DRAW: readonly CommandDef[] = [
   { name: 'DIMALIGNED', label: 'Wymiar dopasowany', aliases: ['DAL'], run: measurable(dimLinear('aligned')) },
   { name: 'DIMRADIUS', label: 'Wymiar promienia', aliases: ['DRA', 'PROMIEN'], run: measurable(dimRound('radius')) },
   { name: 'DIMDIAMETER', label: 'Wymiar średnicy', aliases: ['DDI', 'SREDNICA'], run: measurable(dimRound('diameter')) },
+  { name: 'DIMHALF', label: 'Wymiar połówkowy', aliases: ['WYMIARPOL', 'WYMIARPÓŁ', 'DPL'], run: measurable(dimHalf) },
   { name: 'DIMANGULAR', label: 'Wymiar kąta', aliases: ['DAN', 'KAT'], run: measurable(dimAngular) },
   { name: 'DIMREASSOCIATE', label: 'Powiąż wymiary i odnośniki', aliases: ['DRE', 'POWIAZ', 'POWIĄŻ'], run: attachDims },
   { name: 'MVIEW', label: 'Dodaj rzut', aliases: ['MV', 'RZUT'], run: addViewport },

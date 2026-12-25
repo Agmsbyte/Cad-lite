@@ -92,6 +92,12 @@ export function traceArc(before: readonly Curve[], after: readonly Curve[], poin
 
 // ── Przestawienie wymiaru ───────────────────────────────────────────────────
 
+/** Koniec wymiaru połówkowego: rzut krawędzi na oś półprzekroju, a bez niej to samo miejsce bryły co przedtem. */
+function axisEnd(d: DimEnt, a: Vec, old: ViewState, now: ViewState): Vec {
+  const line = now.e.half && now.from?.half;
+  return now.map.toPaper(line ? { ...now.map.toPlane(a), [line.axis]: line.at } : old.map.toPlane(d.b));
+}
+
 /** Schowana długość między punktami wymiaru na widoku przerwanym. Bez niej wymiar pokazywałby odległość na papierze. */
 export function skipOf(a: Vec, b: Vec, { torn }: Pick<ViewMap, 'torn'>): Vec | null {
   if (!torn) return null;
@@ -211,7 +217,7 @@ function holders(doc: Drawing, space: number, p: Vec, reach: number): Entity[] {
 export const pickBest = (list: readonly Entity[]): Entity | undefined => list.reduce<Entity | undefined>((a, e) => (a && (RANK[a.type]! < RANK[e.type]! || (RANK[a.type] === RANK[e.type] && a.id > e.id)) ? a : e), undefined);
 
 /** Szuka obiektów, na których stoją punkty wymiaru. Pusty wynik = wymiar zostaje sam. */
-export function linksFor(doc: Drawing, d: Pick<DimEnt, 'kind' | 'a' | 'b' | 'c'>, space = doc.active): DimLinks {
+export function linksFor(doc: Drawing, d: Pick<DimEnt, 'kind' | 'a' | 'b' | 'c' | 'half'>, space = doc.active): DimLinks {
   if (isRound(d)) {
     const r = dist(d.a, d.b);
     const ctx = doc.contextOf(space);
@@ -226,6 +232,8 @@ export function linksFor(doc: Drawing, d: Pick<DimEnt, 'kind' | 'a' | 'b' | 'c'>
   // Obiekt wspólny dla kilku punktów jest lepszy niż dwa różne: wymiar boku trzyma się wtedy tego boku.
   const shared = pickBest(found[0]!.list.filter((e) => found.every((f) => f.list.some((o) => o.id === e.id))));
   const links = Object.fromEntries(found.flatMap(({ k, list }) => { const e = shared ?? pickBest(list); return e ? [[k, e.id]] : []; })) as DimLinks;
+  // Drugi koniec wymiaru połówkowego leży na osi półprzekroju i liczy się z niej.
+  if (d.half && links.a !== undefined && space !== MODEL) return { a: links.a };
   if (d.kind !== 'angular') return links;
   if (space !== MODEL) {
     // Ramię kąta na rzucie może się kończyć w środku krawędzi, na przykład tam, gdzie ucina ją przerwanie.
@@ -240,7 +248,7 @@ export function linksFor(doc: Drawing, d: Pick<DimEnt, 'kind' | 'a' | 'b' | 'c'>
   return lines ? { a: links.a!, b: links.b! } : links.a !== undefined && links.b !== undefined && links.c !== undefined ? links : {};
 }
 
-export const linked = <T extends Pick<DimEnt, 'kind' | 'a' | 'b' | 'c'>>(doc: Drawing, d: T, space = doc.active): T => {
+export const linked = <T extends Pick<DimEnt, 'kind' | 'a' | 'b' | 'c' | 'half'>>(doc: Drawing, d: T, space = doc.active): T => {
   const links = linksFor(doc, d, space);
   return Object.keys(links).length ? { ...d, links } : d;
 };
@@ -249,7 +257,9 @@ export const linked = <T extends Pick<DimEnt, 'kind' | 'a' | 'b' | 'c'>>(doc: Dr
 
 /** Rzut przesunięty lub przeskalowany bez zmiany tego, co pokazuje, przenosi punkty dokładnie. */
 export function viewShift(old: ViewState, now: ViewState): { to: (p: Vec) => Vec; k: number } | null {
-  const same = old.from === now.from && JSON.stringify(frameOf(old.e)) === JSON.stringify(frameOf(now.e));
+  // Półprzekrój odsłania wnętrze, ale bryła jest ta sama, więc punkty stoją tam, gdzie stały.
+  const opened = !!old.from && !!now.from && old.from.half?.key !== now.from.half?.key && JSON.stringify(old.e.sources) === JSON.stringify(now.e.sources);
+  const same = (old.from === now.from || opened) && JSON.stringify(frameOf(old.e)) === JSON.stringify(frameOf(now.e));
   return same ? { to: (p) => now.map.toPaper(old.map.toPlane(p)), k: now.map.k / old.map.k } : null;
 }
 
@@ -353,6 +363,7 @@ export function refreshDims(doc: Drawing, tx: Transaction, changes: readonly Ent
       }
       if (gone) lost++;
       const under = [links.a, links.b].map((id) => (id === undefined ? undefined : entities.get(id))).find((e): e is ViewEnt => e?.type === 'view');
+      if (d.half && under && to.a && !to.b) { const past = mine.get(under.id)?.before; to.b = axisEnd(d, to.a, doc.views.state(past?.type === 'view' ? past : under), doc.views.state(under)); }
       if (Object.keys(to).length) next = placed(next, meeting(d, to, under ? doc.views.map(under).torn : null));
       if (under) next = withSkip(next, doc.views.map(under));
       const sameLinks = JSON.stringify(links) === JSON.stringify(d.links);
@@ -389,6 +400,7 @@ export function followView(d: DimEnt, view: EntityId, old: ViewState, now: ViewS
     const q = shift ? shift.to(d[k]!) : hole !== undefined ? hole : found ? tear(found) : slid && tear(slid);
     if (q) to[k] = q; else lost = true;
   }
+  if (d.half && to.a && !to.b) to.b = axisEnd(d, to.a, old, now);
   return lost || !Object.keys(to).length ? { dim: d, lost } : { dim: tidyDim(d, withSkip({ ...placed(d, meeting(d, to, now.map.torn, shift ? [] : [...now.lines.visible, ...now.lines.hidden])), factor }, now.map)), lost: false };
 }
 

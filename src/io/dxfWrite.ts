@@ -1,6 +1,6 @@
 import type { Path } from '../geometry/curves';
 import { type Vec3, apply3 } from '../geometry/mat3d';
-import { type Vec, DEG, TAU, add, dist, len, mul, normAngle, perp, polar, sub } from '../geometry/vec';
+import { type Vec, DEG, TAU, add, dist, dot, len, mul, normAngle, perp, polar, sub } from '../geometry/vec';
 import { boxOf, isEmpty } from '../geometry/bbox';
 import { STACK, dimRuns, dimShape, dimValue, nominal } from '../document/dimension';
 import { tolRuns } from '../document/tolerance';
@@ -593,9 +593,11 @@ class Writer {
     this.common('DIMENSION', e, owner, 'AcDbDimension');
     this.g(2, this.dimNames.get(e)!);
     const kind = { linear: 0, aligned: 1, diameter: 3, radius: 4, angular: 5 }[e.kind];
+    // Wymiar połówkowy sięga w DXF do krawędzi po drugiej stronie osi, a jego drugą połowę gasi styl; tak robi się to w AutoCAD-zie.
+    const far = !e.half ? e.b : e.kind === 'linear' ? add(e.a, mul(polar({ x: 0, y: 0 }, e.angle ?? 0, 1), 2 * dot(sub(e.b, e.a), polar({ x: 0, y: 0 }, e.angle ?? 0, 1)))) : add(e.a, mul(sub(e.b, e.a), 2));
     const dir = e.kind === 'linear' ? polar({ x: 0, y: 0 }, e.angle ?? 0, 1) : mul(sub(e.b, e.a), 1 / (dist(e.a, e.b) || 1));
     const n = perp(dir);
-    const onLine = add(e.b, mul(n, (e.at.x - e.b.x) * n.x + (e.at.y - e.b.y) * n.y));
+    const onLine = add(far, mul(n, (e.at.x - far.x) * n.x + (e.at.y - far.y) * n.y));
     const u = len(sub(e.b, e.a)) || 1;
     const opposite = add(e.a, sub(e.a, e.b));
     const def = { linear: onLine, aligned: onLine, diameter: opposite, radius: e.a, angular: e.at }[e.kind];
@@ -604,7 +606,7 @@ class Writer {
     this.real(42, e.kind === 'angular' ? dimValue(e) * DEG : dimValue(e));
     this.g(3, 'Standard');
     if (e.kind === 'linear' || e.kind === 'aligned') {
-      this.g(100, 'AcDbAlignedDimension'); this.pt(13, e.a); this.pt(14, e.b);
+      this.g(100, 'AcDbAlignedDimension'); this.pt(13, e.a); this.pt(14, far);
       if (e.kind === 'linear') { this.real(50, (e.angle ?? 0) / DEG); this.g(100, 'AcDbRotatedDimension'); }
     } else if (e.kind === 'angular') {
       this.g(100, 'AcDb3PointAngularDimension'); this.pt(13, e.a); this.pt(14, e.b); this.pt(15, e.c ?? e.a);
@@ -615,12 +617,14 @@ class Writer {
       this.g(1001, APP); this.pt(1010, e.at);
     }
     const tol = e.tol?.t === 'fit' ? undefined : e.tol;
-    if (e.size || e.factor || tol) {
+    if (e.size || e.factor || tol || e.half) {
       // Odstępstwa od stylu: skala całego wymiaru (40) i mnożnik długości (144).
       const settings = this.doc.contextOf(space).settings;
       this.g(1001, 'ACAD'); this.g(1000, 'DSTYLE'); this.g(1002, '{');
       if (e.size) { this.g(1070, 40); this.real(1040, paperUnit(settings) * paperMm(settings.units) * e.size); }
       if (e.factor) { this.g(1070, 144); this.real(1040, e.factor); }
+      // DIMSE2 i DIMSD2: bez drugiej linii pomocniczej i drugiej połowy linii wymiarowej.
+      if (e.half) for (const code of [76, 282]) { this.g(1070, code); this.g(1070, 1); }
       if (tol) {
         // DIMTOL albo DIMLIM, odchyłki DIMTP i DIMTM (dolna z odwrotnym znakiem), wielkość, miejsca po przecinku i równanie do dołu.
         const [up, low] = tol.t === 'sym' ? [tol.v, -tol.v] : [tol.up, tol.low];

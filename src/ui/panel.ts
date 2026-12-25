@@ -7,6 +7,7 @@ import { finishText, isMark, stands, undocked } from '../document/finish';
 import { GEO, isDatum, isFrame, withNormal } from '../document/gtol';
 import { chooseHoles } from '../commands/holeEdit';
 import { setBreaks, turnBreaks } from '../document/breaks';
+import { setHalf } from '../document/half';
 import { columns, fromZero, renumbered, viewOf } from '../document/holeTable';
 import { describeHole, moveFeature, withIds } from '../document/features';
 import { linkedLeader } from '../document/leaderLinks';
@@ -214,6 +215,7 @@ export class Panel {
       ];
       case 'dim': return [...text('p-text', 'Tekst', e.text ?? '', (s) => { const { text: _, ...rest } = e; put(s.trim() ? { ...e, text: s } : rest as Entity); }, 'puste = pomiar, <> = wartość'),
         ...this.tolerance(e, put),
+        ...(e.kind === 'linear' || e.kind === 'aligned' ? this.check('p-half', 'Połówkowy', !!e.half, (on) => { const { half: _, ...rest } = e; put(on ? { ...rest, half: true } : rest); }) : []),
         ...row('Powiązanie', e.links ? 'podąża za obiektem' : 'brak'),
         h('div', { class: 'buttons wide' }, ...(e.links
           ? [
@@ -313,7 +315,8 @@ export class Panel {
         ];
       }
       case 'view': return [
-        ...(e.detail ? this.detailFields(e, e.detail, put) : e.section ? this.sectionFields(e, put) : this.choice('w-look', 'Widok', e.look, Object.entries(LOOKS).map(([k, l]) => [k, l.label] as const), (look) => { const next = { ...e, look: look as typeof e.look }; put(e.breaks ? setBreaks(next, look === 'iso' ? [] : turnBreaks(LOOKS[e.look], LOOKS[next.look], e.breaks)) : next); })),
+        ...(e.detail ? this.detailFields(e, e.detail, put) : e.section ? this.sectionFields(e, put) : this.choice('w-look', 'Widok', e.look, Object.entries(LOOKS).map(([k, l]) => [k, l.label] as const), (look) => { const { half, ...rest } = e; const next: typeof e = { ...rest, look: look as typeof e.look, ...(half && look !== 'iso' && { half: { axis: half.axis, side: half.side } }) }; put(e.breaks ? setBreaks(next, look === 'iso' ? [] : turnBreaks(LOOKS[e.look], LOOKS[next.look], e.breaks)) : next); })),
+        ...(e.section || e.detail || e.look === 'iso' ? [] : this.halfFields(e, put)),
         ...this.choice('w-scale', 'Skala', String(e.scale), scaleOptions(e.scale), (s) => put({ ...e, scale: Number(s) })),
         ...this.check('w-hidden', 'Niewidoczne', e.hidden, (hidden) => put({ ...e, hidden })),
         ...this.check('w-axes', 'Osie', e.axes, (axes) => put({ ...e, axes })),
@@ -341,6 +344,18 @@ export class Panel {
       }
       case 'point': return xy('p-p', 'Punkt', e.p, (p) => put({ ...e, p }));
     }
+  }
+
+  /** Która połowa rzutu jest przekrojem. */
+  private halfFields(e: ViewEnt, put: (next: Entity) => void): Node[] {
+    const own = e.half?.at !== undefined || e.half?.depth !== undefined;
+    return [
+      ...this.choice('w-half', 'Półprzekrój', e.half ? `${e.half.axis}${e.half.side}` : '', [['', 'Brak'], ['x1', 'Po prawej od osi'], ['x-1', 'Po lewej od osi'], ['y-1', 'Pod osią'], ['y1', 'Nad osią']], (s) => {
+        const [axis, side] = [s[0] as 'x' | 'y', s.endsWith('-1') ? -1 as const : 1 as const];
+        put(setHalf(e, s ? { ...(e.half?.axis === axis ? e.half : { axis }), side } : null));
+      }),
+      ...(own ? [h('label', {}, 'Oś'), h('output', {}, 'wskazana'), h('div', { class: 'buttons wide' }, h('button', { type: 'button', class: 'btn', title: 'Oś i płaszczyzna przekroju wracają do środka bryły', onclick: () => put(setHalf(e, { axis: e.half!.axis, side: e.half!.side })) }, 'Oś w środku'))] : []),
+    ];
   }
 
   /** Schowane fragmenty rzutu. */
