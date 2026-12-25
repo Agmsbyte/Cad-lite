@@ -221,6 +221,28 @@ describe('trudne miejsca', () => {
     expect(Math.abs(f.volume! / flange.volume! - 1)).toBeLessThan(1e-6);
   });
 
+  it('pogłębienie stożkowe na wałku znika w całości, razem z kołnierzem nad stożkiem', () => {
+    const shaft = cyl(20, 100);
+    for (const [name, spot] of [['środkiem', { p: p(0, 0, 40), dir: p(0, 1) }], ['z boku', { p: p(10, 0, 40), dir: p(0, 1) }], ['po szwie', { p: p(0, 4.5, 40), dir: p(-1, 0) }]] as const) {
+      const s = drill(shaft, { d: 6.5, depth: 15, head: { kind: 'sink', d: 13, depth: 3.25 } }, spot);
+      expect([name, say(s.features![0]!)]).toEqual([name, 'Ø6,5×15/Ø13×90°']);
+      const f = drop(s, 1);
+      expect([name, Math.abs(f.volume! / shaft.volume! - 1) < 1e-5]).toEqual([name, true]);
+    }
+  });
+
+  it('w kuli i przez kulistą komorę', () => {
+    const ball = runJob(oc, { op: 'sphere', r: 20 }).shapes![0]!;
+    for (const [name, dir] of [['z góry', DOWN], ['z boku', p(0, 1)], ['po szwie', p(-1, 0)]] as const) for (const depth of [null, 12]) {
+      const s = drill(ball, { d: 6, depth }, { p: p(0, 0), dir });
+      const f = drop(s, 1);
+      expect([name, depth, Math.abs(f.volume! / ball.volume! - 1) < 1e-5]).toEqual([name, depth, true]);
+    }
+    const socket = run('subtract', [at(box(60, 60, 60))], [at(ball, shift3(30, 30, 30))]);
+    const s = drill(socket, { d: 8, depth: null }, { p: p(0, 30, 30), dir: p(1, 0) });
+    expect(Math.abs(drop(s, 1).volume! / socket.volume! - 1)).toBeLessThan(1e-5);
+  }, 20000);
+
   it('otwór, który zahacza o kieszeń albo przechodzi przez stopień', () => {
     const u = run('subtract', [at(box(60, 40, 40))], [at(box(60, 20, 20), shift3(0, 10, 10))]);
     same(drop(drill(u, { d: 6, depth: null }, { p: p(18, 0, 7.5), dir: p(0, 1) }), 1), u, 'dno kieszeni');

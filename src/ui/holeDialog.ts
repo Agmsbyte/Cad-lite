@@ -6,13 +6,13 @@ import { $, h } from './dom';
 
 type Kind = 'tap' | 'clear' | 'plain';
 type Head = '' | 'bore' | 'sink';
-export interface HoleState { kind: Kind; size: string; fit: 0 | 1 | 2; d: string; through: boolean; depth: string; length: string; head: Head; headD: string; headH: string }
+export interface HoleState { kind: Kind; size: string; fit: 0 | 1 | 2; d: string; through: boolean; depth: string; flat: boolean; length: string; head: Head; headD: string; headH: string }
 
 const text = (n: number): string => String(Number(n.toFixed(3))).replace('.', ',');
 const value = (s: string): number => (s.trim() === '' ? NaN : Number(s.trim().replace(',', '.')));
 
 /** Ostatnio ustawiony otwór; następne otwarcie okna zaczyna od niego. */
-let last: HoleState = { kind: 'tap', size: 'M8', fit: 1, d: '6,8', through: true, depth: '20', length: '', head: '', headD: '', headH: '' };
+let last: HoleState = { kind: 'tap', size: 'M8', fit: 1, d: '6,8', through: true, depth: '20', flat: false, length: '', head: '', headD: '', headH: '' };
 
 type Change = 'size' | 'fit' | 'head' | 'headH' | 'length' | 'through';
 /** Uzupełnia pola wartościami z norm po zmianie jednego z nich; użytkownik może je potem poprawić. */
@@ -33,11 +33,13 @@ export function fillHole(s: HoleState, what: Change): HoleState {
 
 /** Stan okna dla otworu, który już jest. Średnica z tabeli otworów pod śruby wraca jako otwór pod śrubę, żeby dało się zmienić samą śrubę. */
 export function stateOf(spec: HoleSpec): HoleState {
-  const base = { through: spec.depth === null, depth: spec.depth === null ? '' : text(spec.depth), head: spec.head?.kind ?? '' as Head, headD: spec.head ? text(spec.head.d) : '', headH: spec.head?.kind === 'bore' ? text(spec.head.depth) : '', d: text(spec.d) };
+  const base = { flat: !!spec.flat, through: spec.depth === null, depth: spec.depth === null ? '' : text(spec.depth), head: spec.head?.kind ?? '' as Head, headD: spec.head ? text(spec.head.d) : '', headH: spec.head?.kind === 'bore' ? text(spec.head.depth) : '', d: text(spec.d) };
   const size = spec.thread && THREADS.find((t) => t.name === spec.thread!.name);
   if (size) return { ...base, kind: 'tap', size: size.name, fit: 1, length: spec.thread!.length === null ? '' : text(spec.thread!.length) };
   for (const fit of [1, 0, 2] as const) { const s = SCREWS.find((x) => Math.abs(x.clear[fit] - spec.d) < 1e-6); if (s) return { ...base, kind: 'clear', size: s.name, fit, length: '' }; }
-  return { ...base, kind: 'plain', size: 'M8', fit: 1, length: '' };
+  // Średnica wiertła pod gwint: gdyby otwór miał być gwintowany, rozmiar już czeka.
+  const drill = THREADS.find((t) => Math.abs(t.drill - spec.d) < 0.06 && !t.fine) ?? THREADS.find((t) => Math.abs(t.drill - spec.d) < 0.06);
+  return { ...base, kind: 'plain', size: drill?.name ?? 'M8', fit: 1, length: '' };
 }
 
 /** Gotowy opis otworu w milimetrach albo powód, dla którego jeszcze go nie ma. */
@@ -56,7 +58,7 @@ export function specOf(s: HoleState): HoleSpec | { wrong: string; at: string } {
   const room = depth - (s.head === 'bore' ? hh : 0);
   if (thread && !s.through && length > room + 1e-9) return { wrong: `Na gwint zostaje ${text(room)} mm. Skróć go albo pogłęb otwór`, at: 'length' };
   return {
-    d, depth: s.through ? null : depth, ...(thread && { thread: { name: thread.name, d: thread.d, core: d, length: s.length.trim() && (s.through || length < room - 1e-9) ? length : null } }),
+    d, depth: s.through ? null : depth, ...(!s.through && s.flat && { flat: true as const }), ...(thread && { thread: { name: thread.name, d: thread.d, core: d, length: s.length.trim() && (s.through || length < room - 1e-9) ? length : null } }),
     ...(s.head && { head: { kind: s.head, d: hd, depth: deep } }),
   };
 }
@@ -66,9 +68,10 @@ const NS = 'http://www.w3.org/2000/svg';
 function drawing(s: HoleSpec): SVGSVGElement {
   const [r, R] = [s.d / 2, Math.max(s.d, s.thread?.d ?? 0, s.head?.d ?? 0) / 2];
   const deep = s.head?.depth ?? 0;
-  const [w, low] = [R * 2 + s.d * 0.9, s.depth === null ? Math.max(s.d * 2.2, deep + s.d * 1.6, (s.thread?.length ?? 0) + deep + s.d * 0.7) : s.depth + r / Math.sqrt(3) + s.d * 0.7];
+  const tip = s.flat ? 0 : r / Math.sqrt(3);
+  const [w, low] = [R * 2 + s.d * 0.9, s.depth === null ? Math.max(s.d * 2.2, deep + s.d * 1.6, (s.thread?.length ?? 0) + deep + s.d * 0.7) : s.depth + tip + s.d * 0.7];
   const top = s.head ? s.head.d / 2 : r;
-  const half: Vec[] = [{ x: top, y: 0 }, ...(s.head?.kind === 'bore' ? [{ x: top, y: deep }, { x: r, y: deep }] : s.head ? [{ x: r, y: deep }] : []), ...(s.depth === null ? [{ x: r, y: low }] : [{ x: r, y: s.depth }, { x: 0, y: s.depth + r / Math.sqrt(3) }])];
+  const half: Vec[] = [{ x: top, y: 0 }, ...(s.head?.kind === 'bore' ? [{ x: top, y: deep }, { x: r, y: deep }] : s.head ? [{ x: r, y: deep }] : []), ...(s.depth === null ? [{ x: r, y: low }] : [{ x: r, y: s.depth }, { x: 0, y: s.depth + tip }])];
   const n = (x: number) => x.toFixed(3);
   const line = (p: readonly Vec[], k = 1) => p.map((q, i) => `${i ? 'L' : 'M'}${n(q.x * k)} ${n(q.y)}`).join('');
   const side = (k: 1 | -1) => `${line([{ x: w, y: 0 }, ...half, ...(s.depth === null ? [] : [{ x: 0, y: low }]), { x: w, y: low }], k)}Z`;
@@ -133,13 +136,14 @@ export function openHole(done: (spec: HoleSpec, all: boolean) => void, now?: { s
     }, label)));
     const sizes = s.kind === 'tap' ? THREADS.map((t) => [t.name, t.fine ? t.name : `${t.name} (skok ${text(t.pitch)})`] as const) : SCREWS.map((x) => [x.name, x.name] as const);
     const through = h('input', { id: 'hole-through', type: 'checkbox', checked: s.through, onchange: () => { set({ through: through.checked }, 'through'); if (!through.checked) $<HTMLInputElement>('hole-depth').select(); } });
+    const level = h('input', { id: 'hole-flat', type: 'checkbox', checked: s.flat, onchange: () => set({ flat: level.checked }) });
     form.replaceChildren(
       ...(s.kind === 'plain' ? [] : choice('hole-size', s.kind === 'tap' ? 'Gwint' : 'Śruba', s.size, sizes, (size) => set({ size }, 'size'))),
       ...(s.kind === 'clear' ? choice('hole-fit', 'Luz', String(s.fit), [['0', 'dokładny'], ['1', 'średni'], ['2', 'zgrubny']], (v) => set({ fit: Number(v) as HoleState['fit'] }, 'fit')) : []),
       ...number('d', s.kind === 'tap' ? 'Wiertło Ø [mm]' : 'Średnica Ø [mm]'),
       h('label', { htmlFor: 'hole-through' }, 'Na wylot'), through,
       ...(s.kind === 'tap' ? number('length', 'Długość gwintu [mm]', { hint: 'cała' }) : []),
-      ...(s.through ? [] : number('depth', 'Głębokość [mm]')),
+      ...(s.through ? [] : [...number('depth', 'Głębokość [mm]'), h('label', { htmlFor: 'hole-flat' }, 'Płaskie dno'), level]),
       ...choice('hole-head', 'Pogłębienie', s.head, [['', 'brak'], ['bore', 'walcowe pod łeb'], ['sink', 'stożkowe 90°']], (head) => set({ head }, 'head')),
       ...(s.head ? number('headD', 'Pogłębienie Ø [mm]') : []),
       ...(s.head === 'bore' ? number('headH', 'Głębokość łba [mm]') : []),

@@ -32,6 +32,12 @@ const TYPE_NAMES: Record<Entity['type'], string> = {
   text: 'Tekst', hatch: 'Kreskowanie', dim: 'Wymiar', insert: 'Wstawienie bloku', viewport: 'Rzut modelu', view: 'Rzut brył', image: 'Obraz', leader: 'Odnośnik', parts: 'Wykaz części',
 };
 const VARIES = '*różne*';
+/** Zmiana z old na next, przeniesiona na nowszy stan tego samego obiektu. */
+function rebased(old: Entity, next: Entity, now: Entity): Entity {
+  const [a, b, out] = [old, next, { ...now }] as unknown as [Record<string, unknown>, Record<string, unknown>, Record<string, unknown>];
+  for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) if (a[k] !== b[k]) { if (k in b) out[k] = b[k]; else delete out[k]; }
+  return out as unknown as Entity;
+}
 const isField = (e: unknown): e is HTMLInputElement | HTMLTextAreaElement => e instanceof HTMLTextAreaElement || (e instanceof HTMLInputElement && !['checkbox', 'radio', 'color'].includes(e.type));
 
 /** Czynności, które wykonuje okno programu, a nie sam panel. */
@@ -159,7 +165,12 @@ export class Panel {
   }
 
   private geometry(e: Entity): Node[] {
-    const put = (next: Entity) => { if (this.doc.isEditable(e)) this.change('Właściwości', (tx) => tx.replace(next)); else this.say('Warstwa jest zablokowana'); };
+    const put = (next: Entity) => {
+      if (!this.doc.isEditable(e)) { this.say('Warstwa jest zablokowana'); return; }
+      // Panel odświeża się w następnej klatce, więc obiekt mógł się już zmienić: przenosimy tylko to, co zmieniło to pole.
+      const now = this.doc.entities.get(e.id);
+      if (now) this.change('Właściwości', (tx) => tx.replace(now === e ? next : rebased(e, next, now)));
+    };
     const row = (label: string, text: string): Node[] => [h('label', {}, label), h('output', {}, text)];
     const f = (n: number) => pl(Number(formatNumber(n, 3)));
     const { units } = this.doc.settings;
@@ -278,7 +289,7 @@ export class Panel {
           ...row('Objętość', `${f(volume)} ${units}³`), ...row('Powierzchnia', `${f(area)} ${units}²`),
           ...(e.shape.brep ? [] : row('Rodzaj', 'siatka: bez składania i STEP')),
           ...this.holes(e),
-          ...(e.shape.brep ? [h('div', { class: 'buttons wide' }, h('button', { type: 'button', class: 'btn', onclick: () => this.cad.run('HOLE') }, 'Dodaj otwory'), h('button', { type: 'button', class: 'btn', title: 'Gwint na istniejącym wałku albo w otworze', onclick: () => this.cad.run('THREAD') }, 'Dodaj gwint'))] : []),
+          ...(e.shape.brep ? [h('div', { class: 'buttons wide' }, h('button', { type: 'button', class: 'btn', onclick: () => this.cad.run('HOLE') }, 'Dodaj otwory'), h('button', { type: 'button', class: 'btn', title: 'Gwint na istniejącym wałku albo w otworze', onclick: () => this.cad.run('THREAD') }, 'Dodaj gwint'), h('button', { type: 'button', class: 'btn', title: 'Szuka otworów, których program jeszcze nie zna, np. wyciętych walcem', onclick: () => this.cad.run('HOLEFIND') }, 'Rozpoznaj otwory'))] : []),
         ];
       }
       case 'view': return [

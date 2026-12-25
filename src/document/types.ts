@@ -126,6 +126,8 @@ export interface Feature {
   readonly at: Vec3; readonly dir: Vec3;
   /** Średnica walca i jego koniec licząc od wejścia; null = na wylot. */
   readonly d: number; readonly depth: number | null;
+  /** Dno płaskie, a nie stożek po wiertle. */
+  readonly flat?: true;
   /** Koniec pierwszego walca, gdy otwór jest na wylot albo idzie przez kilka ścian; potrzebny do rysowania gwintu. */
   readonly reach?: number;
   /** Następne ściany, przez które przechodzi otwór: początek i koniec licząc od wejścia. */

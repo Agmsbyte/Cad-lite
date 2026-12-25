@@ -73,10 +73,11 @@ export class Runner {
       case 'fillet': case 'chamfer': return { shapes: [this.soften(job.op, job.a, job.edges, job.size)] };
       case 'hole': return { shapes: [this.holes.drill(job.a, job.spec, job.spots, job.drop)] };
       case 'survey': return { features: this.surveyed(job.a) };
+      case 'recognize': { const shape = this.load(job.a.brep); return { features: this.holes.recognize(shape, job.a.features ?? [], job.a.mesh ?? this.triangles(shape)) }; }
       case 'cylinders': return { cylinders: this.holes.cylinders(this.load(job.a.brep)) };
       case 'project': return { projection: this.project(job.a, job.frame, job.cut) };
       case 'stepOut': return { text: this.stepOut(job.a, job.toMm) };
-      case 'stepIn': return { shapes: this.stepIn(job.text, job.fromMm) };
+      case 'stepIn': return this.stepIn(job.text, job.fromMm);
     }
   }
 
@@ -223,8 +224,8 @@ export class Runner {
 
   private mesh(shape: TopoDS_Shape): Omit<Shape, 'brep'> { return { ...this.triangles(shape), edges: this.edgesOf(shape).map((e) => e.line) }; }
 
-  /** fine: ile razy dokładniej niż do rysowania, np. 0.2. */
-  triangles(shape: TopoDS_Shape, fine = 1): Pick<Shape, 'pos' | 'idx'> {
+  /** fine: ile razy dokładniej niż do rysowania, np. 0.2. partial pomija ściany, których silnik nie umie zamienić na siatkę. */
+  triangles(shape: TopoDS_Shape, fine = 1, partial = false): Pick<Shape, 'pos' | 'idx'> {
     const { oc, s } = this;
     const { sag, turn } = this.detail(shape);
     if (fine < 1) oc.BRepTools.Clean(shape, false);
@@ -236,6 +237,7 @@ export class Runner {
       const face = s.use(oc.TopoDS.Face(f));
       const loc = s.use(new oc.TopLoc_Location());
       const tri = s.use(oc.BRep_Tool.Triangulation(face, loc, 0));
+      if (!tri && partial) continue;
       if (!tri) throw new KernelError('Nie udało się przygotować bryły do wyświetlenia');
       const move = loc.IsIdentity() ? null : s.use(loc.Transformation());
       const base = pos.length / 3 - 1;
@@ -473,7 +475,7 @@ export class Runner {
     return text;
   }
 
-  private stepIn(text: string, fromMm: number): Shape[] {
+  private stepIn(text: string, fromMm: number): JobResult {
     const { oc, s } = this;
     oc.FS.writeFile('/in.step', text);
     const r = s.use(new oc.STEPControl_Reader());
@@ -483,9 +485,49 @@ export class Runner {
     r.TransferRoots(this.progress());
     const scale: Mat3D = [1 / fromMm, 0, 0, 0, 1 / fromMm, 0, 0, 0, 1 / fromMm, 0, 0, 0];
     const out: Shape[] = [];
-    if (r.NbShapes()) for (const x of this.each(s.use(r.OneShape()), 'SOLID')) out.push(this.solid(this.moved(x, scale)));
+    const places: { shape: number; m: Mat3D }[] = [];
+    // Złożenie powtarza te same części w wielu miejscach. Każdą liczymy raz, w jej własnym układzie.
+    const parts: { shape: TopoDS_Shape; i: number | null }[] = [];
+    let [meshed, skipped] = [0, 0];
+    if (r.NbShapes()) for (const x of this.each(s.use(r.OneShape()), 'SOLID')) {
+      const own = s.use(x.Located(s.use(new oc.TopLoc_Location()), false));
+      let part = parts.find((p) => p.shape.IsEqual(own));
+      if (!part) {
+        parts.push(part = { shape: own, i: null });
+        const made = this.imported(this.moved(own, scale));
+        if (made) { part.i = out.length; out.push(made); }
+      }
+      if (part.i === null) { skipped++; continue; }
+      if (!out[part.i]!.brep) meshed++;
+      const t = s.use(s.use(x.Location()).Transformation());
+      const at = (row: number, col: number) => t.Value(row, col);
+      places.push({ shape: part.i, m: [at(1, 1), at(2, 1), at(3, 1), at(1, 2), at(2, 2), at(3, 2), at(1, 3), at(2, 3), at(3, 3), at(1, 4) / fromMm, at(2, 4) / fromMm, at(3, 4) / fromMm] });
+    }
     if (!out.length) throw new KernelError('Plik STEP nie zawiera brył');
-    return out;
+    return { shapes: out, places, ...((meshed || skipped) && { damaged: { meshed, skipped } }) };
+  }
+
+  /** Bryła z pliku razem z otworami. Uszkodzoną widać jako siatkę, żeby nie zabierała całego złożenia; null, gdy nawet to się nie da. */
+  private imported(raw: TopoDS_Shape): Shape | null {
+    const shape = this.whole(raw);
+    if (shape) try {
+      const made = this.solid(shape);
+      const features = this.holes.recognize(shape, [], made);
+      return { ...made, ...(features.length && { features }) };
+    } catch { /* niżej wczytujemy ją jako siatkę */ }
+    try { const mesh = { ...this.triangles(raw, 1, true), edges: this.edgesOf(raw).map((e) => e.line) }; return mesh.idx.length ? mesh : null; } catch { return null; }
+  }
+
+  /** Bryła gotowa do pracy, w razie potrzeby naprawiona; null, gdy się nie da. */
+  private whole(shape: TopoDS_Shape): TopoDS_Shape | null {
+    const { oc, s } = this;
+    if (this.isValid(shape)) return shape;
+    try {
+      const fix = s.use(new oc.ShapeFix_Solid(s.use(oc.TopoDS.Solid(shape))));
+      fix.Perform(this.progress());
+      const fixed = s.use(fix.Shape());
+      return !fixed.IsNull() && this.isValid(fixed) && [...this.each(fixed, 'SOLID')].length === 1 ? fixed : null;
+    } catch { return null; }
   }
 }
 

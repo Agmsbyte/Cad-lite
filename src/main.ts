@@ -13,7 +13,6 @@ import { writeStl } from './io/stl';
 import { SOLIDS, SPACE } from './commands/solids';
 import { placedSolids } from './document/space';
 import { UNIT_MM } from './document/types';
-import { I3 } from './geometry/mat3d';
 import { kernelReady, solve } from './kernel/client';
 import { SpaceView } from './ui/view3d';
 import { VIEWS } from './commands/views';
@@ -25,7 +24,8 @@ import { IMAGES, holdPictures } from './commands/images';
 import { LEADERS } from './commands/leaders';
 import { TOLERANCES } from './commands/tolerance';
 import { GTOL, holdFrame } from './commands/gtol';
-import { HOLE_EDITS, holdChange, targetHole } from './commands/holeEdit';
+import { moveFeature } from './document/features';
+import { HOLE_EDITS, holdChange, holeList, targetHole } from './commands/holeEdit';
 import { HOLES, holdHole } from './commands/holes';
 import { openHole } from './ui/holeDialog';
 import { isFrame } from './document/gtol';
@@ -256,13 +256,16 @@ async function open(file: File, pictures: readonly File[] = []): Promise<void> {
 /** STEP otwiera się jako nowy rysunek w milimetrach, od razu w widoku 3D. */
 async function openStep(text: string, name: string): Promise<void> {
   if (!kernelReady()) toast(LOADING);
-  const { shapes = [] } = await solve({ op: 'stepIn', text, fromMm: 1 }).done;
+  const { shapes = [], places = [], damaged } = await solve({ op: 'stepIn', text, fromMm: 1 }).done;
   emptyDrawing(doc);
-  doc.transact('STEP', (tx) => { for (const shape of shapes) tx.add({ type: 'solid', shape, m: I3 }); });
+  doc.transact('STEP', (tx) => { for (const { shape, m } of places) tx.add({ type: 'solid', shape: shapes[shape]!, m }); });
   show({ ...snapshot(doc) }, name);
   if (space.open()) spaceButton.setAttribute('aria-pressed', 'true');
   space.fit();
-  toast(`Wczytano bryły: ${shapes.length}`);
+  const holes = places.flatMap(({ shape, m }) => (shapes[shape]!.features ?? []).map((f) => moveFeature(f, m)));
+  const notes = [`Wczytano bryły: ${places.length}`, ...(holes.length ? [`rozpoznano otwory: ${holeList(doc, holes)}`] : []), ...(damaged?.meshed ? [`uszkodzone w pliku i wczytane jako siatka: ${damaged.meshed}`] : []), ...(damaged?.skipped ? [`pominięte: ${damaged.skipped}`] : [])];
+  line.print(notes.join('; '));
+  toast(notes.join('; '));
 }
 
 /** Zaznaczone bryły, a bez zaznaczenia wszystkie widoczne. */
@@ -515,7 +518,7 @@ const GROUPS: [string, string[]][] = [
   ['Wymiaruj', ['DIMLINEAR', 'DIMALIGNED', 'DIMRADIUS', 'DIMDIAMETER', 'DIMANGULAR', 'DIMTOL', 'GTOL', 'DATUM']],
   ['Opisz', ['LEADER', 'LEADERADD', 'SURFACE', 'HOLENOTE', 'BALLOON', 'PARTSLIST']],
   ['Zmień', ['MOVE', 'COPY', 'ROTATE', 'SCALE', 'MIRROR', 'TRIM', 'EXTEND', 'OFFSET', 'FILLET', 'CHAMFER', 'ARRAY', 'JOIN', 'EXPLODE', 'ERASE']],
-  ['Bryły', ['EXTRUDE', 'REVOLVE', 'BOX', 'CYLINDER', 'SPHERE', 'UNION', 'SUBTRACT', 'INTERSECT', 'FILLETEDGE', 'CHAMFEREDGE', 'HOLE', 'THREAD', 'HOLEEDIT', 'HOLEMOVE', 'HOLEERASE', 'MOVEZ', 'ROTATE3D']],
+  ['Bryły', ['EXTRUDE', 'REVOLVE', 'BOX', 'CYLINDER', 'SPHERE', 'UNION', 'SUBTRACT', 'INTERSECT', 'FILLETEDGE', 'CHAMFEREDGE', 'HOLE', 'THREAD', 'HOLEEDIT', 'HOLEMOVE', 'HOLEERASE', 'HOLEFIND', 'MOVEZ', 'ROTATE3D']],
   ['Bloki', ['BLOCK', 'INSERT', 'BEDIT']],
   ['Podkład', ['IMAGE', 'PDFATTACH', 'IMAGESCALE']],
   ['Arkusz', ['MVIEW', 'VIEWBASE', 'SECTIONVIEW', 'DETAILVIEW', 'ARRANGEVIEWS']],

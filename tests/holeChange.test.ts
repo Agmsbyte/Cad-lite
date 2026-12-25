@@ -165,6 +165,32 @@ describe('USUNOTWOR', () => {
   });
 });
 
+describe('ROZPOZNAJOTWORY', () => {
+  const cut = (r: number, h: number, x: number, y: number, z: number) => { const e = solids()[0]!; const shape = runJob(oc, { op: 'subtract', a: [{ brep: e.shape.brep!, m: I3, ...(e.shape.features && { features: e.shape.features }) }], b: [{ brep: runJob(oc, { op: 'cylinder', r, h }).shapes![0]!.brep!, m: [1, 0, 0, 0, 1, 0, 0, 0, 1, x, y, z] }] }).shapes![0]!; doc.transact('c', (tx) => tx.replace({ ...e, shape })); };
+
+  it('dodaje otwory wycięte walcem, bez zmiany kształtu i jednym krokiem cofania', async () => {
+    cut(3.4, 20, 10, 10, 0); cut(3.4, 20, 50, 10, 0); cut(5, 8, 30, 25, 12);
+    const before = JSON.stringify(snapshot(doc)); const { brep } = solids()[0]!.shape;
+    type('ROZPOZNAJOTWORY'); await settle();
+    expect(log.at(-1)).toBe('Rozpoznano otwory: 2× Ø6,8, Ø10×8'); expect(features()).toHaveLength(3); expect(solids()[0]!.shape.brep).toBe(brep);
+    doc.undo(); expect(JSON.stringify(snapshot(doc))).toBe(before);
+    type('ROZPOZNAJOTWORY'); await settle(); type('ROZPOZNAJOTWORY'); await settle();
+    expect(log.at(-1)).toContain('nie ma'); expect(features()).toHaveLength(3);
+  });
+
+  it('tylko zaznaczona bryła, a znane gwinty zostają', async () => {
+    await drill(M8, '10,10'); cut(3, 20, 50, 10, 0);
+    const other = doc.transact('t', (tx) => tx.add({ type: 'solid', shape: runJob(oc, { op: 'subtract', a: [{ brep: box(20, 20, 20).brep!, m: I3 }], b: [{ brep: runJob(oc, { op: 'cylinder', r: 4, h: 20 }).shapes![0]!.brep!, m: [1, 0, 0, 0, 1, 0, 0, 0, 1, 10, 10, 0] }] }).shapes![0]!, m: [1, 0, 0, 0, 1, 0, 0, 0, 1, 100, 0, 0] })) as SolidEnt;
+    sel.replace([solids()[0]!.id]); type('ROZPOZNAJOTWORY'); await settle();
+    expect(names()).toEqual(['M8', 'Ø6']); expect((doc.entities.get(other.id) as SolidEnt).shape.features).toBeUndefined();
+  });
+
+  it('wskazanie nierozpoznanego otworu podpowiada polecenie', () => {
+    cut(3.4, 20, 10, 10, 0);
+    type('EDYTUJOTWOR', '10,10'); expect(log.at(-1)).toContain('ROZPOZNAJOTWORY'); cad.cancel();
+  });
+});
+
 describe('opisy i wymiary idą za otworem', () => {
   beforeEach(async () => { await four(); await sheet(); });
   const back = () => doc.activate(doc.layoutList[0]!.id);

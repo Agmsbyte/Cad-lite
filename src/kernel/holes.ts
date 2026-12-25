@@ -1,4 +1,4 @@
-import type { TopoDS_Edge, TopoDS_Shape } from 'replicad-opencascadejs';
+import type { BRepAdaptor_Surface, TopoDS_Edge, TopoDS_Shape } from 'replicad-opencascadejs';
 import { localFeature, withIds } from '../document/features';
 import { dot3 } from '../document/looks';
 import type { Feature, Shape } from '../document/types';
@@ -16,8 +16,11 @@ const across = (d: Vec3): Vec3 => { const c = cross3(d, Math.abs(d.x) < 0.9 ? { 
 const offAxis = (o: Vec3, d: Vec3, p: Vec3): number => { const c = cross3(minus(p, o), d); return Math.hypot(c.x, c.y, c.z); };
 /** Gdzie na krawędzi czytamy punkty; pierwszy i ostatni to jej końce. */
 const SAMPLES = [0, 0.13, 0.26, 0.38, 0.5, 0.63, 0.74, 0.87, 1];
+/** Na tyle części dzielimy obwód, żeby sprawdzić, czy walec jest pełny. */
+const BINS = 72;
 const positive = (...sizes: number[]): void => { if (!sizes.every((x) => x > 1e-9)) throw new KernelError('Wymiary muszą być większe od zera'); };
 
+type End = 'bottom' | 'shoulder' | 'open';
 /** Kawałek walca otworu wzdłuż osi, licząc od punktu at; i to numer walca w kształcie. */
 interface Span { a: number; b: number; i: number }
 /** Miejsce w kształcie, które zajmuje otwór: na odcinku a–b sięga promienia r. */
@@ -27,7 +30,7 @@ interface Side { face: TopoDS_Shape; edges: { edge: TopoDS_Edge; pts: Vec3[] }[]
 /** Walce, fazy i krawędzie jednego kształtu, po których rozpoznaje się otwory. */
 class Measured {
   readonly tol: number;
-  private readonly all: (Cylinder & { rims: Vec3[][] })[];
+  readonly all: (Cylinder & { rims: Vec3[][]; round: boolean })[];
   private readonly bevels: { round: boolean; edges: Vec3[][] }[];
   constructor(work: Holes, shape: TopoDS_Shape) {
     this.tol = Math.max(work.k.detail(shape).size * 1e-6, 1e-7) * 10;
@@ -54,6 +57,29 @@ class Measured {
       return lo < spare && hi > -spare;
     });
   }
+  /**
+   * Stożek 90° rozszerzający się od walca o promieniu r w miejscu t ku wejściu, który kończy się na krzywej powierzchni, więc jego brzeg
+   * nie jest okręgiem. Zwraca krawędzie tego brzegu; null, gdy takiego stożka nie ma.
+   */
+  flare(f: Feature, r: number, t: number): Vec3[][] | null {
+    const { tol } = this;
+    const near = Math.max(tol * 3, r * 0.01);
+    const lines = this.bevels.flatMap((x) => {
+      if (x.round) return [];
+      const at = x.edges.map((l) => l.map((p) => ({ t: dot3(minus(p, f.at), f.dir), r: offAxis(f.at, f.dir, p) })));
+      const touches = at.some((l) => l.every((q) => Math.abs(q.t - t) < tol * 3 && Math.abs(q.r - r) < tol * 3));
+      if (!touches || at.flat().some((q) => Math.abs(q.r - r - (t - q.t)) > near)) return [];
+      // Krawędzie wzdłuż tworzącej to szwy, a nie brzeg.
+      return x.edges.filter((_, i) => at[i]!.every((q) => q.r > r + near) && Math.max(...at[i]!.map((q) => q.t)) < t - near);
+    });
+    return lines.length ? lines : null;
+  }
+  /** Czy otwór zaczyna się w miejscu t = 0 na płaskiej ścianie prostopadłej do osi? */
+  flat(f: Feature, c: { i: number; a: number; b: number }): boolean {
+    // Brzeg w innym miejscu niż oba końce znaczy, że wiertło po drodze coś zahaczyło.
+    const t = this.all[c.i]!.rims.map((l) => l.map((p) => dot3(minus(p, f.at), f.dir)));
+    return t.some((l) => l.every((x) => Math.abs(x) < this.tol)) && t.every((l) => l.every((x) => Math.abs(x) < this.tol) || l.every((x) => Math.abs(x - (c.b - c.a)) < this.tol));
+  }
   /** Czy za walcem jest jeszcze stożek po czubku wiertła? Wtedy otwór jest nieprzelotowy, nawet gdy sam czubek wyszedł na drugą stronę. */
   tip(f: Feature, t: number): boolean {
     return this.bevels.some((x) => {
@@ -61,8 +87,28 @@ class Measured {
       return !x.round && at.length > 0 && at.every((p) => p.t > t - this.tol && p.r < f.d / 2 + this.tol) && at.some((p) => Math.abs(p.t - t) < this.tol);
     });
   }
+  /** Czy dno da się odtworzyć wiertłem: płaskie albo stożek 118–120°. Inne trzeba zostawić takie, jakie jest. */
+  plain(f: Feature): boolean {
+    if (f.depth === null || f.flat) return true;
+    const deep = Math.max(0, ...this.bevels.flatMap((x) => { const at = x.edges.flat().map((p) => ({ t: dot3(minus(p, f.at), f.dir), r: offAxis(f.at, f.dir, p) })); return at.length && at.every((p) => p.t > f.depth! - this.tol && p.r < f.d / 2 + this.tol) ? at.map((p) => p.t - f.depth!) : []; }));
+    // Bez stożka i bez płaskiego dna: koniec leży w innym otworze.
+    return deep === 0 || Math.abs(deep - f.d / 2 / Math.sqrt(3)) < f.d * 0.02 || Math.abs(deep - f.d / 2 / Math.tan((59 * Math.PI) / 180)) < f.d * 0.02;
+  }
   find(f: Feature, r: number, lo: number, hi: number): Span | undefined { return this.spans(f, r).find((c) => c.b > lo + this.tol && c.a < hi - this.tol); }
 
+  /**
+   * Czy w miejscu t zaczyna się na osi osobny walec o promieniu r? Wiertło stożkowe na wałku też zostawia nad stożkiem kawałek walca,
+   * ale ten kołnierz schodzi miejscami do zera, bo kończy się na krzywej powierzchni.
+   */
+  private leads(f: Feature, t: number, r: number): boolean {
+    const { tol } = this;
+    return this.all.some((c) => {
+      if (c.inner !== (f.kind === 'hole') || Math.abs(c.r - r) > tol || offAxis(f.at, f.dir, c.a) > tol || offAxis(f.at, f.dir, c.b) > tol) return false;
+      if (![c.a, c.b].some((p) => Math.abs(dot3(minus(p, f.at), f.dir) - t) < tol * 3)) return false;
+      const far = c.rims.map((l) => l.map((p) => Math.abs(dot3(minus(p, f.at), f.dir) - t))).filter((l) => l.some((x) => x > tol * 3)).flat();
+      return !far.length || Math.min(...far) > r * 0.1;
+    });
+  }
   /** Faza albo zaokrąglenie, które zaczyna się na walcu o promieniu r w miejscu t i idzie w stronę way: gdzie się kończy, jaki ma tam promień i gdzie ma promień R. */
   rim(f: Feature, r: number, t: number, way: 1 | -1, R = r): { end: number; r: number; at: number } {
     const { tol } = this;
@@ -74,6 +120,8 @@ class Measured {
       });
       const end = rings.find((c) => (c.t - t) * way > tol);
       if (!end || !rings.some((c) => Math.abs(c.t - t) < tol && Math.abs(c.r - r) < tol)) continue;
+      // Stożek, za którym jest szerszy walec, to dno tamtego otworu, a nie faza tego.
+      if (this.leads(f, end.t, end.r)) continue;
       const [deep, k] = [Math.abs(end.t - t), Math.min(1, Math.max(0, (R - r) / (end.r - r) || 0))];
       return { end: end.t, r: end.r, at: t + way * deep * (face.round ? Math.sqrt(1 - (1 - k) ** 2) : k) };
     }
@@ -87,36 +135,96 @@ class Measured {
 /** Wiercenie, zasypywanie i rozpoznawanie otworów. */
 export class Holes {
   constructor(readonly k: Runner) {}
+  /** Pomiar kształtu do wielokrotnego użycia. */
+  measured(shape: TopoDS_Shape): Measured { return new Measured(this, shape); }
 
   /** Walce kształtu. Połówki tego samego walca liczą się razem. */
-  cylinders(shape: TopoDS_Shape, rims = false): (Cylinder & { rims: Vec3[][] })[] {
+  cylinders(shape: TopoDS_Shape, rims = false): (Cylinder & { rims: Vec3[][]; round: boolean })[] {
     const { oc, s } = this.k;
-    const out: { o: Vec3; d: Vec3; r: number; inner: boolean; v0: number; v1: number; rims: Vec3[][] }[] = [];
+    const out: { o: Vec3; d: Vec3; r: number; inner: boolean; v0: number; v1: number; rims: Vec3[][]; turn: Set<number> }[] = [];
     const tol = Math.max(this.k.detail(shape).size * 1e-6, 1e-7);
     for (const x of this.k.each(shape, 'FACE')) {
-      const face = s.use(oc.TopoDS.Face(x));
-      const f = s.use(new oc.BRepAdaptor_Surface(face, true));
-      if (f.GetType() !== oc.GeomAbs_SurfaceType.GeomAbs_Cylinder) continue;
-      const cyl = s.use(f.Cylinder());
-      const axis = s.use(cyl.Axis());
-      const [p, q] = [s.use(axis.Location()), s.use(axis.Direction())];
-      const [o, d] = [{ x: p.X(), y: p.Y(), z: p.Z() }, { x: q.X(), y: q.Y(), z: q.Z() }];
-      const inner = (face.Orientation() === oc.TopAbs_Orientation.TopAbs_REVERSED) === cyl.Direct();
-      const [r, v0, v1] = [cyl.Radius(), f.FirstVParameter(), f.LastVParameter()];
+      const cyl = this.roundOf(x, tol);
+      if (!cyl) continue;
+      const { o, d, r, inner, v0, v1 } = cyl;
       // Krawędzie wzdłuż osi to szwy i boki, a nie brzeg.
       const lines = !rims ? [] : [...this.k.each(x, 'EDGE')].map((e) => s.use(oc.TopoDS.Edge(e))).filter((e) => !oc.BRep_Tool.Degenerated(e)).map((e) => this.sample(e)).filter((l) => { const e = minus(l.at(-1)!, l[0]!); return Math.hypot(...Object.values(cross3(e, d))) > tol || Math.hypot(e.x, e.y, e.z) < tol; });
+      // Które kawałki obwodu zajmuje ta ściana. Rowek i zaokrąglone naroże też są walcami, ale niepełnymi.
+      const turn = (axis: Vec3): number[] => {
+        if (!rims) return [];
+        const e = across(axis);
+        const g = cross3(axis, e);
+        return cyl.around().map((q) => Math.floor(((Math.atan2(dot3(q, g), dot3(q, e)) / TAU + 1) % 1) * BINS) % BINS);
+      };
       const same = out.find((c) => {
         if (c.inner !== inner || Math.abs(c.r - r) > tol || Math.abs(dot3(c.d, d)) < 1 - 1e-9 || offAxis(c.o, c.d, o) > tol) return false;
         const [t0, t1] = [v0, v1].map((v) => dot3(minus(walk(o, d, v), c.o), c.d)).sort((a, b) => a - b) as [number, number];
         return t0 <= c.v1 + tol && t1 >= c.v0 - tol;
       });
-      if (!same) { out.push({ o, d, r, inner, v0: Math.min(v0, v1), v1: Math.max(v0, v1), rims: lines }); continue; }
+      if (!same) { out.push({ o, d, r, inner, v0: Math.min(v0, v1), v1: Math.max(v0, v1), rims: lines, turn: new Set(turn(d)) }); continue; }
       const t = [v0, v1].map((v) => dot3(minus(walk(o, d, v), same.o), same.d));
       same.v0 = Math.min(same.v0, ...t); same.v1 = Math.max(same.v1, ...t);
+      for (const b of turn(same.d)) same.turn.add(b);
       // Krawędź między dwiema częściami tego samego walca nie jest jego brzegiem.
       for (const l of lines) { const i = same.rims.findIndex((m) => alike(m, l, tol * 10)); if (i < 0) same.rims.push(l); else same.rims.splice(i, 1); }
     }
-    return out.map((c) => ({ a: walk(c.o, c.d, c.v0), b: walk(c.o, c.d, c.v1), r: c.r, inner: c.inner, rims: c.rims }));
+    return out.map((c) => ({ a: walk(c.o, c.d, c.v0), b: walk(c.o, c.d, c.v1), r: c.r, inner: c.inner, rims: c.rims, round: c.turn.size >= BINS - 2 }));
+  }
+
+  /**
+   * Walec, na którym leży ściana, z zakresem wzdłuż osi; null, gdy to inna powierzchnia. Część programów zapisuje w STEP walce
+   * jako powierzchnie B-spline albo wyciągnięcia, więc te sprawdzamy po punktach i normalnych. around to kierunki od osi do ściany.
+   */
+  private roundOf(x: TopoDS_Shape, tol: number): { o: Vec3; d: Vec3; r: number; inner: boolean; v0: number; v1: number; around: () => Vec3[] } | null {
+    const { oc, s } = this.k;
+    const face = s.use(oc.TopoDS.Face(x));
+    const f = s.use(new oc.BRepAdaptor_Surface(face, true));
+    const kinds = oc.GeomAbs_SurfaceType;
+    const type = f.GetType();
+    const flipped = face.Orientation() === oc.TopAbs_Orientation.TopAbs_REVERSED;
+    const [u0, u1, v0, v1] = [f.FirstUParameter(), f.LastUParameter(), f.FirstVParameter(), f.LastVParameter()];
+    if (type === kinds.GeomAbs_Cylinder) {
+      const cyl = s.use(f.Cylinder());
+      const axis = s.use(cyl.Axis());
+      const [p, q] = [s.use(axis.Location()), s.use(axis.Direction())];
+      return {
+        o: { x: p.X(), y: p.Y(), z: p.Z() }, d: { x: q.X(), y: q.Y(), z: q.Z() }, r: cyl.Radius(), inner: flipped === cyl.Direct(), v0, v1,
+        around: () => {
+          const [e, g] = [s.use(s.use(cyl.XAxis()).Direction()), s.use(s.use(cyl.YAxis()).Direction())];
+          const n = Math.max(2, Math.ceil(((u1 - u0) / TAU) * BINS * 2));
+          return Array.from({ length: n }, (_, i) => { const u = u0 + ((u1 - u0) * (i + 0.5)) / n; return { x: e.X() * Math.cos(u) + g.X() * Math.sin(u), y: e.Y() * Math.cos(u) + g.Y() * Math.sin(u), z: e.Z() * Math.cos(u) + g.Z() * Math.sin(u) }; });
+        },
+      };
+    }
+    if (type === kinds.GeomAbs_Plane || type === kinds.GeomAbs_Cone || type === kinds.GeomAbs_Sphere || type === kinds.GeomAbs_Torus || ![u0, u1, v0, v1].every((n) => Math.abs(n) < 1e9)) return null;
+    const point = (u: number, v: number): Vec3 => { const q = s.use(f.Value(u, v)); return { x: q.X(), y: q.Y(), z: q.Z() }; };
+    const [q, a, b] = [this.k.point(0, 0, 0), s.use(new oc.gp_Vec(0, 0, 0)), s.use(new oc.gp_Vec(0, 0, 0))];
+    const probes: { p: Vec3; n: Vec3 }[] = [];
+    for (const i of [0.1, 0.37, 0.63, 0.9]) for (const j of [0.13, 0.5, 0.87]) {
+      f.D1(u0 + (u1 - u0) * i, v0 + (v1 - v0) * j, q, a, b);
+      const n = cross3({ x: a.X(), y: a.Y(), z: a.Z() }, { x: b.X(), y: b.Y(), z: b.Z() });
+      const l = Math.hypot(n.x, n.y, n.z);
+      if (!(l > 1e-12)) return null;
+      probes.push({ p: { x: q.X(), y: q.Y(), z: q.Z() }, n: { x: n.x / l, y: n.y / l, z: n.z / l } });
+    }
+    // Wszystkie normalne walca są prostopadłe do osi, a cofnięte o promień trafiają w nią.
+    const first = probes[0]!;
+    const other = probes.reduce((m, y) => (Math.abs(dot3(y.n, first.n)) < Math.abs(dot3(m.n, first.n)) ? y : m));
+    const c = cross3(first.n, other.n);
+    const bend = Math.hypot(c.x, c.y, c.z);
+    if (bend < 0.02) return null;
+    const d = { x: c.x / bend, y: c.y / bend, z: c.z / bend };
+    if (probes.some((y) => Math.abs(dot3(y.n, d)) > 1e-5)) return null;
+    const dn = minus(first.n, other.n);
+    const R = dot3(minus(first.p, other.p), dn) / dot3(dn, dn);
+    const o = walk(first.p, first.n, -R);
+    if (probes.some((y) => Math.abs(offAxis(o, d, y.p) - Math.abs(R)) > tol * 3 || Math.hypot(...Object.values(cross3(minus(walk(y.p, y.n, -R), o), d))) > tol * 10)) return null;
+    const t = [...this.k.each(x, 'EDGE')].map((e) => s.use(oc.TopoDS.Edge(e))).filter((e) => !oc.BRep_Tool.Degenerated(e)).flatMap((e) => this.sample(e, 32).map((y) => dot3(minus(y, o), d)));
+    return {
+      o, d, r: Math.abs(R), inner: R > 0 === flipped, v0: Math.min(...t), v1: Math.max(...t),
+      around: () => Array.from({ length: 48 * 3 }, (_, i) => { const y = point(u0 + ((u1 - u0) * ((i % 48) + 0.5)) / 48, v0 + ((v1 - v0) * (Math.floor(i / 48) + 0.5)) / 3); return minus(y, walk(o, d, dot3(minus(y, o), d))); })
+        .concat(Array.from({ length: 48 * 3 }, (_, i) => { const y = point(u0 + ((u1 - u0) * (Math.floor(i / 48) + 0.5)) / 3, v0 + ((v1 - v0) * ((i % 48) + 0.5)) / 48); return minus(y, walk(o, d, dot3(minus(y, o), d))); })),
+    };
   }
 
   /** Kawałki każdego z odcinków leżące w materiale, jako odległości od jego początku. Jedna operacja na wszystkie. */
@@ -170,26 +278,38 @@ export class Holes {
     next.push(...again.map((f) => ({ f, was: f })));
 
     const [mid, far] = this.middle(body);
-    const lines = next.map(({ f }) => { const p = walk(f.at, f.dir, dot3(minus(mid, f.at), f.dir) - far); return { p, q: walk(p, f.dir, far * 2) }; });
-    const walls = lines.length ? this.inside(body, lines) : [];
+    /** Otwór zmieniany w tym samym miejscu zaczyna się tam, gdzie był. */
+    const still = next.map(({ f, was }) => !!was && offAxis(was.at, was.dir, f.at) < tol);
+    // Oś każdego otworu, a przy zmienianych jeszcze cztery linie przy ścianie: na osi może już być węższy otwór.
+    const lines = next.flatMap(({ f }, i) => {
+      const p = walk(f.at, f.dir, dot3(minus(mid, f.at), f.dir) - far);
+      const u = across(f.dir);
+      const w = cross3(f.dir, u);
+      const R = (Math.max(f.d, f.head?.d ?? 0) / 2) * 0.97;
+      return [p, ...(still[i] ? [walk(p, u, R), walk(p, u, -R), walk(p, w, R), walk(p, w, -R)] : [])].map((q) => ({ p: q, q: walk(q, f.dir, far * 2), i }));
+    });
+    const walls: { axis: [number, number][]; all: [number, number][] }[] = next.map(() => ({ axis: [], all: [] }));
+    if (lines.length) this.inside(body, lines).forEach((l, n) => { const w = walls[lines[n]!.i]!; if (n === 0 || lines[n - 1]!.i !== lines[n]!.i) w.axis = l; w.all.push(...l); });
     const made = next.map(({ f, was }, i): { f: Feature; up: number; end: number } => {
       const id = was ? { id: was.id! } : {};
       if (was && grown.has(was)) return { f: { ...f, ...id, at: was.at }, up: f.d, end: f.depth ?? far * 2 };
-      const wall = walls[i]!;
-      if (!wall.length) throw new KernelError('W tym miejscu nie ma materiału. Wskaż środek otworu na bryle');
-      // Nowy otwór zaczyna się od zewnątrz, a zmieniany na powierzchni najbliższej tej, na której był.
-      const here = dot3(minus(f.at, lines[i]!.p), f.dir);
-      const n = was ? wall.reduce((best, w, j) => (Math.abs(w[0] - here) < Math.abs(wall[best]![0] - here) - tol ? j : best), 0) : 0;
-      const start = wall[n]![0];
-      // Otwór, który przechodził tylko przez pierwszą ścianę, po zmianie w tym samym miejscu nie rusza następnych.
-      const still = was && was.depth === null && offAxis(was.at, was.dir, f.at) < tol;
-      const last = still ? wall.reduce((best, w, j) => (j > n && w[0] - start < Measured.limit(was) - tol ? j : best), n) : wall.length - 1;
-      const after = wall[last + 1];
-      const end = wall[last]![1] - start;
-      const gap = n ? (start - wall[n - 1]![1]) / 2 : far;
-      // Otwór wiercony od nowa tylko dlatego, że krzyżował się z usuwanym, zostaje dokładnie tam, gdzie był.
-      if (was === f) return { f: { ...f, at: was.at }, up: Math.max(0, here - start) + gap, end: f.depth ?? end - (here - start) + (after ? (after[0] - wall[last]![1]) / 2 : far * 0.1 + f.d) };
-      return { f: { ...f, ...id, at: walk(lines[i]!.p, f.dir, start) }, up: gap, end: f.depth ?? end + (after ? (after[0] - wall[last]![1]) / 2 : far * 0.1 + f.d) };
+      const from = walk(f.at, f.dir, dot3(minus(mid, f.at), f.dir) - far);
+      const here = dot3(minus(f.at, from), f.dir);
+      const { axis, all } = walls[i]!;
+      if (was && still[i]) {
+        const above = all.filter((w) => w[1] < here - tol).map((w) => w[1]);
+        // Otwór, który przechodził tylko przez pierwszą ścianę, nie rusza następnych.
+        const mine = all.filter((w) => w[1] > here + tol && w[0] - here < Measured.limit(was) - tol);
+        const last = Math.max(here, ...mine.map((w) => w[1]));
+        const after = all.filter((w) => w[0] > last + tol).map((w) => w[0]);
+        const up = above.length ? (here - Math.max(...above)) / 2 : far;
+        return { f: { ...f, ...id, at: was === f ? was.at : f.at }, up, end: f.depth ?? last - here + (after.length ? (Math.min(...after) - last) / 2 : far * 0.1 + f.d) };
+      }
+      if (!axis.length) throw new KernelError('W tym miejscu nie ma materiału. Wskaż środek otworu na bryle');
+      // Nowy otwór zaczyna się od zewnątrz, a przesuwany na powierzchni najbliższej tej, na której był.
+      const n = was ? axis.reduce((best, w, j) => (Math.abs(w[0] - here) < Math.abs(axis[best]![0] - here) - tol ? j : best), 0) : 0;
+      const start = axis[n]![0];
+      return { f: { ...f, ...id, at: walk(from, f.dir, start) }, up: n ? (start - axis[n - 1]![1]) / 2 : far, end: f.depth ?? axis.at(-1)![1] - start + far * 0.1 + f.d };
     });
     let out = body;
     if (made.length) {
@@ -241,7 +361,7 @@ export class Holes {
     const pts: Vec[] = [{ x: 0, y: -up }, { x: top, y: -up }];
     if (head?.kind === 'bore') pts.push({ x: top, y: head.depth }, { x: r, y: head.depth });
     if (head?.kind === 'sink') pts.push({ x: top, y: 0 }, { x: r, y: top - r });
-    pts.push({ x: r, y: end }, ...(f.depth === null ? [{ x: 0, y: end }] : [{ x: 0, y: end + r / Math.sqrt(3) }]));
+    pts.push({ x: r, y: end }, { x: 0, y: f.depth === null || f.flat ? end : end + r / Math.sqrt(3) });
     return this.turned(f, pts);
   }
 
@@ -274,17 +394,20 @@ export class Holes {
         found = false;
         for (const x of free) if (!again.includes(x.f) && x.faces.some((a) => group.some((b) => touching(a, b)))) { again.push(x.f); group.push(...x.faces.filter((a) => !group.includes(a))); found = true; }
       }
-      // Fazy nie są zapisane w otworze, więc takiego otworu nie wolno wiercić od nowa.
-      if (again.length && free.every((x) => !again.includes(x.f) || !x.beveled)) {
-        const both = this.unwrap(shape, group);
-        if (both) return { body: both, again };
+      // Fazy i nietypowe dno nie są zapisane w otworze, więc takiego otworu nie wolno wiercić od nowa.
+      const together = () => (again.length && free.every((x) => !again.includes(x.f) || (!x.beveled && m.plain(x.f))) ? this.unwrap(shape, group) : null);
+      const lidded = () => this.unwrap(shape, own.flat(), { lids: true });
+      // Otwór na wylot, który kończył się w usuwanym, ma dalej iść na wylot; nieprzelotowy zostaje i dostaje płaską zaślepkę.
+      for (const [make, redo] of again.some((f) => f.depth === null) ? ([[together, again], [lidded, []]] as const) : ([[lidded, []], [together, again]] as const)) {
+        const body = make();
+        if (body) return { body, again: [...redo] };
       }
     }
     let body = shape;
     holes.forEach((f, i) => {
       const [now, on] = i ? [this.sides(body), new Measured(this, body)] : [sides, m];
       const hole = this.voidOf(now, on, f);
-      const next = !hole.faces.length ? null : this.unwrap(body, hole.faces) ?? this.plug(body, now, on, f, hole, [...holes.slice(i + 1), ...rest].filter((x) => x.kind === 'hole'));
+      const next = !hole.faces.length ? null : this.unwrap(body, hole.faces, { lids: true }) ?? attempt(() => this.plug(body, now, on, f, hole, [...holes.slice(i + 1), ...rest].filter((x) => x.kind === 'hole')));
       if (next) body = next;
       else if (!spare(f)) throw new KernelError('Tego otworu nie da się zasypać, bo jego ściana przechodzi w inny kształt bryły. Zakryj go bryłą i połącz je komendą SUMA');
     });
@@ -302,11 +425,11 @@ export class Holes {
       }),
     }));
   }
-  sample(edge: TopoDS_Edge): Vec3[] {
+  sample(edge: TopoDS_Edge, n = 0): Vec3[] {
     const { oc, s } = this.k;
     const c = s.use(new oc.BRepAdaptor_Curve(edge));
     const [a, b] = [c.FirstParameter(), c.LastParameter()];
-    return SAMPLES.map((k) => { const q = s.use(c.Value(a + (b - a) * k)); return { x: q.X(), y: q.Y(), z: q.Z() }; });
+    return (n ? Array.from({ length: n + 1 }, (_, i) => i / n) : SAMPLES).map((k) => { const q = s.use(c.Value(a + (b - a) * k)); return { x: q.X(), y: q.Y(), z: q.Z() }; });
   }
 
   /** Ściany, z których zbudowany jest otwór: walec, pogłębienie, dno, fazy. */
@@ -322,7 +445,8 @@ export class Holes {
     const [first, last] = [spans[0]!, spans.at(-1)!];
     const bore = head?.kind === 'bore' ? m.find(f, head.d / 2, -tol, head.depth) : undefined;
     const mouth = bore ? m.rim(f, head!.d / 2, bore.a, -1) : m.rim(f, r, first.a, -1);
-    if (bore || mouth.end < first.a - tol) zones.push({ a: mouth.end, b: first.a, r: Math.max(r, mouth.r, bore ? head!.d / 2 : 0) });
+    const flared = head?.kind === 'sink' && mouth.end > first.a - tol && !!m.flare(f, r, first.a);
+    if (bore || flared || mouth.end < first.a - tol) zones.push({ a: flared ? 0 : mouth.end, b: first.a, r: Math.max(r, mouth.r, bore || flared ? head!.d / 2 : 0) });
     if (mouth.end < (bore ?? first).a - tol && head?.kind !== 'sink') beveled = true;
     // Szerokie wiertło ścina też to, co stoi obok nad wejściem, na przykład bok nadlewu.
     for (const c of m.spans(f, head ? head.d / 2 : r)) if (c.a < -tol && c.b < first.a + tol) zones.push({ a: c.a, b: Math.max(c.b, 0), r: head ? head.d / 2 : r });
@@ -335,12 +459,14 @@ export class Holes {
     // Dno po wiertle bywa też tam, gdzie otwór przebił się czubkiem na drugą stronę.
     zones.push({ a: last.b, b: last.b + r * 0.65, r });
     zones.sort((x, y) => x.a - y.a);
-    const fits = (p: Vec3) => { const [t, x] = [dot3(minus(p, f.at), f.dir), offAxis(f.at, f.dir, p)]; return zones.some((z) => t > z.a - tol && t < z.b + tol && x < z.r + tol); };
+    // Krawędzie w obcych plikach bywają mniej dokładne niż powierzchnie.
+    const loose = Math.max(tol, r * 0.01);
+    const fits = (p: Vec3) => { const [t, x] = [dot3(minus(p, f.at), f.dir), offAxis(f.at, f.dir, p)]; return zones.some((z) => t > z.a - loose && t < z.b + loose && x < z.r + loose); };
     return { faces: sides.filter((x) => x.edges.length && x.edges.every((e) => e.pts.every(fits))), zones, beveled };
   }
 
-  /** Zdejmuje ściany razem z całymi pętlami, które zostawiły na sąsiadach; null, gdy ich brzeg nie jest osobną pętlą. patch: ściany to łatki, więc materiału nie przybywa. */
-  private unwrap(shape: TopoDS_Shape, faces: readonly Side[], patch = false): TopoDS_Shape | null {
+  /** Zdejmuje ściany razem z całymi pętlami, które zostawiły na sąsiadach; null, gdy ich brzeg nie jest osobną pętlą. patch: ściany to łatki, więc materiału nie przybywa. lids: okrągłe brzegi na walcach i stożkach wolno zaślepić. */
+  private unwrap(shape: TopoDS_Shape, faces: readonly Side[], how: { patch?: boolean; lids?: boolean } = {}): TopoDS_Shape | null {
     const { k } = this;
     const { oc, s } = k;
     const rims = faces.flatMap((f) => f.edges.map((e) => e.edge));
@@ -357,9 +483,13 @@ export class Holes {
           if (faces.some((h) => h.face.IsSame(face))) continue;
           count++;
           const flat = s.use(face.Oriented(oc.TopAbs_Orientation.TopAbs_FORWARD));
-          const loops = [...k.each(flat, 'WIRE')].map((w) => { const edges = [...k.each(w, 'EDGE')]; return { w, n: edges.filter((e) => rims.some((q) => q.IsSame(e))).length, of: edges.length }; });
+          const loops = [...k.each(flat, 'WIRE')].map((w) => { const edges = [...k.each(w, 'EDGE')]; return { w, edges, n: edges.filter((e) => rims.some((q) => q.IsSame(e))).length, of: edges.length }; });
           if (loops.every((l) => !l.n)) { build.Add(shell, face); continue; }
-          if (loops.some((l) => l.n && l.n < l.of)) return null;
+          // Otwór wychodzi w koniec innego walca albo stożka: tam zostaje okrągła dziura do zaślepienia.
+          if (!how.lids && loops.some((l) => l.n && l.n < l.of)) return null;
+          const lids = loops.filter((l) => l.n && l.n < l.of).map((l) => this.lid(face, l.edges.filter((e) => rims.some((q) => q.IsSame(e))), faces));
+          if (lids.some((l) => !l)) return null;
+          if (lids.length) { build.Add(shell, face); for (const l of lids) build.Add(shell, l!); if (loops.some((l) => l.n === l.of)) return null; continue; }
           const outer = s.use(oc.BRepTools.OuterWire(s.use(oc.TopoDS.Face(flat))));
           if (loops.some((l) => l.n && l.w.IsSame(outer))) return null;
           const copy = s.use(flat.EmptyCopied());
@@ -372,7 +502,41 @@ export class Holes {
       solids.push(solid);
     }
     const out = solids.length === 1 ? solids[0]! : this.k.compound(solids);
-    return solids.length && k.isValid(out) && (patch || k.volume(out) > k.volume(shape)) ? out : null;
+    return solids.length && k.isValid(out) && (how.patch || k.volume(out) > k.volume(shape)) ? out : null;
+  }
+
+  /** Płaskie koło zamykające okrągły brzeg na ścianie walca albo stożka; null, gdy brzeg nie jest całym okręgiem. */
+  private lid(face: TopoDS_Shape, ring: readonly TopoDS_Shape[], gone: readonly Side[]): TopoDS_Shape | null {
+    const { k } = this;
+    const { oc, s } = k;
+    const type = s.use(new oc.BRepAdaptor_Surface(s.use(oc.TopoDS.Face(face)), true)).GetType();
+    if (type === oc.GeomAbs_SurfaceType.GeomAbs_Plane || type === oc.GeomAbs_SurfaceType.GeomAbs_Sphere || type === oc.GeomAbs_SurfaceType.GeomAbs_Torus) return null;
+    const lines = ring.map((e) => this.sample(s.use(oc.TopoDS.Edge(e))));
+    const pts = lines.flat();
+    const [a, b, c] = [pts[0]!, pts[3]!, pts[6]!];
+    const n = cross3(minus(b, a), minus(c, a));
+    const l = Math.hypot(n.x, n.y, n.z);
+    if (!(l > 0)) return null;
+    const dir = { x: n.x / l, y: n.y / l, z: n.z / l };
+    // Środek okręgu przez trzy punkty.
+    const [u, v] = [minus(b, a), minus(c, a)];
+    const w = cross3(n, u);
+    const g = cross3(v, n);
+    const o = walk(walk(a, g, dot3(u, u) / (2 * l * l)), w, dot3(v, v) / (2 * l * l));
+    const r = Math.hypot(a.x - o.x, a.y - o.y, a.z - o.z);
+    if (pts.some((p) => Math.abs(dot3(minus(p, o), dir)) > r * 1e-4 || Math.abs(Math.hypot(p.x - o.x, p.y - o.y, p.z - o.z) - r) > r * 1e-4)) return null;
+    // Cały okrąg: długości łuków sumują się do obwodu.
+    if (Math.abs(lines.reduce((sum, q) => sum + q.slice(1).reduce((t, p, i) => t + 2 * r * Math.asin(Math.min(1, Math.hypot(p.x - q[i]!.x, p.y - q[i]!.y, p.z - q[i]!.z) / (2 * r))), 0), 0) - TAU * r) > r * 0.01) return null;
+    // Materiał jest po stronie usuniętego otworu, więc koło patrzy w przeciwną.
+    const near = gone.filter((x) => x.edges.some((e) => ring.some((q) => q.IsSame(e.edge)))).flatMap((x) => x.edges.flatMap((e) => e.pts));
+    const side = near.reduce((sum, p) => sum + dot3(minus(p, o), dir), 0);
+    const out = side > 0 ? { x: -dir.x, y: -dir.y, z: -dir.z } : dir;
+    const wire = s.use(new oc.BRepBuilderAPI_MakeWire());
+    for (const e of ring) wire.Add(s.use(oc.TopoDS.Edge(e)));
+    if (!wire.IsDone()) return null;
+    const plane = s.use(new oc.gp_Pln(k.point(o.x, o.y, o.z), s.use(new oc.gp_Dir(out.x, out.y, out.z))));
+    const make = s.use(new oc.BRepBuilderAPI_MakeFace(plane, s.use(wire.Wire()), true));
+    return make.IsDone() ? s.use(make.Face()) : null;
   }
 
   /**
@@ -454,25 +618,46 @@ export class Holes {
     const patches = small(joined);
     if (patches.some((x) => !ends.has(this.beyond(x.face, f, size)?.key ?? ''))) return null;
     // Łatkę, której brzeg jest osobną pętlą, można zdjąć; inna zostaje i nic nie psuje, bo leży dokładnie na powierzchni.
-    const out = patches.reduce((x, y) => this.unwrap(x, [y], true) ?? x, joined);
+    const out = patches.reduce((x, y) => this.unwrap(x, [y], { patch: true }) ?? x, joined);
     const count = (x: TopoDS_Shape) => this.solids(x).length;
     return k.isValid(out) && count(out) <= count(shape) && k.volume(out) > k.volume(shape) ? out : null;
   }
 
   private solids(shape: TopoDS_Shape): TopoDS_Shape[] { return shape.IsNull() ? [] : [...this.k.each(shape, 'SOLID')]; }
 
+  private ballOf(surface: BRepAdaptor_Surface): { c: Vec3; r: number } {
+    const { oc, s } = this.k;
+    const [q, a, b] = [this.k.point(0, 0, 0), s.use(new oc.gp_Vec(0, 0, 0)), s.use(new oc.gp_Vec(0, 0, 0))];
+    const [u0, u1, v0, v1] = [surface.FirstUParameter(), surface.LastUParameter(), surface.FirstVParameter(), surface.LastVParameter()];
+    // Dwie normalne przecinają się w środku.
+    const [m, n] = ([[0.3, 0.35], [0.6, 0.65]] as const).map(([i, j]) => {
+      surface.D1(u0 + (u1 - u0) * i, v0 + (v1 - v0) * j, q, a, b);
+      const d = cross3({ x: a.X(), y: a.Y(), z: a.Z() }, { x: b.X(), y: b.Y(), z: b.Z() });
+      const l = Math.hypot(d.x, d.y, d.z);
+      return { p: { x: q.X(), y: q.Y(), z: q.Z() }, n: { x: d.x / l, y: d.y / l, z: d.z / l } };
+    }) as [{ p: Vec3; n: Vec3 }, { p: Vec3; n: Vec3 }];
+    const dn = minus(m.n, n.n);
+    const r = dot3(minus(m.p, n.p), dn) / dot3(dn, dn);
+    return { c: walk(m.p, m.n, -r), r: Math.abs(r) };
+  }
+  private planeOf(surface: BRepAdaptor_Surface): { o: Vec3; d: Vec3 } {
+    const { s } = this.k;
+    const axis = s.use(s.use(surface.Plane()).Axis());
+    const [q, d] = [s.use(axis.Location()), s.use(axis.Direction())];
+    return { o: { x: q.X(), y: q.Y(), z: q.Z() }, d: { x: d.X(), y: d.Y(), z: d.Z() } };
+  }
+
   /** Bryła ograniczona przedłużoną ścianą: prostopadłościan na płaszczyźnie albo cały walec. Innych powierzchni nie przedłużamy. */
   private beyond(x: TopoDS_Shape, f: Feature, size: number): { key: string; body: TopoDS_Shape } | null {
     const { k } = this;
     const { oc, s } = k;
     const surface = s.use(new oc.BRepAdaptor_Surface(s.use(oc.TopoDS.Face(x)), true));
-    const type = surface.GetType();
-    const flat = type === oc.GeomAbs_SurfaceType.GeomAbs_Plane;
-    if (!flat && type !== oc.GeomAbs_SurfaceType.GeomAbs_Cylinder) return null;
-    const cylinder = flat ? null : s.use(surface.Cylinder());
-    const axis = s.use((cylinder ?? s.use(surface.Plane())).Axis());
-    const [q, d] = [s.use(axis.Location()), s.use(axis.Direction())];
-    const [o, n] = [{ x: q.X(), y: q.Y(), z: q.Z() }, { x: d.X(), y: d.Y(), z: d.Z() }];
+    const flat = surface.GetType() === oc.GeomAbs_SurfaceType.GeomAbs_Plane;
+    const ball = surface.GetType() === oc.GeomAbs_SurfaceType.GeomAbs_Sphere ? this.ballOf(surface) : null;
+    if (ball) return { key: `s${[ball.c.x, ball.c.y, ball.c.z, ball.r].map((v) => Math.round((v / size) * 1e6)).join()}`, body: s.use(s.use(new oc.BRepPrimAPI_MakeSphere(k.point(ball.c.x, ball.c.y, ball.c.z), ball.r)).Shape()) };
+    const cylinder = flat ? null : this.roundOf(x, size * 1e-6);
+    if (!flat && !cylinder) return null;
+    const { o, d: n } = cylinder ?? this.planeOf(surface);
     const key = (...l: number[]) => l.map((v) => (Math.round((v / size) * 1e6) + 0).toString()).join();
     const make = (at: Vec3, u: Vec3) => s.use(new oc.gp_Ax2(k.point(at.x, at.y, at.z), s.use(new oc.gp_Dir(n.x, n.y, n.z)), s.use(new oc.gp_Dir(u.x, u.y, u.z))));
     const along = dot3(minus(o, f.at), n);
@@ -486,7 +671,7 @@ export class Holes {
     const w = cross3(n, f.dir);
     const foot = walk(o, n, -along - size * 2);
     const on = walk(o, n, -dot3(o, n));
-    return { key: `c${key(on.x, on.y, on.z, cylinder.Radius())}`, body: s.use(s.use(new oc.BRepPrimAPI_MakeCylinder(make(foot, Math.hypot(w.x, w.y, w.z) > 1e-6 ? w : across(n)), cylinder.Radius(), size * 4)).Shape()) };
+    return { key: `c${key(on.x, on.y, on.z, cylinder.r)}`, body: s.use(s.use(new oc.BRepPrimAPI_MakeCylinder(make(foot, Math.hypot(w.x, w.y, w.z) > 1e-6 ? w : across(n)), cylinder.r, size * 4)).Shape()) };
   }
 
   /** Jaka część bocznej ściany kawałka korka opiera się o materiał? null, gdy kawałek nie dotyka ściany otworu. */
@@ -521,7 +706,8 @@ export class Holes {
     const out: { round: boolean; edges: Vec3[][] }[] = [];
     for (const x of this.k.each(shape, 'FACE')) {
       const type = s.use(new oc.BRepAdaptor_Surface(s.use(oc.TopoDS.Face(x)), true)).GetType();
-      if (type !== kinds.GeomAbs_Cone && type !== kinds.GeomAbs_Torus) continue;
+      // Stożek bywa zapisany jako B-spline; o tym, czy to faza, i tak decydują jego krawędzie.
+      if (type === kinds.GeomAbs_Plane || type === kinds.GeomAbs_Cylinder || type === kinds.GeomAbs_Sphere || type === kinds.GeomAbs_SurfaceOfExtrusion) continue;
       out.push({ round: type === kinds.GeomAbs_Torus, edges: [...this.k.each(x, 'EDGE')].map((y) => s.use(oc.TopoDS.Edge(y))).filter((e) => !oc.BRep_Tool.Degenerated(e)).map((e) => this.sample(e)) });
     }
     return out;
@@ -531,10 +717,9 @@ export class Holes {
    * Otwory i gwinty, które nadal są w bryle, zmierzone na niej od nowa: każda operacja mogła walec usunąć, skrócić,
    * sfazować albo zasłonić. Głębokość i długość gwintu liczą się od powierzchni, a pod pogłębieniem walcowym gwint od jego dna.
    */
-  survey(shape: TopoDS_Shape, features: readonly Feature[], mesh: Mesh): Feature[] {
+  survey(shape: TopoDS_Shape, features: readonly Feature[], mesh: Mesh, m = new Measured(this, shape)): Feature[] {
     if (!features.length) return [];
     const list = withIds(features);
-    const m = new Measured(this, shape);
     const { tol } = m;
     const full = materialOf(mesh);
     const solid = (f: Feature, t: number) => full(walk(f.at, f.dir, t));
@@ -548,14 +733,15 @@ export class Holes {
       const hole = f.kind === 'hole';
       const core = coreOf(f);
       if (!core) return null;
-      const { head, reach: _, lead: _l, walls: _w, thread, ...rest } = f;
+      const { head, reach: _, lead: _l, walls: _w, flat: _f, thread, ...rest } = f;
       const spans = [core, ...(hole ? m.spans(f, r).filter((c) => c.a > core.b - tol && c.a < Measured.limit(f) - tol && c.i !== core.i && !taken.has(c.i)) : [])];
       const last = spans.at(-1)!;
       const bore = head?.kind === 'bore' ? m.find(f, head.d / 2, -tol, head.depth) : undefined;
       const mouth = bore ? m.rim(f, head!.d / 2, bore.a, -1) : m.rim(f, r, core.a, -1, (thread?.d ?? f.d) / 2);
       // Na krzywej albo skośnej powierzchni brzeg otworu nie leży w jednej płaszczyźnie, a głębokość liczy się od powierzchni na osi.
       const edge0 = bore ?? core;
-      const top = edge0.a < -tol && m.kept(f, edge0) ? 0 : mouth.end;
+      const flared = head?.kind === 'sink' && mouth.end > core.a - tol && !!m.flare(f, r, core.a);
+      const top = flared || (edge0.a < -tol && m.kept(f, edge0)) ? 0 : mouth.end;
       const beyond = last.b + f.d * 0.32;
       // Otwór nieprzelotowy, który kończy się w innym otworze, nadal jest nieprzelotowy i ma swoją głębokość.
       const joined = hole && f.depth !== null && f.depth > last.b - tol && list.some((o) => o !== f && o.kind === 'hole' && within(o, walk(f.at, f.dir, beyond)));
@@ -576,6 +762,7 @@ export class Holes {
         i: core.i,
         f: {
           ...rest, at: walk(f.at, f.dir, top), depth: open ? null : (joined ? f.depth! : last.b) - top,
+          ...(hole && !open && (joined ? f.flat : !m.tip(f, last.b)) && { flat: true as const }),
           ...((open || spans.length > 1) && { reach: edge(core.b, 1) }), ...(spans.length > 1 && { walls: spans.slice(1).map((c) => [edge(c.a, -1), c === last && !open ? c.b - top : edge(c.b, 1)] as const) }),
           ...(lead > tol && { lead }), ...(cut && { thread: cut }),
           ...(bore ? { head: { ...head!, depth: bore.b - top } } : sunk ? { head: { ...head, d: f.d + 2 * (core.a - top), depth: core.a - top } } : {}),
@@ -593,7 +780,142 @@ export class Holes {
     }
     return out;
   }
+
+  /**
+   * Otwory, które da się odczytać z samej bryły, na przykład z pliku STEP. Znane zostają bez zmian, nowe dochodzą na koniec.
+   * Otwór to pełny walec wewnętrzny otwarty z przynajmniej jednej strony. Rowki, naroża kieszeni, kanałki i zamknięte komory nim nie są.
+   */
+  recognize(shape: TopoDS_Shape, features: readonly Feature[], mesh: Mesh): Feature[] {
+    const m = new Measured(this, shape);
+    const known = this.survey(shape, features, mesh, m);
+    const { tol } = m;
+    const full = materialOf(mesh);
+    const taken = new Set(known.flatMap((f) => [...m.spans(f, f.d / 2).filter((c) => c.b > tol && c.a < Measured.limit(f) - tol), ...(f.head?.kind === 'bore' ? m.spans(f, f.head.d / 2).filter((c) => c.b > tol && c.a < f.head!.depth - tol) : [])].map((c) => c.i)));
+
+    // Walce na wspólnej osi razem: otwór przez kilka ścian i otwór stopniowany.
+    const axes: { o: Vec3; d: Vec3; list: { a: number; b: number; r: number; i: number }[] }[] = [];
+    m.all.forEach((c, i) => {
+      if (!c.inner || !c.round) return;
+      const v = minus(c.b, c.a);
+      const l = Math.hypot(v.x, v.y, v.z);
+      const d = { x: v.x / l, y: v.y / l, z: v.z / l };
+      let axis = axes.find((x) => Math.abs(dot3(x.d, d)) > 1 - 1e-9 && offAxis(x.o, x.d, c.a) < tol && offAxis(x.o, x.d, c.b) < tol);
+      if (!axis) axes.push(axis = { o: c.a, d, list: [] });
+      const [a, b] = [c.a, c.b].map((p) => dot3(minus(p, axis.o), axis.d)).sort((x, y) => x - y) as [number, number];
+      axis.list.push({ a, b, r: c.r, i });
+    });
+
+    const made: Feature[] = [];
+    let sides: Side[] | null = null;
+    for (const { o, d, list } of axes) {
+      const solid = (t: number, r = 0): number => {
+        if (!r) return full(walk(o, d, t)) ? 1 : 0;
+        const [u, w, c] = [across(d), cross3(d, across(d)), walk(o, d, t)];
+        return [...Array(8).keys()].filter((i) => full(walk(walk(c, u, r * Math.cos(((i + 0.3) / 8) * TAU)), w, r * Math.sin(((i + 0.3) / 8) * TAU)))).length / 8;
+      };
+      const holes: { spans: typeof list; r: number; a: number; b: number; ends: [End, End] }[] = [];
+      const probe = (r: number) => Math.max(tol * 3, r * 0.03);
+      /** Co jest za końcem walca: dno, zwężenie czy wolna przestrzeń. */
+      const endOf = (c: { a: number; b: number; r: number }, way: -1 | 1): End => {
+        const t = way < 0 ? c.a : c.b;
+        const f: Feature = { kind: 'hole', at: walk(o, d, t), dir: way < 0 ? { x: 0 - d.x, y: 0 - d.y, z: 0 - d.z } : d, d: c.r * 2, depth: null };
+        if (m.tip(f, 0) || solid(t + way * probe(c.r))) return solid(t + way * c.r * 0.7) || solid(t + way * probe(c.r)) ? 'bottom' : 'shoulder';
+        return solid(t + way * probe(c.r), c.r * 0.9) > 0.7 ? 'shoulder' : 'open';
+      };
+      for (const c of list.filter((x) => !taken.has(x.i)).sort((x, y) => x.r - y.r || x.a - y.a)) {
+        const last = holes.at(-1);
+        const ends: [End, End] = [endOf(c, -1), endOf(c, 1)];
+        const gap = last && Math.abs(last.r - c.r) < tol && last.ends[1] === 'open' && ends[0] === 'open' ? [last.b, c.a] : null;
+        if (last && gap && [...Array(8).keys()].every((i) => !solid(gap[0]! + ((gap[1]! - gap[0]!) * (i + 0.5)) / 8))) { last.spans.push(c); last.b = c.b; last.ends[1] = ends[1]; } else holes.push({ spans: [c], r: c.r, a: c.a, b: c.b, ends });
+      }
+
+      const heads = new Set<(typeof holes)[number]>();
+      // Od najwęższego: pogłębienie należy do walca, przy którym się kończy.
+      for (const h of holes) {
+        if (heads.has(h) || !h.ends.includes('open')) continue;
+        const entry = (way: -1 | 1) => {
+          const t = way < 0 ? h.a : h.b;
+          const dir = way < 0 ? d : { x: 0 - d.x, y: 0 - d.y, z: 0 - d.z };
+          const f: Feature = { kind: 'hole', at: walk(o, d, t), dir, d: h.r * 2, depth: null };
+          const rim = m.rim(f, h.r, 0, -1);
+          const edge = t + way * -rim.end;
+          const bore = holes.find((x) => x !== h && x.spans.length === 1 && x.r > h.r + tol && x.r <= h.r * 3 && x.b - x.a > h.r * 0.2 && Math.abs((way < 0 ? x.b : x.a) - edge) < tol * 3 && x.ends[way < 0 ? 1 : 0] === 'shoulder' && x.ends[way < 0 ? 0 : 1] === 'open');
+          // Szeroki stożek 90° to pogłębienie pod łeb wpuszczany; węższy to zwykła faza.
+          // Na wałku stożek kończy się krzywą, a nie okręgiem; jego średnicę liczymy wtedy na wysokości powierzchni na osi.
+          const flare = bore || rim.end < -tol ? null : m.flare(f, h.r, 0);
+          const deep = flare ? this.surfaceAt(f, (l) => flare.some((q) => alike(q, l, tol * 10)), sides ??= this.sides(shape), h.r) : 0;
+          if (flare && -deep >= h.r * 0.4) return { f, t, way, bore, rim: { end: deep, r: h.r - deep } };
+          const cone = !bore && rim.end < -tol && rim.r >= h.r * 1.4 && Math.abs(rim.r - h.r + rim.end) < (rim.r - h.r) * 0.02 && !holes.some((x) => Math.abs(x.r - rim.r) < tol && Math.min(Math.abs(x.a - edge), Math.abs(x.b - edge)) < tol * 3);
+          return { f, t, way, bore, rim: cone ? rim : null };
+        };
+        const open = ([-1, 1] as const).filter((way) => h.ends[way < 0 ? 0 : 1] === 'open').map(entry);
+        const best = open.sort((x, y) => Number(!!(y.bore || y.rim)) - Number(!!(x.bore || x.rim)) || outlook(y.f.dir) - outlook(x.f.dir))[0]!;
+        if (best.bore) heads.add(best.bore);
+        const far = best.way < 0 ? h.b : h.a;
+        const along = (t: number) => Math.abs(t - best.t);
+        const spans = best.way < 0 ? h.spans : [...h.spans].reverse();
+        /** Powierzchnia na osi przy brzegu walca o promieniu r. Płaskie wejście widać po samym brzegu; tylko krzywe i skośne wymaga szukania. */
+        const surface = (r: number, from: number, c: { a: number; b: number; i: number }): number => {
+          const g = { ...best.f, at: walk(best.f.at, best.f.dir, from), d: r * 2 };
+          if (m.flat(g, c)) return from + m.rim(g, r, 0, -1).end;
+          return from + this.surfaceAt(g, (l) => l.every((q) => Math.abs(offAxis(g.at, g.dir, q) - r) < r * 1e-4), sides ??= this.sides(shape), r);
+        };
+        const { bore } = best;
+        const start = bore ? surface(bore.r, -along(best.way < 0 ? bore.a : bore.b), bore.spans[0]!) : best.rim ? best.rim.end : surface(h.r, 0, spans[0]!);
+        const up = -start;
+        const through = h.ends.every((e) => e === 'open');
+        // Płytki ślad, na przykład podtoczenie pod nakrętkę, to nie otwór.
+        if (!through && along(far) - start < h.r * 0.2) continue;
+        const reach = (t: number) => along(t) - start;
+        made.push({
+          kind: 'hole', at: walk(best.f.at, best.f.dir, start), dir: best.f.dir, d: h.r * 2, depth: through ? null : reach(far),
+          ...(through && { reach: reach(best.way < 0 ? spans[0]!.b : spans[0]!.a) }), ...(through && spans.length > 1 && { walls: spans.slice(1).map((c): [number, number] => (best.way < 0 ? [reach(c.a), reach(c.b)] : [reach(c.b), reach(c.a)])) }),
+          ...(best.bore ? { head: { kind: 'bore', d: best.bore.r * 2, depth: up } } : best.rim ? { head: { kind: 'sink', d: best.rim.r * 2, depth: up } } : {}),
+        });
+      }
+    }
+    const ids = withIds(known);
+    let next = Math.max(0, ...ids.map((f) => f.id!));
+    return made.length ? this.survey(shape, [...ids, ...made.sort((a, b) => a.at.z - b.at.z || a.at.y - b.at.y || a.at.x - b.at.x).map((f) => ({ ...f, id: ++next }))], mesh, m) : known;
+  }
+
+  /** Gdzie na osi otworu leży powierzchnia, w której jest wywiercony; edge wybiera krawędzie jego brzegu. Na krzywej i skośnej ścianie brzeg otworu nie leży w jednej płaszczyźnie. */
+  private surfaceAt(f: Feature, edge: (l: readonly Vec3[]) => boolean, sides: readonly Side[], r: number): number {
+    const { oc, s } = this.k;
+    const found: { t: number; share: number }[] = [];
+    for (const x of sides) {
+      const lines = x.edges.filter((e) => edge(e.pts)).map((e) => e.pts);
+      const t = lines.flatMap((l) => l.map((p) => dot3(minus(p, f.at), f.dir)));
+      // Krawędzie wzdłuż osi to szwy i boki wyżłobień.
+      const around = (l: readonly Vec3[]) => l.slice(1).reduce((sum, p, i) => { const e = minus(p, l[i]!); const c = cross3(e, f.dir); return sum + Math.hypot(c.x, c.y, c.z); }, 0);
+      const share = lines.reduce((sum, l) => sum + around(l), 0) / (TAU * r);
+      if (share < 0.02) continue;
+      const surface = s.use(new oc.BRepAdaptor_Surface(s.use(oc.TopoDS.Face(x.face)), true));
+      const hits: number[] = [];
+      const round = this.roundOf(x.face, r * 1e-4);
+      if (round || surface.GetType() === oc.GeomAbs_SurfaceType.GeomAbs_Plane) {
+        const { o, d: n } = round ?? this.planeOf(surface);
+        if (!round) hits.push(dot3(minus(o, f.at), n) / dot3(f.dir, n));
+        else {
+          // Odległość punktu osi otworu od osi walca równa jego promieniowi.
+          const [u, w] = [cross3(f.dir, n), cross3(minus(f.at, o), n)];
+          const [a, b, c] = [dot3(u, u), 2 * dot3(u, w), dot3(w, w) - round.r ** 2];
+          const root = Math.sqrt(b * b - 4 * a * c);
+          hits.push((-b - root) / (2 * a), (-b + root) / (2 * a));
+        }
+      }
+      const [lo, hi] = [Math.min(...t), Math.max(...t)];
+      // Walec oś przecina dwa razy; liczy się miejsce przy tym brzegu.
+      for (const h of hits.filter((h) => h > lo - r && h < hi + r).sort((a, b) => Math.min(Math.abs(a - lo), Math.abs(a - hi)) - Math.min(Math.abs(b - lo), Math.abs(b - hi))).slice(0, hi - lo > r * 4 ? 2 : 1)) found.push({ t: h, share });
+    }
+    // Wejście to pierwsza powierzchnia, której brzeg obejmuje ponad połowę obwodu. Mniej to tylko wyżłobienie po drodze.
+    found.sort((a, b) => a.t - b.t);
+    return (found.find((x) => x.share > 0.5) ?? found[0])?.t ?? 0;
+  }
 }
+
+/** Kierunek, z którego naturalnie ogląda się otwór na wylot: z góry, z przodu, z lewej. */
+const outlook = (d: Vec3): number => -d.z * 100 + d.y * 10 + d.x;
 
 /** Strefy ułożone w schodki bez zakładek; tam, gdzie zachodzą na siebie, wygrywa większy promień. */
 function profileOf(zones: readonly Zone[]): Zone[] {
@@ -608,6 +930,9 @@ function profileOf(zones: readonly Zone[]): Zone[] {
   }
   return out;
 }
+
+/** Nieudany korek to odmowa, a nie błąd silnika. */
+const attempt = <T>(f: () => T | null): T | null => { try { return f(); } catch { return null; } };
 
 /** Czy punkt leży w walcu otworu o? */
 const within = (o: Feature, p: Vec3): boolean => { const t = dot3(minus(p, o.at), o.dir); return t > -o.d && t < Measured.limit(o) + o.d / 2 && offAxis(o.at, o.dir, p) < Math.max(o.d, (o.head && t < o.head.depth ? o.head.d : 0)) / 2; };

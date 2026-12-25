@@ -142,7 +142,7 @@ const isVec3 = (x: unknown): boolean => isVec(x) && num((x as Raw)['z']);
 const above = (x: unknown): boolean => num(x) && (x as number) > 0;
 const isFeature = (x: unknown): boolean => {
   const f = x as Raw;
-  if (!f || !['hole', 'stud'].includes(f['kind'] as string) || !isVec3(f['at']) || !isVec3(f['dir']) || !above(f['d']) || !(f['depth'] === null || above(f['depth'])) || !['reach', 'lead'].every((k) => f[k] === undefined || above(f[k])) || !(f['id'] === undefined || above(f['id'])) || !(f['walls'] === undefined || (Array.isArray(f['walls']) && f['walls'].every((w) => Array.isArray(w) && w.length === 2 && w.every(num))))) return false;
+  if (!f || !['hole', 'stud'].includes(f['kind'] as string) || !isVec3(f['at']) || !isVec3(f['dir']) || !above(f['d']) || !(f['depth'] === null || above(f['depth'])) || !['reach', 'lead'].every((k) => f[k] === undefined || above(f[k])) || !(f['id'] === undefined || above(f['id'])) || !(f['flat'] === undefined || f['flat'] === true) || !(f['walls'] === undefined || (Array.isArray(f['walls']) && f['walls'].every((w) => Array.isArray(w) && w.length === 2 && w.every(num))))) return false;
   const [t, h] = [f['thread'] as Raw | undefined, f['head'] as Raw | undefined];
   return (t === undefined || (!!t && typeof t['name'] === 'string' && above(t['d']) && above(t['core']) && (t['length'] === null || above(t['length']))))
     && (h === undefined || (!!h && ['bore', 'sink'].includes(h['kind'] as string) && above(h['d']) && above(h['depth'])));

@@ -23,7 +23,7 @@ export const holdHole = (s: HoleSpec | null): void => { held = s; };
 const ORIGIN: Pick<Feature, 'kind' | 'at' | 'dir'> = { kind: 'hole', at: { x: 0, y: 0, z: 0 }, dir: { x: 0, y: 0, z: -1 } };
 export const inUnits = (s: HoleSpec, k: number): HoleSpec => specOfFeature(moveFeature({ ...ORIGIN, ...s }, scale3(k)));
 /** Same wymiary otworu, bez miejsca. */
-export const specOfFeature = (f: Feature): HoleSpec => ({ d: f.d, depth: f.depth, ...(f.thread && { thread: f.thread }), ...(f.head && { head: f.head }) });
+export const specOfFeature = (f: Feature): HoleSpec => ({ d: f.d, depth: f.depth, ...(f.flat && f.depth !== null && { flat: true as const }), ...(f.thread && { thread: f.thread }), ...(f.head && { head: f.head }) });
 
 interface Aim { solid: SolidEnt; p: Vec3; dir: Vec3 }
 /** Bryła pod wskazanym punktem i kierunek wiercenia: w modelu z góry, na rzucie w głąb od patrzącego. Napis = dlaczego się nie da. */

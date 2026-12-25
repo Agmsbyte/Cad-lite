@@ -13,7 +13,7 @@ export interface Profile { readonly outer: Loop; readonly holes: readonly Loop[]
 /** Dokładny kształt razem z położeniem w rysunku. */
 export interface Placed { readonly brep: string; readonly m: Mat3D; readonly features?: readonly Feature[]; /** Gotowa siatka kształtu, żeby silnik nie liczył jej drugi raz. */ readonly mesh?: Pick<Shape, 'pos' | 'idx'> }
 /** Otwór do wywiercenia, w jednostkach rysunku. Pogłębienie stożkowe ma zawsze 90°. */
-export type HoleSpec = Pick<Feature, 'd' | 'depth' | 'thread' | 'head'>;
+export type HoleSpec = Pick<Feature, 'd' | 'depth' | 'flat' | 'thread' | 'head'>;
 /** Dowolny punkt osi i kierunek w głąb. Z numerem zastępuje otwór, który już jest, i zaczyna się na powierzchni najbliższej punktowi p. */
 export interface HoleSpot { readonly p: Vec3; readonly dir: Vec3; readonly id?: number }
 /** Walec w układzie bryły: końce na osi, promień i czy to otwór. */
@@ -34,13 +34,15 @@ export type Job =
   | { op: 'cylinders'; a: Placed }
   /** Cechy zmierzone na kształcie, bez zmiany samego kształtu. */
   | { op: 'survey'; a: Placed }
+  /** Znane otwory i te, które da się odczytać z samej bryły. */
+  | { op: 'recognize'; a: Placed }
   /** cut: punkt płaszczyzny przekroju, prostopadłej do kierunku patrzenia. */
   | { op: 'project'; a: readonly Placed[]; frame: Frame; cut?: Vec3 }
   /** toMm i fromMm: ile milimetrów ma jednostka rysunku. */
   | { op: 'stepOut'; a: readonly Placed[]; toMm: number }
   | { op: 'stepIn'; text: string; fromMm: number };
 
-export interface JobResult { shapes?: Shape[]; text?: string; projection?: Projection; cylinders?: Cylinder[]; features?: Feature[] }
+export interface JobResult { shapes?: Shape[]; text?: string; projection?: Projection; cylinders?: Cylinder[]; features?: Feature[]; /** Miejsca kształtów z pliku STEP; ta sama część bywa w kilku. */ places?: { shape: number; m: Mat3D }[]; /** Bryły z pliku STEP, które są w nim uszkodzone: wczytane jako siatka i pominięte. */ damaged?: { meshed: number; skipped: number } }
 
 /** Błąd zrozumiały dla użytkownika. */
 export class KernelError extends Error {}

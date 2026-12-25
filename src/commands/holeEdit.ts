@@ -59,7 +59,7 @@ function hit(ctx: CommandContext, p: Vec): HoleSeen | string {
   const { doc } = ctx;
   const view = doc.layout ? viewUnder(doc, [p]) : null;
   const seen = doc.layout && !view ? null : holeUnder(doc, p, view, doc.layout ? 1 : 6 / ctx.view.scale);
-  return seen ? locked(doc, seen.owner) ?? seen : 'W tym miejscu nie ma otworu ani gwintu zrobionego komendą OTWOR lub GWINT';
+  return seen ? locked(doc, seen.owner) ?? seen : 'W tym miejscu nie ma otworu ani gwintu, który program zna. Jeśli widzisz tu otwór, wydaj polecenie ROZPOZNAJOTWORY';
 }
 
 const ready = (ctx: CommandContext): boolean => {
@@ -243,7 +243,45 @@ function* erase(ctx: CommandContext): Script {
   if (names.size) ctx.print(`Usunięto: ${[...names].map(([t, n]) => times(n, t)).join(', ')}`);
 }
 
+// ── Rozpoznawanie ───────────────────────────────────────────────────────────
+
+/** Lista otworów do komunikatu, jednakowe razem. */
+export function holeList(doc: Drawing, list: readonly Feature[]): string {
+  const names = new Map<string, number>();
+  for (const f of list) { const t = say(doc, f); names.set(t, (names.get(t) ?? 0) + 1); }
+  const all = [...names].map(([t, n]) => times(n, t));
+  return all.length > 6 ? `${all.slice(0, 5).join(', ')} i ${all.length - 5} innych rodzajów` : all.join(', ');
+}
+
+function* recognize(ctx: CommandContext): Script {
+  const { doc, selection } = ctx;
+  const usable = (e: { type: string }): e is SolidEnt => e.type === 'solid' && !!(e as SolidEnt).shape.brep && doc.isEditable(e as SolidEnt);
+  const all = [...doc.entitiesOf(MODEL).values()].filter(usable);
+  const picked = all.filter((e) => selection.ids.has(e.id));
+  const list = picked.length ? picked : all;
+  if (!list.length) { ctx.print('Model nie ma brył z dokładnym kształtem, w których można szukać otworów'); return; }
+  // Ta sama część w wielu miejscach ma jeden kształt, więc sprawdzamy go raz.
+  const done = new Map<SolidEnt['shape'], readonly Feature[]>();
+  const added: Feature[] = [];
+  for (const e of list) {
+    let features = done.get(e.shape);
+    if (!features) {
+      const { pos, idx } = e.shape;
+      const r = yield { kind: 'wait', prompt: 'Szukam otworów', task: ctx.solve({ op: 'recognize', a: { ...placed(e), mesh: { pos, idx } } }) };
+      if (r.t !== 'done') { ctx.print(r.t === 'failed' ? r.message : 'Przerwano'); return; }
+      done.set(e.shape, features = r.result.features ?? []);
+    }
+    const known = new Set(withIds(e.shape.features ?? []).map((f) => f.id));
+    added.push(...features.filter((f) => !known.has(f.id)).map((f) => moveFeature(f, e.m)));
+  }
+  if (!added.length) { ctx.print('W tych bryłach nie ma otworów, których program jeszcze nie zna'); return; }
+  const shapes = new Map([...done].map(([s, features]) => [s, { ...s, ...(features.length && { features }) }]));
+  for (const e of list) if (done.get(e.shape)!.length > (e.shape.features?.length ?? 0)) ctx.tx.replace({ ...e, shape: shapes.get(e.shape)! });
+  ctx.print(`Rozpoznano otwory: ${holeList(doc, added)}`);
+}
+
 export const HOLE_EDITS: readonly CommandDef[] = [
+  { name: 'HOLEFIND', label: 'Rozpoznaj otwory', aliases: ['ROZPOZNAJOTWORY'], run: recognize },
   { name: 'HOLEEDIT', label: 'Zmień otwór', aliases: ['EDYTUJOTWOR', 'EDYTUJOTWÓR'], run: edit },
   { name: 'HOLEMOVE', label: 'Przesuń otwór', aliases: ['PRZESUNOTWOR', 'PRZESUŃOTWÓR'], run: move },
   { name: 'HOLEERASE', label: 'Usuń otwór', aliases: ['USUNOTWOR', 'USUŃOTWÓR'], run: erase },

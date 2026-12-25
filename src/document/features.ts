@@ -25,9 +25,9 @@ export function withIds(list: readonly Feature[]): readonly Feature[] {
 }
 
 /** Czy otwór ma już dokładnie taki kształt? Wtedy zmienia się najwyżej jego gwint. */
-export function sameBore(f: Feature, s: Pick<Feature, 'd' | 'depth' | 'head'>): boolean {
+export function sameBore(f: Feature, s: Pick<Feature, 'd' | 'depth' | 'flat' | 'head'>): boolean {
   const near = (a: number, b: number) => Math.abs(a - b) <= 1e-6 * Math.max(1, Math.abs(a));
-  if (!near(f.d, s.d) || (f.depth === null) !== (s.depth === null) || (f.depth !== null && !near(f.depth, s.depth!))) return false;
+  if (!near(f.d, s.d) || (f.depth === null) !== (s.depth === null) || (f.depth !== null && (!near(f.depth, s.depth!) || !!f.flat !== !!s.flat))) return false;
   return !f.head || !s.head ? !f.head && !s.head : f.head.kind === s.head.kind && near(f.head.d, s.head.d) && near(f.head.depth, s.head.depth);
 }
 
