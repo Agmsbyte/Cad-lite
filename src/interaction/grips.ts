@@ -1,5 +1,7 @@
 import { boxOf } from '../geometry/bbox';
 import { type Vec, add, dist, len, lerp, mul, normAngle, perp, polar, sub, v } from '../geometry/vec';
+import { frameOf, project } from '../document/looks';
+import { isProfile, recut, slid } from '../document/profile';
 import { arcCurve, imageCorners, transform, viewportCorners } from '../document/entity';
 import { box3 } from '../document/solid';
 import { scaling, translation } from '../geometry/mat';
@@ -132,6 +134,13 @@ export function gripsOf(e: Entity, factor = 1, s?: Settings, doc?: Drawing): Gri
     ];
     case 'point': case 'text': case 'insert': return [shift(e.p)];
     case 'view': {
+      if (doc && isProfile(e)) {
+        const on = doc.views.parent(e);
+        const own: Grip = { p: e.p, shape: 'point', move: (to) => slid(doc, e, to) };
+        if (!on || e.section.profile === 'on' || hiddenOn(doc.views.map(on), project(frameOf(on), e.o))) return [own];
+        // Drugi uchwyt stoi w miejscu cięcia na rzucie i przesuwa samo cięcie.
+        return [own, { p: doc.views.map(on).toPaper(project(frameOf(on), e.o)), shape: 'point', move: (to) => recut(doc, e, to) }];
+      }
       if (doc && e.breaks && !e.detail) {
         const map = doc.views.map(e);
         const { body } = doc.views.lines(e);

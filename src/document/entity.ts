@@ -102,7 +102,7 @@ export function boundsOf(e: Entity, ctx: Context, depth = 0): BBox {
     case 'line': return boxOf([e.a, e.b]);
     case 'circle': return { minX: e.c.x - e.r, minY: e.c.y - e.r, maxX: e.c.x + e.r, maxY: e.c.y + e.r };
     case 'point': return boxOf([e.p]);
-    case 'view': return ctx.views?.lines(e).box ?? boxOf([e.p]);
+    case 'view': { const l = ctx.views?.lines(e); return l?.reach ?? l?.box ?? boxOf([e.p]); }
     case 'solid': { const { minX, minY, maxX, maxY } = box3(e); return { minX, minY, maxX, maxY }; }
     case 'text': return boxOf(textBox(e));
     case 'ellipse': return boxOf(ellipsePoints(e, len(e.major) * 1e-3));

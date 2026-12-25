@@ -1,3 +1,4 @@
+import { dot3 } from './looks';
 import { type Mat3D, type Vec3, apply3, invert3 } from '../geometry/mat3d';
 import { describePocket } from './pocket';
 import type { Feature, Slot } from './types';
@@ -65,3 +66,15 @@ export function describeHole(f: Feature, mm: number, separator: string): string 
 
 /** Punkt na osi w odległości t od wejścia. */
 export const along = (f: Feature, t: number): Vec3 => ({ x: f.at.x + f.dir.x * t, y: f.at.y + f.dir.y * t, z: f.at.z + f.dir.z * t });
+
+/** Czy płaszczyzna o normalnej back na wysokości level przechodzi przez otwór, gwint albo kieszeń? */
+export function crosses(f: Feature, back: Vec3, level: number): boolean {
+  const end = Math.max(f.reach ?? 0, f.depth ?? 0, ...(f.walls ?? []).map((w) => w[1]));
+  const at = dot3(f.at, back) - level;
+  const slope = dot3(f.dir, back);
+  // Płaszczyzna wzdłuż osi trafia w otwór także obok niej, a w poprzek tylko między jego końcami.
+  const tilt = Math.sqrt(Math.max(0, 1 - slope ** 2));
+  const long = f.slot ? Math.abs(dot3(f.slot.u, back)) : 0;
+  const slack = f.slot ? (f.slot.length / 2 - f.slot.r) * long + (f.d / 2 - f.slot.r) * Math.sqrt(Math.max(0, tilt ** 2 - long ** 2)) + f.slot.r * tilt : (Math.max(f.d, f.thread?.d ?? 0, f.head?.d ?? 0) / 2) * tilt;
+  return Math.min(at, at + slope * end) < slack + 1e-9 && Math.max(at, at + slope * end) > -slack - 1e-9;
+}

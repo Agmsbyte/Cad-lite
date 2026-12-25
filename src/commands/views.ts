@@ -27,14 +27,14 @@ function* viewBase(ctx: CommandContext): Script {
   if (!box) { ctx.print('Model nie ma brył, które da się rzutować. Utwórz bryłę albo wczytaj ją ze STEP'); return; }
   const area = paperArea(doc.layout.width, doc.layout.height, doc.layout.frame);
   const old = viewsOf(doc, doc.active);
-  const base = old.find((e) => e.look !== 'iso' && !e.detail);
+  const base = old.find((e) => e.look !== 'iso' && !e.detail && !e.section?.profile);
   // Wspólny punkt odniesienia trzyma nowe rzuty w linii ze starymi, nawet gdy bryła od tamtej pory urosła.
   const o = base?.o ?? boxMiddle(box);
   let scale = base?.scale ?? viewSet(doc, area, null)[0]!.scale;
   let look: LookName = base ? 'top' : 'front';
   const near = (p: Vec): Vec => {
     if (look === 'iso') return p;
-    const pull = (k: 'x' | 'y') => viewsOf(doc, doc.active).filter((e) => e.look !== 'iso' && !e.detail).map((e) => e.p[k]).find((c) => Math.abs(c - p[k]) < ALIGN) ?? p[k];
+    const pull = (k: 'x' | 'y') => viewsOf(doc, doc.active).filter((e) => e.look !== 'iso' && !e.detail && !e.section?.profile).map((e) => e.p[k]).find((c) => Math.abs(c - p[k]) < ALIGN) ?? p[k];
     return v(pull('x'), pull('y'));
   };
   const frame = (q: Vec): Draft[] => {
@@ -296,7 +296,7 @@ function* askDepth(ctx: CommandContext, e: ViewEnt): Generator<Ask, number | nul
 /** Widok przerwany: chowa fragment rzutu między dwoma wskazanymi miejscami i zsuwa to, co zostało. */
 function* breakView(ctx: CommandContext): Script {
   const { doc, tx } = ctx;
-  const fits = (e: Entity): e is ViewEnt => e.type === 'view' && (!!e.section || e.look !== 'iso') && !e.detail;
+  const fits = (e: Entity): e is ViewEnt => e.type === 'view' && (!!e.section || e.look !== 'iso') && !e.detail && !e.section?.profile;
   if (!doc.layout || !viewsOf(doc, doc.active).some(fits)) { ctx.print('Przerywa się rzut brył na arkuszu. Wstaw go komendą RZUTY'); return; }
   const chosen = ctx.selection.entities.filter(fits);
   let view = chosen.length === 1 ? chosen[0]! : null;

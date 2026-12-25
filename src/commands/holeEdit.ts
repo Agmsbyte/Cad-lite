@@ -1,6 +1,6 @@
 import type { Drawing } from '../document/document';
 import { describeHole, moveFeature, sameBore, withIds } from '../document/features';
-import { type HoleSeen, holeUnder } from '../document/holeNotes';
+import type { HoleSeen } from '../document/holeNotes';
 import { retie, setOf, untie } from '../document/holePattern';
 import { hubLap, keyFor } from '../document/keys';
 import { hubAt, hubDepth, hubReach, pocketOutline } from '../document/pocket';
@@ -15,7 +15,7 @@ import { type Vec, DEG, TAU, angleOf, polar, v } from '../geometry/vec';
 import { type Answer, type Ask, type CommandContext, type CommandDef, type Script, askNumber, askPoint } from '../interaction/command';
 import type { HoleSpec, HoleSpot } from '../kernel/protocol';
 import { formatNumber } from '../document/dimension';
-import { inUnits, offsetFrom, slotOf, specOfFeature, threadLength } from './holes';
+import { holeSeen, inUnits, offsetFrom, slotOf, specOfFeature, threadLength } from './holes';
 import { compute, placed } from './solids';
 
 /** Otwory jednej bryły; pierwszy numer to otwór wskazany, reszta to takie same. */
@@ -61,8 +61,7 @@ function locked(doc: Drawing, owner: EntityId): string | null {
 
 function hit(ctx: CommandContext, p: Vec): HoleSeen | string {
   const { doc } = ctx;
-  const view = doc.layout ? viewUnder(doc, [p]) : null;
-  const seen = doc.layout && !view ? null : holeUnder(doc, p, view, doc.layout ? 1 : 6 / ctx.view.scale);
+  const seen = holeSeen(ctx, p);
   return seen ? locked(doc, seen.owner) ?? seen : 'W tym miejscu nie ma otworu ani gwintu, który program zna. Jeśli widzisz tu otwór, wydaj polecenie ROZPOZNAJOTWORY';
 }
 

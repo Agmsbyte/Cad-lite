@@ -1,8 +1,8 @@
-import type { OpenCascadeInstance as OC, TopoDS_Edge, TopoDS_Face, TopoDS_Shape, TopoDS_Wire } from 'replicad-opencascadejs';
+import type { OpenCascadeInstance as OC, TopoDS_Edge, TopoDS_Face, TopoDS_Shape, TopoDS_Wire, BRepAdaptor_Surface } from 'replicad-opencascadejs';
 import { insertCutout } from '../document/cutout';
 import { joinHalves } from '../document/half';
 import { type Frame, dot3, project, unproject } from '../document/looks';
-import { joinFeatures, moveFeature } from '../document/features';
+import { joinFeatures, moveFeature, crosses } from '../document/features';
 import type { Feature, Half, HalfLine, Projection, Shape } from '../document/types';
 import { type Arc, type Curve, type Path, arc, flatten, isFull, pathCurves, pointAt, reversed, seg, signedArea } from '../geometry/curves';
 import { tidy } from '../geometry/tidy';
@@ -13,7 +13,7 @@ import { type Vec, TAU, angleOf, cross, dist, normAngle, sub } from '../geometry
 import { coverOf } from './cover';
 import { withoutGhosts } from './ghosts';
 import { Holes } from './holes';
-import { type Job, type JobResult, KernelError, type Loop, type Placed, type Profile, isOval } from './protocol';
+import { type Cylinder, type Job, type JobResult, KernelError, type Loop, type Placed, type Profile, isOval } from './protocol';
 import { threadLines } from './threadLines';
 
 /** Obiekty silnika żyją poza pamięcią JavaScriptu i trzeba je zwolnić ręcznie. */
@@ -356,7 +356,7 @@ export class Runner {
     hlr.Hide();
     const out = s.use(new oc.HLRBRep_HLRToShape(hlr));
     const cover = coverOf(this.meshes(solids, whole), frame, cut && dot3(cut, back));
-    const rounds = whole.flatMap((x) => { const tol = this.detail(x).size * 1e-6; return [...this.barrels(x)].flatMap((b): Round[] => (Math.abs(dot3(b.d, back)) > 1 - 1e-9 ? [{ c: project(frame, b.o), r: b.r, tol }] : [])); });
+    const rounds = whole.flatMap((x) => this.roundsOf(x, frame));
     // Ostre krawędzie i zarysy. Linie styczności (przejście ściany w zaokrąglenie) na rysunku technicznym się pomija.
     const sharp = withoutGhosts(this.flat(out.VCompound(), rounds), shapes.flatMap((x) => this.edgesOf(x).map((e) => e.line)), cover, frame, Math.max(...whole.map((x) => this.detail(x).sag)));
     const visible = [...sharp.visible, ...this.flat(out.OutLineVCompound())];
@@ -369,8 +369,121 @@ export class Runner {
     };
   }
 
+  /**
+   * Kład: obrys cięcia bez tego, co jest za płaszczyzną. Wyjątek z normy to otwory okrągłe, których oś leży w płaszczyźnie:
+   * ich brzegi rysuje się jak w przekroju, bo inaczej kład rozpadłby się na kawałki.
+   */
+  private outline(solids: readonly Placed[], frame: Frame, cut: Vec3): Projection {
+    const { back } = frame;
+    const level = dot3(cut, back);
+    const cuts: { part: number; loops: Path[] }[] = [];
+    const [lines, axes, threads]: [Curve[], Curve[], Feature[]] = [[], [], []];
+    const whole = solids.map((p) => this.placed(p));
+    whole.forEach((shape, part) => {
+      // Płaszczyzna w samej ścianie, na przykład na uskoku wałka, trafia w dwie figury naraz. Liczy się ta tuż za nią.
+      const shy = this.flush(shape, back, level) ? -Math.max(this.detail(shape).size * 1e-5, 1e-5) : 0;
+      const half = this.slice(shape, frame, shy ? { x: cut.x + back.x * shy, y: cut.y + back.y * shy, z: cut.z + back.z * shy } : cut);
+      if (!half?.faces.length) return;
+      cuts.push(...half.faces.map((loops) => ({ part, loops })));
+      lines.push(...half.faces.flat().flatMap((l) => pathCurves({ ...l, closed: true })), ...this.rims(shape, half.shape, frame, level));
+      axes.push(...this.axes(shape, frame, cut, true));
+      threads.push(...(solids[part]!.features ?? []).filter((f) => f.thread).map((f) => moveFeature(f, solids[part]!.m)).filter((f) => crosses(f, back, level)));
+    });
+    const sag = Math.max(0, ...whole.map((x) => this.detail(x).sag));
+    const extra = threads.length ? threadLines(threads, frame, coverOf(this.meshes(solids, whole), frame, level), sag, cut) : null;
+    return { ...tidy([...lines, ...(extra?.ends.visible ?? [])]), axes: tidy(axes).visible, cuts, ...(extra && { threads: { visible: extra.visible, hidden: [] } }) };
+  }
+
+  /** Czy bryła ma płaską ścianę dokładnie w tej płaszczyźnie? */
+  private flush(shape: TopoDS_Shape, back: Vec3, level: number): boolean {
+    const { oc, s } = this;
+    const tol = Math.max(this.detail(shape).size * 1e-6, 1e-7) * 3;
+    for (const x of this.each(shape, 'FACE')) {
+      const surface = s.use(new oc.BRepAdaptor_Surface(s.use(oc.TopoDS.Face(x)), true));
+      if (surface.GetType() !== oc.GeomAbs_SurfaceType.GeomAbs_Plane) continue;
+      const plane = s.use(surface.Plane());
+      const [o, n] = [s.use(plane.Location()), s.use(s.use(plane.Axis()).Direction())];
+      if (Math.abs(dot3({ x: n.X(), y: n.Y(), z: n.Z() }, back)) > 1 - 1e-9 && Math.abs(dot3({ x: o.X(), y: o.Y(), z: o.Z() }, back) - level) < tol) return true;
+    }
+    return false;
+  }
+
+  /** Brzegi, uskoki i dna okrągłych otworów, których oś leży w płaszczyźnie cięcia, w części bryły za płaszczyzną. */
+  private rims(whole: TopoDS_Shape, rest: TopoDS_Shape, frame: Frame, level: number): Curve[] {
+    const { oc, s } = this;
+    const { back } = frame;
+    const tol = Math.max(this.detail(whole).size * 1e-6, 1e-7);
+    const depth = (p: Vec3) => dot3(p, back) - level;
+    const bores = this.holes.cylinders(whole, true).filter((c) => c.inner && c.round && Math.abs(depth(c.a)) < tol * 3 && Math.abs(depth(c.b)) < tol * 3);
+    if (!bores.length) return [];
+    const seen = new Set<string>();
+    const out: Curve[] = [];
+    for (const x of this.each(rest, 'FACE')) {
+      const surface = s.use(new oc.BRepAdaptor_Surface(s.use(oc.TopoDS.Face(x)), true));
+      // Tylko ściany otworu: walce i stożki, które mają z nim wspólną oś i materiał na zewnątrz.
+      const wall = this.wallOf(x, surface, tol);
+      const own = wall && bores.find((c) => wall.r > c.r - tol * 5 && this.offAxis(c, wall.o) < tol * 5 && this.offAxis(c, { x: wall.o.x + wall.d.x * c.r, y: wall.o.y + wall.d.y * c.r, z: wall.o.z + wall.d.z * c.r }) < tol * 5);
+      if (!own) continue;
+      for (const e of this.each(x, 'EDGE')) {
+        const edge = s.use(oc.TopoDS.Edge(e));
+        if (oc.BRep_Tool.Degenerated(edge)) continue;
+        const line = this.holes.sample(edge);
+        // Krawędź w samej płaszczyźnie należy już do obrysu.
+        if (line.every((p) => Math.abs(depth(p)) < tol * 3)) continue;
+        const [first, mid, end] = [line[0]!, line[line.length >> 1]!, line.at(-1)!];
+        const key = [first, end].map((p) => [p.x, p.y, p.z].map((n) => (n / tol / 100).toFixed(0)).join()).sort().join('/') + mid.x.toFixed(4) + mid.y.toFixed(4) + mid.z.toFixed(4);
+        if (seen.has(key) || this.straight(own, line)) continue;
+        seen.add(key);
+        out.push(...this.curveOf(e, (p) => project(frame, p), back, this.roundsOf(whole, frame)));
+      }
+    }
+    return out;
+  }
+  /** Oś ściany walcowej albo stożkowej, która otacza pustkę; r to jej promień, a na stożku nieskończoność. null = inna ściana. */
+  private wallOf(x: TopoDS_Shape, surface: BRepAdaptor_Surface, tol: number): { o: Vec3; d: Vec3; r: number } | null {
+    const { oc, s } = this;
+    if (surface.GetType() === oc.GeomAbs_SurfaceType.GeomAbs_Cone) {
+      // Punkty po przeciwnych stronach tego samego okręgu wyznaczają oś, a kolejność parametrów stronę, po której jest materiał.
+      const at = (u: number, v: number): Vec3 => { const q = s.use(surface.Value(u, v)); return { x: q.X(), y: q.Y(), z: q.Z() }; };
+      const minus = (a: Vec3, b: Vec3): Vec3 => ({ x: a.x - b.x, y: a.y - b.y, z: a.z - b.z });
+      const [u, v0, v1] = [surface.FirstUParameter(), surface.FirstVParameter(), surface.LastVParameter()];
+      const middle = (v: number): Vec3 => { const [a, b] = [at(u, v), at(u + Math.PI, v)]; return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, z: (a.z + b.z) / 2 }; };
+      const [o, e] = [middle(v0), middle(v1)];
+      const w = minus(e, o);
+      const l = Math.hypot(w.x, w.y, w.z);
+      if (!(l > tol)) return null;
+      const mid = (v0 + v1) / 2;
+      const p = at(u, mid);
+      const [du, dv, out] = [minus(at(u + 1e-3, mid), p), minus(at(u, mid + (v1 - v0) * 1e-3), p), minus(p, middle(mid))];
+      const n = { x: du.y * dv.z - du.z * dv.y, y: du.z * dv.x - du.x * dv.z, z: du.x * dv.y - du.y * dv.x };
+      const flipped = s.use(oc.TopoDS.Face(x)).Orientation() === oc.TopAbs_Orientation.TopAbs_REVERSED;
+      return (dot3(n, out) > 0) === flipped ? { o, d: { x: w.x / l, y: w.y / l, z: w.z / l }, r: Infinity } : null;
+    }
+    const c = this.holes.roundOf(x, tol);
+    return c?.inner ? c : null;
+  }
+  /** Ramię od osi walca do punktu. */
+  private arm(c: Cylinder, p: Vec3): Vec3 {
+    const d = { x: c.b.x - c.a.x, y: c.b.y - c.a.y, z: c.b.z - c.a.z };
+    const w = { x: p.x - c.a.x, y: p.y - c.a.y, z: p.z - c.a.z };
+    const t = dot3(w, d) / dot3(d, d);
+    return { x: w.x - d.x * t, y: w.y - d.y * t, z: w.z - d.z * t };
+  }
+  private offAxis(c: Cylinder, p: Vec3): number { const w = this.arm(c, p); return Math.hypot(w.x, w.y, w.z); }
+  /** Linia, która idzie wzdłuż ściany otworu i go nie okrąża: szew albo krawędź rowka, a nie brzeg. */
+  private straight(c: Cylinder, line: readonly Vec3[]): boolean {
+    const [first, ...rest] = line.map((p) => this.arm(c, p));
+    const l = Math.hypot(first!.x, first!.y, first!.z);
+    return rest.every((w) => dot3(w, first!) > l * Math.hypot(w.x, w.y, w.z) * (1 - 1e-9));
+  }
+  private roundsOf(shape: TopoDS_Shape, frame: Frame): Round[] {
+    const tol = this.detail(shape).size * 1e-6;
+    return [...this.barrels(shape)].flatMap((b): Round[] => (Math.abs(dot3(b.d, frame.back)) > 1 - 1e-9 ? [{ c: project(frame, b.o), r: b.r, tol }] : []));
+  }
+
   /** Rzut z półprzekrojem i przekrojami cząstkowymi, jeśli je ma. */
-  private opened({ a, frame, cut, half, cutouts }: Extract<Job, { op: 'project' }>): Projection {
+  private opened({ a, frame, cut, half, cutouts, only }: Extract<Job, { op: 'project' }>): Projection {
+    if (only && cut) return this.outline(a, frame, cut);
     const base = half ? this.halved(a, frame, half) : this.project(a, frame, cut);
     if (!cutouts?.list.length || !a.length) return base;
     const { back } = frame;
@@ -537,7 +650,7 @@ export class Runner {
   }
 
   /** Osie walców i otworów: krzyż, gdy patrzymy wzdłuż osi, a linia, gdy z boku. Zaokrąglenia krawędzi osi nie mają. */
-  private axes(shape: TopoDS_Shape, frame: Frame, cut?: Vec3): Curve[] {
+  private axes(shape: TopoDS_Shape, frame: Frame, cut?: Vec3, only = false): Curve[] {
     const { back } = frame;
     // Oś części odciętej przekrojem nie ma już czego opisywać.
     const limit = cut ? dot3(cut, back) + 1e-6 : Infinity;
@@ -547,7 +660,10 @@ export class Runner {
       const along = dot3(d, back);
       const on = (t: number): Vec3 => ({ x: o.x + d.x * t, y: o.y + d.y * t, z: o.z + d.z * t });
       const at = (t: number) => project(frame, on(t));
-      if (Math.min(dot3(on(span[0]), back), dot3(on(span[1]), back)) > limit) continue;
+      const [low, high] = [dot3(on(span[0]), back), dot3(on(span[1]), back)].sort((a, b) => a - b) as [number, number];
+      if (low > limit) continue;
+      // Kład opisuje tylko to, przez co przechodzi płaszczyzna.
+      if (only && (Math.abs(along) > 1 - 1e-6 ? high < limit - 2e-6 : Math.min(Math.abs(low - limit), Math.abs(high - limit)) > r)) continue;
       if (Math.abs(along) > 1 - 1e-6) {
         const c = at(0);
         curves.push(seg({ x: c.x - r, y: c.y }, { x: c.x + r, y: c.y }), seg({ x: c.x, y: c.y - r }, { x: c.x, y: c.y + r }));

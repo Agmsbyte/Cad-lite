@@ -304,6 +304,8 @@ export interface Section extends Frame {
   readonly name: string; readonly through: Vec3;
   /** Rzut, na którym rysuje się linia przekroju. */
   readonly parent: EntityId;
+  /** Kład: sam obrys cięcia, bez tego, co jest za płaszczyzną. beside stoi obok rzutu, a on na nim, w miejscu cięcia. */
+  readonly profile?: 'beside' | 'on';
 }
 
 /**

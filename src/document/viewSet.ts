@@ -4,6 +4,7 @@ import type { Drawing, Transaction } from './document';
 import { type Rect, addLayout, paperArea, standardScale } from './layout';
 import { type Frame, LOOKS, type LookName, dot3, frameOf, project, sectionFrame, unproject } from './looks';
 import { turnBreaks } from './breaks';
+import { lineOf, revolved, shownName } from './profile';
 import type { Box3 } from './solid';
 import { type Draft, type EntityId, type Layout, UNIT_MM, type ViewEnt } from './types';
 
@@ -60,19 +61,19 @@ export const viewsOf = (doc: Drawing, layout: number): ViewEnt[] =>
   [...doc.entitiesOf(layout).values()].filter((e): e is ViewEnt => e.type === 'view').sort((a, b) => a.id - b.id);
 
 /** Rzut, na którym leżą wszystkie podane punkty; przy nakładaniu się wygrywa mniejszy. */
-export function viewUnder(doc: Drawing, pts: readonly Vec[]): ViewEnt | null {
+export function viewUnder(doc: Drawing, pts: readonly Vec[], fits: (e: ViewEnt) => boolean = () => true): ViewEnt | null {
   const size = (e: ViewEnt) => { const b = doc.views.lines(e).body; return (b.maxX - b.minX) * (b.maxY - b.minY); };
   return viewsOf(doc, doc.active).filter((e) => {
     const b = doc.views.lines(e).body;
-    return doc.isVisible(e) && pts.every((p) => p.x > b.minX - 0.5 && p.x < b.maxX + 0.5 && p.y > b.minY - 0.5 && p.y < b.maxY + 0.5);
+    return fits(e) && doc.isVisible(e) && pts.every((p) => p.x > b.minX - 0.5 && p.x < b.maxX + 0.5 && p.y > b.minY - 0.5 && p.y < b.maxY + 0.5);
   }).sort((a, b) => size(a) - size(b))[0] ?? null;
 }
 
 // ── Przekroje ───────────────────────────────────────────────────────────────
 
 /** Pierwsza wolna litera na arkuszu. */
-export function sectionName(doc: Drawing): string {
-  const used = new Set(viewsOf(doc, doc.active).flatMap((e) => [e.section?.name, e.detail?.name]));
+export function sectionName(doc: Drawing, layout = doc.active): string {
+  const used = new Set(viewsOf(doc, layout).map((e) => shownName(doc, e)));
   for (let i = 0; ; i++) { const name = String.fromCharCode(65 + (i % 26)) + (i >= 26 ? String(Math.floor(i / 26)) : ''); if (!used.has(name)) return name; }
 }
 
@@ -101,7 +102,9 @@ export function sectionDraft(doc: Drawing, parent: ViewEnt, q: Vec, n: Vec, at: 
 export function flipSection(doc: Drawing, e: ViewEnt): ViewEnt | null {
   const parent = doc.views.parent(e);
   if (!parent || !e.section) return null;
-  const own = sectionFrame(frameOf(parent), project(frameOf(parent), e.section.back));
+  const n = project(frameOf(parent), e.section.back);
+  const l = e.section.profile && lineOf(frameOf(parent), e.section);
+  const own = l ? revolved(frameOf(parent), l.d, n) : sectionFrame(frameOf(parent), n);
   return { ...e, section: { ...e.section, ...own }, ...(e.breaks && { breaks: turnBreaks(e.section, own, e.breaks) }) };
 }
 
@@ -115,5 +118,5 @@ export function sideOf(a: Vec, b: Vec, p: Vec): Vec {
 
 /** Rzuty ustawione z podanym w jednej linii wzdłuż osi arkusza; mają wspólny punkt odniesienia, bryły i skalę. */
 export function inAxis(doc: Drawing, e: ViewEnt, axis: 'x' | 'y'): ViewEnt[] {
-  return viewsOf(doc, doc.active).filter((x) => x.id !== e.id && (x.section || x.look !== 'iso') && !x.detail && doc.isEditable(x) && x.scale === e.scale && Math.abs(x.p[axis] - e.p[axis]) < 1e-6 && JSON.stringify([x.sources, x.o]) === JSON.stringify([e.sources, e.o]));
+  return viewsOf(doc, doc.active).filter((x) => x.id !== e.id && (x.section || x.look !== 'iso') && !x.detail && !x.section?.profile && !e.section?.profile && doc.isEditable(x) && x.scale === e.scale && Math.abs(x.p[axis] - e.p[axis]) < 1e-6 && JSON.stringify([x.sources, x.o]) === JSON.stringify([e.sources, e.o]));
 }

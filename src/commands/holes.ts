@@ -1,10 +1,11 @@
 import { describeHole, moveFeature } from '../document/features';
-import { holeUnder } from '../document/holeNotes';
+import { type HoleSeen, holeUnder } from '../document/holeNotes';
 import { type Frame, LOOKS, dot3, frameOf, unproject } from '../document/looks';
 import { firstHit } from '../document/pierce';
 import { FLAT, type ViewMap } from '../document/projection';
 import { type ThreadSize, SCREWS, coreOf, threadsFor } from '../document/screws';
 import { asFeature } from '../document/pocket';
+import { beneath } from '../document/profile';
 import { box3 } from '../document/solid';
 import { placedSolids } from '../document/space';
 import { type Draft, type Entity, type Feature, MODEL, type Slot, type SolidEnt, UNIT_MM } from '../document/types';
@@ -25,6 +26,14 @@ export const inUnits = (s: HoleSpec, k: number): HoleSpec => specOfFeature(moveF
 export const specOfFeature = (f: Feature): HoleSpec => ({ d: f.d, depth: f.depth, ...(f.flat && f.depth !== null && { flat: true as const }), ...(f.thread && { thread: f.thread }), ...(f.head && { head: f.head }), ...(f.slot && { slot: slotOf(f.slot) }) });
 export const slotOf = ({ u: _, ...rest }: Slot): Omit<Slot, 'u'> => rest;
 
+/** Otwór w miejscu p. Gdy na widoku leży kład, który nie pokazuje tu otworu, liczy się widok pod nim. */
+export function holeSeen(ctx: CommandContext, p: Vec): HoleSeen | null {
+  const { doc } = ctx;
+  if (!doc.layout) return holeUnder(doc, p, null, 6 / ctx.view.scale);
+  const [top, under] = [viewUnder(doc, [p]), viewUnder(doc, [p], beneath)];
+  return (top && holeUnder(doc, p, top, 1)) ?? (under && under !== top ? holeUnder(doc, p, under, 1) : null);
+}
+
 export interface Aim { solid: SolidEnt; p: Vec3; dir: Vec3 }
 /** Bryła pod wskazanym punktem i kierunek wiercenia: w modelu z góry, na rzucie w głąb od patrzącego. Napis = dlaczego się nie da. */
 export function aim(ctx: CommandContext, at: Vec): Aim | string {
@@ -33,7 +42,7 @@ export function aim(ctx: CommandContext, at: Vec): Aim | string {
   let flat = at;
   let sources: readonly number[] | null = null;
   if (doc.layout) {
-    const view = viewUnder(doc, [at]);
+    const view = viewUnder(doc, [at], beneath);
     if (!view || view.detail || view.section || view.look === 'iso') return 'Otwór wskazuje się na zwykłym rzucie: z przodu, z góry albo z boku';
     if (doc.views.opened(view, doc.views.map(view).toPlane(at))) return 'W tym miejscu rzut pokazuje przekrój. Wskaż miejsce, w którym widać powierzchnię';
     [frame, flat, sources] = [frameOf(view), doc.views.map(view).toPlane(at), view.sources];
@@ -82,7 +91,7 @@ function* holes(ctx: CommandContext): Script {
   if (doc.layout) { if (!viewsOf(doc, doc.active).length) { ctx.print('Na tym arkuszu nie ma rzutów brył. Wierć w modelu albo wstaw rzuty'); return; } } else ctx.ui('flat');
   const label = describeHole(asFeature(spec), mm, doc.modelSettings.comma ? ',' : '.');
   /** Przejście między modelem a bieżącą zakładką w tym miejscu. */
-  const map = (p: Vec): ViewMap => { const view = doc.layout ? viewUnder(doc, [p]) : null; return view ? doc.views.map(view) : FLAT; };
+  const map = (p: Vec): ViewMap => { const view = doc.layout ? viewUnder(doc, [p], beneath) : null; return view ? doc.views.map(view) : FLAT; };
   const wide = Math.max(spec.d, spec.thread?.d ?? 0, spec.head?.d ?? 0) / 2;
   const ring = (p: Vec): Draft[] => { const { k } = map(p); return [...new Set([spec.d / 2, wide])].map((r) => ({ type: 'circle', c: p, r: r * k })); };
   const spots: { at: Vec; aim: Aim }[] = [];
@@ -208,8 +217,7 @@ function* describe(ctx: CommandContext): Script {
   for (;;) {
     const p = yield* askPoint('Otwór, kieszeń albo gwint do opisania');
     if (!p || typeof p === 'string') return;
-    const view = doc.layout ? viewUnder(doc, [p]) : null;
-    const seen = doc.layout && !view ? null : holeUnder(doc, p, view, doc.layout ? 1 : 6 / ctx.view.scale);
+    const seen = holeSeen(ctx, p);
     if (!seen) { ctx.print('W tym miejscu nie ma otworu ani gwintu zrobionego komendą OTWOR lub GWINT'); continue; }
     const make = (at: Vec): Note => ({ type: 'leader', tips: [seen.tip(at)], at, text: seen.text, hole: true });
     placeNote(ctx, make(yield* needPoint(`Położenie opisu ${seen.text}`, { base: p, preview: (q) => [make(q)] })));

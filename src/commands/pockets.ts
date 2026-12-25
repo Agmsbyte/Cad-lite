@@ -3,6 +3,7 @@ import { type Key, hubLap, keyFor } from '../document/keys';
 import { type Frame, LOOKS, dot3, frameOf, project, unproject } from '../document/looks';
 import { firstHit } from '../document/pierce';
 import { asFeature, hubAt, outlineAt } from '../document/pocket';
+import { beneath } from '../document/profile';
 import { FLAT, type ViewMap } from '../document/projection';
 import { MODEL, type Draft, type Feature, type SolidEnt, UNIT_MM } from '../document/types';
 import { viewUnder, viewsOf } from '../document/viewSet';
@@ -26,7 +27,7 @@ let held: PocketPlan | null = null;
 export const holdPocket = (p: PocketPlan | null): void => { held = p; };
 
 /** Walec bryły w układzie rysunku; d to kierunek osi. */
-interface Barrel { readonly solid: SolidEnt; readonly a: Vec3; readonly d: Vec3; readonly long: number; readonly r: number; readonly inner: boolean }
+export interface Barrel { readonly solid: SolidEnt; readonly a: Vec3; readonly d: Vec3; readonly long: number; readonly r: number; readonly inner: boolean }
 /** Miejsce rowka: punkt nad jego środkiem, kierunek długości i wymiary w jednostkach rysunku. */
 interface Spot { readonly solid: SolidEnt; readonly p: Vec3; readonly dir: Vec3; readonly u: Vec3; readonly spec: HoleSpec }
 
@@ -35,9 +36,9 @@ const walk = (p: Vec3, d: Vec3, t: number): Vec3 => ({ x: p.x + d.x * t, y: p.y 
 
 const MOST = 40;
 /** Walce wszystkich brył, w których da się frezować. */
-function* barrels(ctx: CommandContext): Generator<Ask, Barrel[] | null, Answer> {
+export function* barrels(ctx: CommandContext, only?: number): Generator<Ask, Barrel[] | null, Answer> {
   const { doc } = ctx;
-  const list = [...doc.entitiesOf(MODEL).values()].filter((e): e is SolidEnt => e.type === 'solid' && !!e.shape.brep && doc.isVisible(e) && doc.isEditable(e)).slice(0, MOST);
+  const list = [...doc.entitiesOf(MODEL).values()].filter((e): e is SolidEnt => e.type === 'solid' && !!e.shape.brep && doc.isVisible(e) && (only === undefined ? doc.isEditable(e) : e.id === only)).slice(0, MOST);
   const out: Barrel[] = [];
   for (const e of list) {
     const r = yield { kind: 'wait', prompt: 'Szukam wałków i otworów', task: ctx.solve({ op: 'cylinders', a: placed(e) }) };
@@ -63,7 +64,7 @@ function* mill(ctx: CommandContext): Script {
   if (!all) return;
   const say = (s: HoleSpec) => describeHole(asFeature(s), mm, doc.modelSettings.comma ? ',' : '.');
   const place = (p: Vec): { map: ViewMap; frame: Frame; free: boolean } => {
-    const view = doc.layout ? viewUnder(doc, [p]) : null;
+    const view = doc.layout ? viewUnder(doc, [p], beneath) : null;
     return view ? { map: doc.views.map(view), frame: frameOf(view), free: view.look !== 'iso' } : { map: FLAT, frame: LOOKS.top, free: !doc.layout };
   };
   /** Kąt długości na rysunku; null = wzdłuż wałka, a na płaskiej ścianie w prawo. */

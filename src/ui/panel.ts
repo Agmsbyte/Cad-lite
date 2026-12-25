@@ -16,6 +16,7 @@ import { linkedLeader } from '../document/leaderLinks';
 import { dockPoint } from '../document/parts';
 import { attached } from '../document/hatch';
 import { LOOKS } from '../document/looks';
+import { asProfile, asSection, isProfile } from '../document/profile';
 import { flipSection, viewsOf } from '../document/viewSet';
 import { box3, solidSize } from '../document/solid';
 import { mul3, shift3 } from '../geometry/mat3d';
@@ -319,10 +320,10 @@ export class Panel {
       case 'view': return [
         ...(e.detail ? this.detailFields(e, e.detail, put) : e.section ? this.sectionFields(e, put) : this.choice('w-look', 'Widok', e.look, Object.entries(LOOKS).map(([k, l]) => [k, l.label] as const), (look) => { const { half, cutouts: _, ...rest } = e; const next: typeof e = { ...rest, look: look as typeof e.look, ...(half && look !== 'iso' && { half: { axis: half.axis, side: half.side } }) }; put(e.breaks ? setBreaks(next, look === 'iso' ? [] : turnBreaks(LOOKS[e.look], LOOKS[next.look], e.breaks)) : next); })),
         ...(e.section || e.detail || e.look === 'iso' ? [] : [...this.halfFields(e, put), ...this.cutoutFields(e, put)]),
-        ...this.choice('w-scale', 'Skala', String(e.scale), scaleOptions(e.scale), (s) => put({ ...e, scale: Number(s) })),
-        ...this.check('w-hidden', 'Niewidoczne', e.hidden, (hidden) => put({ ...e, hidden })),
+        ...(isProfile(e) && e.section.profile === 'on' ? [] : this.choice('w-scale', 'Skala', String(e.scale), scaleOptions(e.scale), (s) => put({ ...e, scale: Number(s) }))),
+        ...(isProfile(e) ? [] : this.check('w-hidden', 'Niewidoczne', e.hidden, (hidden) => put({ ...e, hidden }))),
         ...this.check('w-axes', 'Osie', e.axes, (axes) => put({ ...e, axes })),
-        ...(e.detail || (e.look === 'iso' && !e.section) ? [] : this.breakFields(e, put)),
+        ...(e.detail || isProfile(e) || (e.look === 'iso' && !e.section) ? [] : this.breakFields(e, put)),
         ...row('Bryły', e.sources ? `wybrane (${e.sources.length})` : 'wszystkie'),
         ...(this.doc.views.skipped(e) ? row('Pominięto', `siatki: ${this.doc.views.skipped(e)}`) : []),
       ];
@@ -390,8 +391,15 @@ export class Panel {
   private sectionFields(e: ViewEnt, put: (next: Entity) => void): Node[] {
     const s = e.section!;
     const name = h('input', { id: 'w-name', value: s.name, maxlength: 3, autocomplete: 'off', onchange: () => { const n = name.value.trim(); if (n) put({ ...e, section: { ...s, name: n } }); else name.value = s.name; } });
+    const kind = (k: string) => {
+      const next = k ? asProfile(this.doc, e, k as 'beside' | 'on') : asSection(this.doc, e);
+      if (next) put(next); else this.say(this.doc.views.parent(e) ? 'Z tego przekroju nie da się teraz zrobić kładu' : 'Rzut, przez który szedł przekrój, już nie istnieje');
+    };
+    // Kład stojący na linii cięcia nie ma podpisu, więc litera nic by nie zmieniała.
+    const shown = this.doc.views.tie(e) === 'letters';
     return [
-      h('label', { htmlFor: 'w-name' }, 'Oznaczenie'), name,
+      ...this.choice('w-kind', 'Rodzaj', s.profile ?? '', [['', 'Przekrój'], ['beside', 'Kład obok rzutu'], ['on', 'Kład na rzucie']], kind),
+      ...(shown ? [h('label', { htmlFor: 'w-name' }, 'Oznaczenie'), name] : []),
       h('div', { class: 'buttons wide' }, h('button', { type: 'button', class: 'btn', onclick: () => { const next = flipSection(this.doc, e); if (next) put(next); else this.say('Rzut, przez który szedł przekrój, już nie istnieje'); } }, 'Odwróć kierunek')),
     ];
   }

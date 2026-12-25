@@ -38,7 +38,7 @@ export type Job =
   /** Znane otwory i te, które da się odczytać z samej bryły. */
   | { op: 'recognize'; a: Placed }
   /** cut: punkt płaszczyzny przekroju, prostopadłej do kierunku patrzenia. */
-  | { op: 'project'; a: readonly Placed[]; frame: Frame; cut?: Vec3; half?: Half; cutouts?: { readonly key: string; readonly list: readonly OpenCutout[] } }
+  | { op: 'project'; a: readonly Placed[]; frame: Frame; cut?: Vec3; /** Kład: sam obrys cięcia. */ only?: true; half?: Half; cutouts?: { readonly key: string; readonly list: readonly OpenCutout[] } }
   /** toMm i fromMm: ile milimetrów ma jednostka rysunku. */
   | { op: 'stepOut'; a: readonly Placed[]; toMm: number }
   | { op: 'stepIn'; text: string; fromMm: number };

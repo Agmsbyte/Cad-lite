@@ -7,6 +7,7 @@ import { followView, refreshDims } from './dimLinks';
 import { type NoteKind, followLeader, noteKind, refreshLeaders } from './leaderLinks';
 import { refreshDatums } from './datums';
 import { followDetail, refreshDetails } from './detail';
+import { refreshProfiles } from './profile';
 import { holeMoves } from './holeMoves';
 import { holeUnder, nextHole } from './holeNotes';
 import { frameOf } from './looks';
@@ -568,10 +569,13 @@ export class Transaction {
     // Najpierw to, co zmienia miejsce rzutów, bo wymiary i odnośniki idą za nimi.
     const notes = attempt('wykaz części', [], () => refreshParts(this.doc, this, now()));
     notes.push(...attempt<string[]>('bazy', [], () => refreshDatums(this.doc, this, now())));
+    notes.push(...attempt<string[]>('kłady', [], () => refreshProfiles(this.doc, this, now())));
     notes.push(...attempt<string[]>('szczegóły', [], () => refreshDetails(this.doc, this, now())));
     notes.push(...attempt<string[]>('tabele otworów', [], () => refreshHoleTables(this.doc, this, now(), [...this.changes.values()].some((c) => c.t === 'settings'))));
     attempt('znak zbiorczy', undefined, () => refreshDocked(this.doc, this, [...this.changes.values()]));
     if (!this.arranged) notes.push(...attempt<string[]>('układ rzutów', [], () => refreshArrangement(this.doc, this, now(), [...this.changes.values()].flatMap((c) => (c.t === 'layout' ? [{ before: c.before, after: c.after }] : [])))));
+    // Rozsunięte rzuty zabierają swoje kłady.
+    if (this.arranged) attempt<string[]>('kłady', [], () => refreshProfiles(this.doc, this, now()));
     const blocks = [...this.changes.values()].flatMap((c) => (c.t === 'block' && c.before && c.after ? [{ name: c.key, before: c.before }] : []));
     const entities = now();
     const lost = attempt('kreskowania', 0, () => refreshHatches(this.doc, this, entities, blocks.map((b) => b.name)));

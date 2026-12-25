@@ -7,6 +7,8 @@ import type { Drawing, EntityChange, Transaction } from './document';
 import { type Context, boundsOf, curvesOf, transform } from './entity';
 import { isMark } from './finish';
 import { SCALES, TITLE_H, scaleLabel } from './layout';
+import { frameOf, project } from './looks';
+import { isProfile, lineOf } from './profile';
 import type { ViewLines, ViewMap } from './projection';
 import { carryAngle, withSkip } from './dimLinks';
 import { type Entity, type EntityId, type Layout, type ViewEnt } from './types';
@@ -37,7 +39,7 @@ interface Item {
 }
 
 /** Rzuty, które stoją we wspólnych osiach; izometria i szczegół mogą stać gdziekolwiek. */
-const inLine = (e: ViewEnt): boolean => e.look !== 'iso' && !e.detail;
+const inLine = (e: ViewEnt): boolean => e.look !== 'iso' && !e.detail && !isProfile(e);
 
 /** Stan sprzed zmiany: pozwala odróżnić nową kolizję od układu, który ktoś celowo ustawił. */
 /** Dokąd przechodzą punkty papieru, gdy zmienia się skala albo przerwania rzutu. */
@@ -60,10 +62,20 @@ function itemsOf(doc: Drawing, layout: Layout, was: Before = {}, pending?: Reado
     ? [...own.flatMap((e) => (was.entities!.has(e.id) ? [was.entities!.get(e.id)] : [e])), ...[...was.entities].flatMap(([id, e]) => (own.some((x) => x.id === id) ? [] : [e]))].filter((e): e is Entity => !!e)
     : own;
   const seen = list.filter((e) => doc.isVisible(e));
-  const views = seen.filter((e): e is ViewEnt => e.type === 'view' && !!doc.views.state(e).from)
+  const placed = seen.filter((e): e is ViewEnt => e.type === 'view' && !!doc.views.state(e).from);
+  const views = placed.filter((e) => doc.views.tie(e) !== 'on')
     .map((view) => ({ view, lines: was.lines?.get(view.id) ?? doc.views.lines(view), box: null as BBox | null, curves: [] as Curve[], notes: [] as Entity[] }));
   const byId = new Map(views.map((x) => [x.view.id, x]));
   for (const x of views) { x.box = x.lines.box; x.curves = [...x.lines.visible, ...x.lines.hidden, ...x.lines.marks]; }
+  // Kład na widoku jest jego częścią: razem zajmują miejsce i razem się przesuwają.
+  for (const e of placed) {
+    const host = isProfile(e) && !byId.has(e.id) ? byId.get(e.section.parent) : undefined;
+    if (!host) continue;
+    const lines = was.lines?.get(e.id) ?? doc.views.lines(e);
+    host.box = union(host.box!, lines.box);
+    host.curves.push(...lines.visible);
+    byId.set(e.id, host);
+  }
   const out: Item[] = [];
   const sheet = layout.width * layout.height;
   for (const e of seen) {
@@ -180,7 +192,7 @@ function solve(n: number, lo: readonly number[], hi: readonly number[], rules: r
 interface Node { x: Rule[]; y: Rule[]; at: Vec[]; cost: number }
 
 /** Przesunięcie każdego elementu albo null, gdy nie ma na to miejsca. */
-function place(items: readonly Item[], area: BBox, gap: number, allowed: ReadonlySet<string>): Vec[] | null {
+function place(doc: Drawing, items: readonly Item[], area: BBox, gap: number, allowed: ReadonlySet<string>): Vec[] | null {
   // Rzuty w jednej osi dzielą zmienną. Izometria i przeszkody są niezależne.
   const [xs, ys]: [number[], number[]] = [[], []];
   const key = (list: number[], same: (e: ViewEnt) => boolean) => items.forEach((it, i) => {
@@ -190,6 +202,17 @@ function place(items: readonly Item[], area: BBox, gap: number, allowed: Readonl
   });
   key(xs, () => true);
   key(ys, () => true);
+  // Kład połączony osią ze swoim rzutem zostaje na przedłużeniu linii cięcia.
+  items.forEach((it, i) => {
+    if (!it.view || !isProfile(it.view)) return;
+    const { section } = it.view;
+    const j = items.findIndex((o) => o.view?.id === section.parent);
+    const on = items[j]?.view;
+    const l = on && doc.views.tie(it.view, on) === 'line' ? lineOf(frameOf(on), section) : null;
+    if (!l) return;
+    if (Math.abs(l.n.x) > 1e-6) xs[i] = xs[j]!;
+    if (Math.abs(l.n.y) > 1e-6) ys[i] = ys[j]!;
+  });
   const n = items.length;
   // W ostatniej, najciaśniejszej próbie rzut może sięgać samej ramki.
   const rim = gap === GAPS.at(-1) ? 0 : gap;
@@ -276,7 +299,7 @@ export function arrange(doc: Drawing, tx: Transaction, layout: Layout, was?: Bef
   if (![...conflicts(items, area)].some(([k, hard]) => !old.has(k) || (hard && !old.get(k)))) return 'fine';
   const allowed = new Set([...old].flatMap(([k, hard]) => (hard ? [k] : [])));
   for (const gap of GAPS) {
-    const at = place(items, area, gap, allowed);
+    const at = place(doc, items, area, gap, allowed);
     if (at) { shift(tx, items, at); return 'moved'; }
   }
   return 'tight';
@@ -337,8 +360,19 @@ export function shrink(doc: Drawing, tx: Transaction, layout: Layout): number | 
       const b = boxOf([{ x: body.minX, y: body.minY }, { x: body.maxX, y: body.maxY }].map((p) => m.to(p)));
       return { ...it, view, core: b, notes: it.notes.map((e) => rescaled(e, m, body, ctx)), box: { minX: b.minX - (body.minX - it.box.minX), minY: b.minY - (body.minY - it.box.minY), maxX: b.maxX + (it.box.maxX - body.maxX), maxY: b.maxY + (it.box.maxY - body.maxY) } };
     });
+    // Miejsce cięcia przesuwa się na papierze razem ze skalą, a kład za nim.
+    next.forEach((it, i) => {
+      const e = it.view;
+      const on = e && isProfile(e) ? next.find((o) => o.view?.id === e.section.parent)?.view : null;
+      const was = on && items.find((o) => o.view?.id === on.id)?.view;
+      if (!e || !on || !was || doc.views.tie(items[i]!.view!, was) !== 'line') return;
+      const at = project(frameOf(on), e.o);
+      const [p, q] = [doc.views.mapOf(was).toPaper(at), doc.views.mapOf(on).toPaper(at)];
+      const d = { x: q.x - p.x, y: q.y - p.y };
+      next[i] = { ...it, view: { ...e, p: { x: e.p.x + d.x, y: e.p.y + d.y } }, box: moved(it.box, d), core: moved(it.core, d), notes: it.notes.map((x) => transform(x, translation(d))) };
+    });
     for (const gap of GAPS.slice(0, 2)) {
-      const at = place(next, area, gap, new Set());
+      const at = place(doc, next, area, gap, new Set());
       if (!at) continue;
       for (const it of next) if (it.view) for (const e of [it.view, ...it.notes]) tx.replace(e);
       shift(tx, next, at);
