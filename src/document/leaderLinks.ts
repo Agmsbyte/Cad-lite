@@ -9,6 +9,7 @@ import { RANK, near, pickBest, trace, traceArc, viewShift } from './dimLinks';
 import type { Drawing, EntityChange, Transaction } from './document';
 import { type Context, boundsOf, curvesOf, ellipsePoints, insertMatrix } from './entity';
 import { isMark, normalAt } from './finish';
+import { isDatum, isFrame, normalOf, withNormal } from './gtol';
 import { boxMap } from './hatch';
 import { type SnapHit, fixedPoints, pointsOf } from './points';
 import type { ViewState } from './projection';
@@ -55,7 +56,7 @@ const withLinks = (e: LeaderEnt, links: Record<number, EntityId>): LeaderEnt => 
 /** Odnośnik z powiązaniami; ten sam obiekt, gdy strzałki nie stoją na niczym. */
 export function linkedLeader(doc: Drawing, e: LeaderEnt, space = doc.active): LeaderEnt {
   // Znak zbiorczy niczego nie wskazuje, a zwykły dotyczy krawędzi, nie wnętrza.
-  if (isMark(e)) { const a = e.finish.all ? null : anchorAt(doc, e.tips[0]!, space, e.links?.[0]); return a && !a.inside ? withLinks(e, { 0: a.id }) : e; }
+  if (isMark(e) || isDatum(e)) { const a = isMark(e) && e.finish.all ? null : anchorAt(doc, e.tips[0]!, space, e.links?.[0]); return a && !a.inside ? withLinks(e, { 0: a.id }) : e; }
   const links = Object.fromEntries(e.tips.flatMap((p, k) => { const a = anchorAt(doc, p, space, e.links?.[k]); return a ? [[k, a.id]] : []; }));
   return Object.keys(links).length ? withLinks(e, links) : e;
 }
@@ -154,21 +155,24 @@ export function edgeAt(doc: Drawing, id: EntityId, p: Vec, space = doc.active): 
   return directionAt((parts ?? [e]).flatMap((x) => curvesOf(x, ctx, near(p))), p, near(p) * 10);
 }
 
-/** Znak chropowatości obraca się razem z krawędzią i zostaje po tej samej jej stronie. */
+/** Znak chropowatości, baza i strzałka ramki obracają się razem z krawędzią i zostają po tej samej jej stronie. */
 function turned(e: LeaderEnt, edge: Vec | null, m: Mat | null): LeaderEnt {
-  if (!isMark(e) || e.finish.n === undefined) return e;
-  const old = polar({ x: 0, y: 0 }, e.finish.n, 1);
+  const was = normalOf(e);
+  if (was === undefined) return e;
+  const old = polar({ x: 0, y: 0 }, was, 1);
   const side = m ? applyDir(m, old) : old;
   const n = edge ? normalAt(edge, side) : angleOf(side);
-  const same = Math.abs(Math.sin((n - e.finish.n) / 2)) < 1e-9;
-  return same ? e : { ...e, finish: { ...e.finish, n } };
+  return Math.abs(Math.sin((n - was) / 2)) < 1e-9 ? e : withNormal(e, n);
 }
+
+export type NoteKind = 'leader' | 'finish' | 'frame' | 'datum';
+export const noteKind = (e: LeaderEnt): NoteKind => (isMark(e) ? 'finish' : isFrame(e) ? 'frame' : isDatum(e) ? 'datum' : 'leader');
 
 // ── Zmiany w transakcji ─────────────────────────────────────────────────────
 
 /** Tak jak refreshDims: odnośniki idą za obiektami w tym samym kroku cofania. Zwraca te, które straciły powiązanie. */
-export function refreshLeaders(doc: Drawing, tx: Transaction, changes: readonly EntityChange[], blocks: readonly { name: string; before: BlockDef }[]): ('leader' | 'finish')[] {
-  const lost: ('leader' | 'finish')[] = [];
+export function refreshLeaders(doc: Drawing, tx: Transaction, changes: readonly EntityChange[], blocks: readonly { name: string; before: BlockDef }[]): NoteKind[] {
+  const lost: NoteKind[] = [];
   const oldBlocks = blocks.length ? new Map([...doc.blocks, ...blocks.map((b) => [b.name, b.before] as const)]) : doc.blocks;
   for (const space of new Set([...changes.map((c) => c.space), ...(blocks.length ? doc.spaces : [])])) {
     const mine = new Map(changes.filter((c) => c.space === space).map((c) => [c.key, c]));
@@ -191,6 +195,7 @@ export function refreshLeaders(doc: Drawing, tx: Transaction, changes: readonly 
       let gone = false;
       let edge: Vec | null = null;
       let map: Mat | null = null;
+      const turns = normalOf(e) !== undefined;
       for (const [key, host] of Object.entries(e.links)) {
         const k = Number(key);
         const p = e.tips[k];
@@ -198,7 +203,7 @@ export function refreshLeaders(doc: Drawing, tx: Transaction, changes: readonly 
         const now = entities.get(host);
         if (own && !own.before) { if (now) links[k] = host; continue; }
         const was = own?.before?.type === 'leader' && own.before.tips.length === e.tips.length ? own.before.tips[k] : undefined;
-        if (was && dist(was, p) > 0) { const a = anchorAt(doc, p, space, host); if (a && !(a.inside && isMark(e))) { links[k] = a.id; edge = edgeAt(doc, a.id, p, space); } continue; }
+        if (was && dist(was, p) > 0) { const a = anchorAt(doc, p, space, host); if (a && !(a.inside && (isMark(e) || isDatum(e)))) { links[k] = a.id; if (k === 0) edge = edgeAt(doc, a.id, p, space); } continue; }
         links[k] = host;
         const change = mine.get(host);
         if (!change && !redefined.has(host)) continue;
@@ -213,19 +218,19 @@ export function refreshLeaders(doc: Drawing, tx: Transaction, changes: readonly 
         const shift = old.type === 'view' && now.type === 'view' ? viewShift(doc.views.state(old), doc.views.state(now)) : null;
         const same = old.type === 'insert' && now.type === 'insert' && old.block === now.block ? ctx.blocks.get(now.block) : undefined;
         if (shift) q = apply(shift, p);
-        else if (old.type === 'insert' && now.type === 'insert' && same && oldBlocks.get(old.block) === same && old.sx && old.sy) { map = compose(insertMatrix(now, same.base), inverse(insertMatrix(old, same.base))); q = apply(map, p); }
+        else if (old.type === 'insert' && now.type === 'insert' && same && oldBlocks.get(old.block) === same && old.sx && old.sy) { const m = compose(insertMatrix(now, same.base), inverse(insertMatrix(old, same.base))); if (k === 0) map = m; q = apply(m, p); }
         else {
           const look = (x: Entity, c: Context): Look => ({ hits: fixedPoints(x, c), curves: curvesOf(x, c), box: boundsOf(x, c) });
           const [a, b] = [look(old, before), look(now, ctx)];
           const ordered = now.type !== 'view';
           q = follow(a, b, p, ordered);
-          if (isMark(e) && ordered) map = mapOf(a.hits, b.hits);
+          if (k === 0 && turns && ordered) map = mapOf(a.hits, b.hits);
         }
-        if (q && isMark(e)) edge = edgeAt(doc, now.id, q, space);
+        if (q && k === 0 && turns) edge = edgeAt(doc, now.id, q, space);
         if (q) to.set(k, q); else { delete links[k]; gone = true; }
       }
-      if (gone) lost.push(isMark(e) ? 'finish' : 'leader');
-      const next = isMark(e) && (to.size || edge) ? turned(placed(e, to), edge, map) : to.size ? placed(e, to) : e;
+      if (gone) lost.push(noteKind(e));
+      const next = turns && (to.size || edge) ? turned(placed(e, to), edge, map) : to.size ? placed(e, to) : e;
       const sameLinks = JSON.stringify(links) === JSON.stringify(e.links);
       if (next !== e || !sameLinks) tx.replace(sameLinks ? next : withLinks(next, links));
     }
@@ -248,7 +253,7 @@ export function followLeader(e: LeaderEnt, view: EntityId, old: ViewState, now: 
     if (host !== view || !p) continue;
     const q = shift ? apply(shift, p) : follow(a!, b!, p, false);
     if (q) to.set(Number(key), q); else lost = true;
-    if (q && b && isMark(e)) edge = directionAt(b.curves, q, near(q) * 10);
+    if (q && b && key === '0' && normalOf(e) !== undefined) edge = directionAt(b.curves, q, near(q) * 10);
   }
   return { dim: to.size && !lost ? turned(placed(e, to), edge, null) : e, lost };
 }

@@ -5,6 +5,7 @@ import { boxOf, isEmpty } from '../geometry/bbox';
 import { STACK, dimShape, dimValue, nominal } from '../document/dimension';
 import { tolRuns } from '../document/tolerance';
 import { isMark } from '../document/finish';
+import { isDatum, isFrame } from '../document/gtol';
 import { leaderShape, leaderSide } from '../document/leader';
 import type { Drawing } from '../document/document';
 import { type Context, explode } from '../document/entity';
@@ -110,7 +111,8 @@ class Writer {
     const collect = (list: Iterable<Entity>, ctx: Context) => {
       for (const e of list) {
         if (e.type === 'parts') { this.markBlock(e, e.p, 'WYKAZ', ctx); continue; }
-        if (isMark(e)) { this.markBlock(e, e.tips[0]!, 'CHROPOWATOSC', ctx); continue; }
+        const symbol = isMark(e) ? 'CHROPOWATOSC' : isFrame(e) ? 'RAMKA' : isDatum(e) ? 'BAZA' : null;
+        if (symbol) { const s = e as LeaderEnt; this.markBlock(s, s.tips[0]!, symbol, ctx); continue; }
         if (e.type !== 'dim') continue;
         const name = `*D${n++}`;
         this.dimNames.set(e, name);
@@ -180,10 +182,11 @@ class Writer {
     this.markData({ cols, rows, up, dock, size });
   }
 
-  private finish(e: LeaderEnt, owner: string): void {
-    const { id, layer, color, linetype, weight, tips, at, text, end, side, size, finish } = e;
+  /** Znak chropowatości, ramka tolerancji albo baza. */
+  private symbol(e: LeaderEnt, owner: string): void {
+    const { id, layer, color, linetype, weight, tips, at, text, end, side, size, look, finish, frame, datum } = e;
     this.entity({ id, layer, color, linetype, weight, type: 'insert', block: this.markNames.get(e)!, p: tips[0]!, sx: 1, sy: 1, rot: 0 }, owner);
-    this.markData({ tips, at, text, end, side, size, finish });
+    this.markData({ tips, at, text, end, side, size, look, finish, frame, datum });
   }
 
   /** Treść, po której nasz import odtworzy obiekt z bloku. */
@@ -475,7 +478,7 @@ class Writer {
         this.g(90, e.pts.length); this.g(70, e.closed ? 1 : 0); if (!e.pts.some((p) => p.wide)) this.real(43, 0);
         for (const p of e.pts) { this.real(10, p.x); this.real(20, p.y); if (p.wide) { this.real(40, p.wide[0]); this.real(41, p.wide[1]); } if (p.bulge) this.real(42, p.bulge); }
         return;
-      case 'leader': if (isMark(e)) this.finish(e, owner); else this.leader(e, owner, space); return;
+      case 'leader': if (this.markNames.has(e)) this.symbol(e, owner); else this.leader(e, owner, space); return;
       case 'parts': this.parts(e, owner); return;
       case 'text': {
         const lines = e.text.split('\n');

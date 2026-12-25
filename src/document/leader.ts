@@ -1,6 +1,7 @@
 import { type Curve, arc, seg } from '../geometry/curves';
 import { type Vec, TAU, add, dist, mul, norm, perp, polar, sub, v } from '../geometry/vec';
 import { finishShape } from './finish';
+import { datumShape, frameShape } from './gtol';
 import { LINE_SPACING, type TextGeom, textBox, textWidth } from './strokeFont';
 import { type LeaderEnt, type Settings, paperUnit } from './types';
 
@@ -12,6 +13,8 @@ export const leaderSide = (e: Pick<LeaderEnt, 'tips' | 'at' | 'side'>): 1 | -1 =
 
 export function leaderShape(e: LeaderEnt, s: Settings): LeaderShape {
   if (e.look === 'finish' && e.finish) return finishShape({ ...e, finish: e.finish }, s);
+  if (e.look === 'frame' && e.frame) return frameShape({ ...e, frame: e.frame }, s);
+  if (e.look === 'datum' && e.datum) return datumShape({ ...e, datum: e.datum }, s);
   const u = paperUnit(s) * (e.size ?? 1);
   const h = s.dimText * u;
   const size = s.dimArrow * u;

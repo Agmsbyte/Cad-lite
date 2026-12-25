@@ -1,6 +1,7 @@
 import { type BlockDef, DEFAULT_LAYER, DEFAULT_SETTINGS, type Entity, type Layer, type Linetype, type Settings, type Shape, type Sheet, type EntityId, type Projection, type ViewEnt, type Picture } from '../document/types';
 import { settled } from '../document/blockEdit';
 import { LOOKS } from '../document/looks';
+import { GEO } from '../document/gtol';
 import { isFit } from '../document/tolerance';
 import type { Drawing } from '../document/document';
 
@@ -8,9 +9,9 @@ import type { Drawing } from '../document/document';
 export const MAGIC = 'cad-lite';
 /** Program nazywał się wcześniej Kreska; jego pliki mają tę samą budowę i nadal się otwierają. */
 const OLD_MAGIC = 'kreska';
-export const VERSION = 8;
+export const VERSION = 9;
 /** Rysunek bez nowszych obiektów zapisuje się w starszej wersji, żeby otwierał się też w starszym programie. */
-const [FLAT_VERSION, SOLID_VERSION, VIEW_VERSION, PICTURE_VERSION, NOTE_VERSION, PARTS_VERSION] = [2, 3, 4, 5, 6, 7];
+const [FLAT_VERSION, SOLID_VERSION, VIEW_VERSION, PICTURE_VERSION, NOTE_VERSION, PARTS_VERSION, FINISH_VERSION] = [2, 3, 4, 5, 6, 7, 8];
 export const EXTENSION = '.cadlite';
 
 export interface DrawingData { settings: Settings; layers: Layer[]; blocks: BlockDef[]; entities: Entity[]; layouts: Sheet[]; linetypes: Linetype[]; projections?: [EntityId, Projection, true?][] }
@@ -32,6 +33,8 @@ const migrations: Record<number, (raw: Raw) => Raw> = {
   6: (raw) => raw,
   // Wersja 8 dodała tolerancje wymiarów i znaki chropowatości.
   7: (raw) => raw,
+  // Wersja 9 dodała ramki tolerancji geometrycznych i bazy.
+  8: (raw) => raw,
 };
 
 export function snapshot(doc: Drawing): DrawingData {
@@ -66,7 +69,7 @@ export function save(doc: Drawing): string {
   };
   const any = (test: (e: Entity) => boolean) => [data.entities, ...data.blocks.map((b) => b.entities), ...(data.layouts ?? []).map((l) => l.entities)].some((l) => l.some(test));
   const has = (type: Entity['type']) => any((e) => e.type === type);
-  const version = any((e) => (e.type === 'dim' && !!e.tol) || (e.type === 'leader' && e.look === 'finish')) ? VERSION : has('parts') ? PARTS_VERSION : has('leader') ? NOTE_VERSION : pictures.size ? PICTURE_VERSION : data.projections ? VIEW_VERSION : shapes.size ? SOLID_VERSION : FLAT_VERSION;
+  const version = any((e) => e.type === 'leader' && (e.look === 'frame' || e.look === 'datum')) ? VERSION : any((e) => (e.type === 'dim' && !!e.tol) || (e.type === 'leader' && e.look === 'finish')) ? FINISH_VERSION : has('parts') ? PARTS_VERSION : has('leader') ? NOTE_VERSION : pictures.size ? PICTURE_VERSION : data.projections ? VIEW_VERSION : shapes.size ? SOLID_VERSION : FLAT_VERSION;
   return JSON.stringify({
     format: MAGIC, version, ...(shapes.size || pictures.size ? packed : data),
     ...(shapes.size && { shapes: [...shapes.keys()] }), ...(pictures.size && { pictures: [...pictures.keys()] }),
@@ -141,13 +144,17 @@ const isPicture = (x: unknown): x is Picture => {
 };
 
 const isFinish = (x: unknown): boolean => { const f = x as Raw; return !!f && typeof f === 'object' && ['any', 'cut', 'keep'].includes(f['kind'] as string) && (f['n'] === undefined || num(f['n'])) && (f['method'] === undefined || typeof f['method'] === 'string') && ['all', 'dock'].every((k) => f[k] === undefined || f[k] === true); };
+const isTurn = (x: unknown): boolean => { const f = x as Raw; return !!f && typeof f === 'object' && (f['n'] === undefined || num(f['n'])); };
+const isFrameData = (x: unknown): boolean => isTurn(x) && Array.isArray((x as Raw)['rows']) && ((x as Raw)['rows'] as Raw[]).length > 0
+  && ((x as Raw)['rows'] as Raw[]).every((r) => !!r && Object.hasOwn(GEO, r['kind'] as string) && typeof r['value'] === 'string' && Array.isArray(r['refs']) && r['refs'].every((c) => typeof c === 'string'));
 const isTol = (x: unknown): boolean => { const t = x as Raw; return !!t && (t['t'] === 'fit' ? typeof t['code'] === 'string' && isFit(t['code']) : t['t'] === 'sym' ? num(t['v']) && (t['v'] as number) > 0 : (t['t'] === 'dev' || t['t'] === 'lim') && num(t['up']) && num(t['low'])); };
 
 /** Wymagane pola każdego typu. Plik z zewnątrz nie może wprowadzić do modelu NaN ani braków. */
 const SHAPE: Record<Entity['type'], (e: Raw) => boolean> = {
   image: (e) => !!e['picture'] && typeof e['picture'] === 'object' && isVec(e['p']) && isVec(e['u']) && isVec(e['v']) && (e['fade'] === undefined || (num(e['fade']) && (e['fade'] as number) >= 0 && (e['fade'] as number) < 1)),
   leader: (e) => Array.isArray(e['tips']) && e['tips'].length > 0 && e['tips'].every(isVec) && isVec(e['at']) && typeof e['text'] === 'string'
-    && ['dot', 'none', undefined].includes(e['end'] as string) && ['side', 'circle', 'finish', undefined].includes(e['look'] as string) && (e['look'] === 'finish') === isFinish(e['finish']) && ['left', 'right', undefined].includes(e['side'] as string) && (e['size'] === undefined || (num(e['size']) && (e['size'] as number) > 0))
+    && ['dot', 'none', undefined].includes(e['end'] as string) && ['side', 'circle', 'finish', 'frame', 'datum', undefined].includes(e['look'] as string) && (e['look'] === 'finish') === isFinish(e['finish'])
+    && (e['look'] === 'frame') === isFrameData(e['frame']) && (e['look'] === 'datum') === (!!e['datum'] && isTurn(e['datum'])) && ['left', 'right', undefined].includes(e['side'] as string) && (e['size'] === undefined || (num(e['size']) && (e['size'] as number) > 0))
     && (e['links'] === undefined || (!!e['links'] && typeof e['links'] === 'object' && Object.entries(e['links']).every(([k, id]) => /^\d+$/.test(k) && num(id)))),
   parts: (e) => isVec(e['p']) && typeof e['up'] === 'boolean' && (e['dock'] === undefined || e['dock'] === true) && (e['size'] === undefined || (num(e['size']) && (e['size'] as number) > 0))
     && Array.isArray(e['cols']) && e['cols'].length > 2 && e['cols'].every((c: Raw) => !!c && typeof c['title'] === 'string' && num(c['w']) && (c['w'] as number) > 3 && (c['ha'] === undefined || c['ha'] === 'center'))

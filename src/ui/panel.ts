@@ -4,6 +4,7 @@ import { TOL_HELP, fitLimits, formatTol, pair, parseTol } from '../document/tole
 import { insertable } from '../document/blockEdit';
 import { linked } from '../document/dimLinks';
 import { finishText, isMark, stands, undocked } from '../document/finish';
+import { GEO, isDatum, isFrame, withNormal } from '../document/gtol';
 import { linkedLeader } from '../document/leaderLinks';
 import { dockPoint } from '../document/parts';
 import { attached } from '../document/hatch';
@@ -23,7 +24,7 @@ import { HATCHES, LINETYPES, WEIGHTS } from '../render/patterns';
 import { $, h, icon } from './dom';
 import { ICONS } from './icons';
 
-const typeName = (e: Entity): string => (isMark(e) ? 'Znak chropowatości' : TYPE_NAMES[e.type]);
+const typeName = (e: Entity): string => (isMark(e) ? 'Znak chropowatości' : isFrame(e) ? 'Ramka tolerancji' : isDatum(e) ? 'Baza' : TYPE_NAMES[e.type]);
 const TYPE_NAMES: Record<Entity['type'], string> = {
   solid: 'Bryła', line: 'Linia', polyline: 'Polilinia', circle: 'Okrąg', arc: 'Łuk', ellipse: 'Elipsa', point: 'Punkt',
   text: 'Tekst', hatch: 'Kreskowanie', dim: 'Wymiar', insert: 'Wstawienie bloku', viewport: 'Rzut modelu', view: 'Rzut brył', image: 'Obraz', leader: 'Odnośnik', parts: 'Wykaz części',
@@ -40,6 +41,7 @@ export interface PanelHost {
   plot(): void;
   removeSheet(id: number): void;
   copySheet(id: number): void;
+  editFrame(e: LeaderEnt): void;
   editParts(e: PartsEnt): void;
   /** Otwiera wybór pliku, który zastąpi ten obraz. */
   pickPicture(e: ImageEnt): void;
@@ -198,7 +200,7 @@ export class Panel {
         ...(e.dock ? [] : [...xy('p-p', 'Róg', e.p, (p) => put({ ...e, p })), ...this.choice('p-up', 'Wiersze', e.up ? 'up' : 'down', [['up', 'W górę, nagłówek na dole'], ['down', 'W dół, nagłówek na górze']], (s) => put({ ...e, up: s === 'up' }))]),
         ...this.number('p-size', 'Wielkość', e.size ?? 1, (n) => { const { size: _, ...rest } = e; if (n > 0) put(n === 1 ? rest : { ...rest, size: n }); }, { min: 0 }),
       ];
-      case 'leader': if (isMark(e)) return this.surface(e, put); return [
+      case 'leader': if (isMark(e)) return this.surface(e, put); if (isFrame(e) || isDatum(e)) return this.geometric(e, put); return [
         ...text('p-text', e.look === 'circle' ? 'Numer' : 'Opis', e.text, (s) => s.trim() && put({ ...e, text: s.trim() })),
         ...this.choice('p-look', 'Wygląd', e.look ?? '', [['', 'Tekst nad półką'], ['side', 'Tekst obok linii'], ['circle', 'Numer w kółku']], (s) => { const { look: _, ...rest } = e; put(s ? { ...rest, look: s as 'side' | 'circle' } : rest); }),
         ...this.choice('p-end', 'Koniec linii', e.end ?? '', [['', 'Strzałka'], ['dot', 'Kropka'], ['none', 'Bez znaku']], (s) => { const { end: _, ...rest } = e; put(s ? { ...rest, end: s as 'dot' | 'none' } : rest); }),
@@ -359,6 +361,28 @@ export class Panel {
         ...this.choice('s-comma', 'Separator', s.comma ? ',' : '.', [[',', 'przecinek: 12,5'], ['.', 'kropka: 12.5']], (v) => set({ comma: v === ',' })),
       ),
       h('p', {}, 'Skala opisu ustala wielkość wymiarów i wzorów linii. Wybierz tę, w której wydrukujesz rysunek.'));
+  }
+
+  /** Ramka tolerancji albo baza. */
+  private geometric(e: LeaderEnt, put: (e: Entity) => void): Node[] {
+    const row = (label: string, text: string): Node[] => [h('label', {}, label), h('output', {}, text)];
+    const letter = h('input', { id: 'p-text', value: e.text, autocomplete: 'off', onchange: () => {
+      const t = letter.value.trim().toUpperCase();
+      if (/^[A-Z]{1,2}\d?$/.test(t)) { put({ ...e, text: t }); return; }
+      letter.value = e.text; this.say('Baza to jedna lub dwie wielkie litery, np. A');
+    } });
+    return [
+      ...(isFrame(e) ? [
+        ...e.frame.rows.flatMap((r) => row(GEO[r.kind].label, [r.value, ...r.refs].join('  '))),
+        h('button', { type: 'button', class: 'btn main wide', disabled: !this.doc.isEditable(e), onclick: () => this.host.editFrame(e) }, 'Edytuj ramkę'),
+      ] : [h('label', { htmlFor: 'p-text' }, 'Litera'), letter]),
+      ...this.number('p-size', 'Wielkość', e.size ?? 1, (n) => { const { size: _, ...rest } = e; if (n > 0) put(n === 1 ? rest : { ...rest, size: n }); }, { min: 0 }),
+      ...row('Powiązanie', e.links ? 'podąża za obiektem' : 'brak'),
+      h('div', { class: 'buttons wide' },
+        ...(isDatum(e) ? [h('button', { type: 'button', class: 'btn', onclick: () => put(withNormal(e, (e.datum.n ?? Math.PI / 2) + Math.PI)) }, 'Druga strona')] : [h('button', { type: 'button', class: 'btn', onclick: () => this.cad.run('LEADERADD') }, 'Dodaj strzałkę')]),
+        e.links ? h('button', { type: 'button', class: 'btn', title: 'Przestanie podążać za obiektem', onclick: () => { const { links: _, ...rest } = e; put(rest); } }, 'Odłącz')
+          : h('button', { type: 'button', class: 'btn', onclick: () => { const next = linkedLeader(this.doc, e); if (next === e) this.say('W tym miejscu nie ma obiektu'); else put(next); } }, 'Powiąż z obiektem')),
+    ];
   }
 
   private surface(e: LeaderEnt & { finish: Finish }, put: (e: Entity) => void): Node[] {

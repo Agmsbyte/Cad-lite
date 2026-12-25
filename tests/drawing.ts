@@ -1,7 +1,8 @@
 import { Drawing } from '../src/document/document';
 import { sampleDrawing } from '../src/document/sample';
+import { GEO } from '../src/document/gtol';
 import { PARTS_COLS } from '../src/document/parts';
-import { DEFAULT_LAYER, type DimTol, type Draft } from '../src/document/types';
+import { DEFAULT_LAYER, type DimTol, type Draft, type GeoKind } from '../src/document/types';
 import { TAU, v } from '../src/geometry/vec';
 import { addLayout, viewportDraft, viewportsOf } from '../src/document/layout';
 
@@ -24,6 +25,8 @@ export function fullDrawing(): Drawing {
     ]),
     ...([Math.PI / 2, Math.PI, 0, -Math.PI / 2] as const).flatMap((n, i): Draft[] => (['cut', 'keep', 'any'] as const).map((kind, k) => ({ type: 'leader', tips: [v(-300 + i * 45, -90 - k * 40)], at: v(-300 + i * 45, -90 - k * 40), text: k ? 'Rz 25' : 'Ra 0,8\nRz 6,3', look: 'finish', finish: { kind, n, ...(k === 1 && { method: 'odlew żeliwny' }) } }))),
     { type: 'leader', tips: [v(-100, -170)], at: v(-100, -170), text: 'Ra 6,3', look: 'finish', finish: { kind: 'cut', n: Math.PI / 2, all: true } }, { type: 'leader', tips: [v(-60, -100)], at: v(-85, -85), text: 'Ra 1,6', look: 'finish', finish: { kind: 'cut', n: Math.PI / 2 } },
+    ...(Object.keys(GEO) as GeoKind[]).map((kind, i): Draft => ({ type: 'leader', tips: [v(-300 + (i % 5) * 60, -260 - Math.floor(i / 5) * 30)], at: v(-300 + (i % 5) * 60, -260 - Math.floor(i / 5) * 30), text: i ? '' : '4×', look: 'frame', frame: { rows: [{ kind, value: GEO[kind].dia ? 'Ø0,05Ⓜ' : '0,05', refs: GEO[kind].refs === 'none' ? [] : ['A', 'BⓂ'] }, ...(i === 9 ? [{ kind: 'flat' as const, value: '0,02', refs: [] }] : [])] } })),
+    { type: 'leader', tips: [v(0, -260)], at: v(40, -240), text: '', look: 'frame', frame: { n: 0, rows: [{ kind: 'square', value: '0,05', refs: ['A'] }] } }, { type: 'leader', tips: [v(0, -300)], at: v(0, -315), text: 'A', look: 'datum', datum: { n: -Math.PI / 2 } },
     { type: 'parts', p: v(-300, 300), up: false, cols: PARTS_COLS, rows: [['1', 'Płyta „żółta” spawana z żebrami usztywniającymi', '2', 'S355', 'PN-EN 10025', ''], ['2', 'Śruba M12×40', '8', '8.8', '', 'ocynk']] },
     { type: 'leader', tips: [v(-100, 200), v(-90, 195)], at: v(-120, 230), text: 'Otwory „Ø14”\nżółte' },
     { type: 'leader', tips: [v(-100, 250)], at: v(-70, 270), text: 'Beton C25/30', look: 'side', end: 'dot' },

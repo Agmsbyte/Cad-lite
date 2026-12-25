@@ -4,6 +4,7 @@ import { box3 } from '../document/solid';
 import { scaling, translation } from '../geometry/mat';
 import { arcFrom3, bulgeOf, pathCurves, pointAt } from '../geometry/curves';
 import { isMark, settle, stands, undocked } from '../document/finish';
+import { isDatum, isFrame, settleDatum } from '../document/gtol';
 import { type Entity, type Settings, type ViewportEnt, paperUnit } from '../document/types';
 
 /** Uchwyt: punkt na obiekcie i przepis, jak zmienia go przeciągnięcie. */
@@ -123,6 +124,13 @@ export function gripsOf(e: Entity, factor = 1, s?: Settings): Grip[] {
       // Drugi uchwyt siedzi w połowie znaku; przeciągnięty na drugą stronę krawędzi przestawia go, a dalej wyprowadza strzałkę.
       return [{ p: tip, shape: 'point', move }, { p: still ? polar(tip, n, 1.4 * s.dimText * paperUnit(s) * (e.size ?? 1)) : e.at, shape: 'point', move: (to) => settle(e, to, polar(v(0, 0), n - Math.PI / 2, 1), s) }];
     }
+    if (isDatum(e)) {
+      const tip = e.tips[0]!;
+      const move = (to: Vec): Entity => ({ ...e, tips: [to], at: add(e.at, sub(to, tip)) });
+      return [{ p: tip, shape: 'point', move }, ...(s ? [{ p: e.at, shape: 'point' as const, move: (to: Vec) => settleDatum(e, to, polar(v(0, 0), (e.datum.n ?? Math.PI / 2) - Math.PI / 2, 1), s) }] : [])];
+    }
+    // Ramka bez strzałki przesuwa się w całości.
+    if (isFrame(e) && e.tips.length === 1 && stands(e)) return [{ p: e.at, shape: 'point', move: (at) => ({ ...e, at, tips: [at] }) }];
     return [
       { p: e.at, shape: 'point', move: (at) => ({ ...e, at }) },
       ...e.tips.map((p, i): Grip => ({ p, shape: 'point', move: (to) => ({ ...e, tips: e.tips.map((q, k) => (k === i ? to : q)) }) })),

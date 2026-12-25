@@ -185,7 +185,10 @@ export function transform(e: Entity, m: Mat): Entity {
     // Wykaz zostaje prosty, a przesunięty ręcznie przestaje się trzymać tabelki.
     case 'parts': { const { dock: _, ...rest } = e; return { ...rest, p: apply(m, e.p), ...(Math.abs(k - 1) > 1e-9 && { size: (e.size ?? 1) * k }) }; }
     // Opis zostaje poziomy i nie zmienia wielkości, tak jak tekst wymiaru.
-    case 'leader': return { ...e, ...(e.finish && { finish: { ...undocked(e.finish), ...(e.finish.n !== undefined && { n: angleOf(applyDir(m, v(Math.cos(e.finish.n), Math.sin(e.finish.n)))) }) } }), tips: e.tips.map((p) => apply(m, p)), at: apply(m, e.at), ...(e.side && applyDir(m, v(1, 0)).x < 0 && { side: e.side === 'left' ? 'right' as const : 'left' as const }) };
+    case 'leader': {
+      const turn = <T extends { readonly n?: number }>(o: T): T => (o.n === undefined ? o : { ...o, n: angleOf(applyDir(m, v(Math.cos(o.n), Math.sin(o.n)))) });
+      return { ...e, ...(e.finish && { finish: turn(undocked(e.finish)) }), ...(e.frame && { frame: turn(e.frame) }), ...(e.datum && { datum: turn(e.datum) }), tips: e.tips.map((p) => apply(m, p)), at: apply(m, e.at), ...(e.side && applyDir(m, v(1, 0)).x < 0 && { side: e.side === 'left' ? 'right' as const : 'left' as const }) };
+    }
     // Okno rzutu pozostaje proste; skala widoku w nim się nie zmienia.
     case 'viewport': return { ...e, p: apply(m, e.p), w: e.w * k, h: e.h * k };
     case 'solid': return { ...e, m: mul3(lift(m), e.m) };

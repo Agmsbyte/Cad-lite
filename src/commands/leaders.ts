@@ -1,3 +1,4 @@
+import { isDatum } from '../document/gtol';
 import { nextNumber } from '../document/leader';
 import { finishText, isMark, settle } from '../document/finish';
 import { anchorAt, edgeAt, linkedLeader } from '../document/leaderLinks';
@@ -5,12 +6,12 @@ import type { Draft, Finish, LeaderEnt } from '../document/types';
 import { type Vec, dist } from '../geometry/vec';
 import { type CommandContext, type CommandDef, type Script, askEntity, askPoint, askText, needPoint } from '../interaction/command';
 
-type Note = Omit<LeaderEnt, 'id' | 'layer' | 'color' | 'linetype' | 'weight'>;
+export type Note = Omit<LeaderEnt, 'id' | 'layer' | 'color' | 'linetype' | 'weight'>;
 
 const THIN = 0.25;
 
 /** Dodaje odnośnik powiązany z tym, na co wskazuje. */
-function place(ctx: CommandContext, note: Note): void {
+export function place(ctx: CommandContext, note: Note): void {
   // Norma każe rysować odnośniki cienką linią; na grubej grot ginie.
   const thick = ctx.doc.layerOf({ layer: ctx.doc.settings.currentLayer }).weight > THIN;
   const e = ctx.tx.add({ ...note, ...(thick && { weight: THIN }) } as Draft) as LeaderEnt;
@@ -19,7 +20,7 @@ function place(ctx: CommandContext, note: Note): void {
 }
 
 /** Zgodnie z normą linia kończy się strzałką na krawędzi, a kropką wewnątrz pola. */
-const endAt = (ctx: CommandContext, p: Vec): Pick<Note, 'end'> => (anchorAt(ctx.doc, p)?.inside ? { end: 'dot' } : {});
+export const endAt = (ctx: CommandContext, p: Vec): Pick<Note, 'end'> => (anchorAt(ctx.doc, p)?.inside ? { end: 'dot' } : {});
 
 function* describe(ctx: CommandContext): Script {
   const first = yield* askPoint('Miejsce, którego dotyczy opis', { edge: true });
@@ -53,7 +54,7 @@ function* number(ctx: CommandContext): Script {
 }
 
 function* addTips(ctx: CommandContext): Script {
-  const usable = (e: { type: string }): e is LeaderEnt => e.type === 'leader' && !isMark(e);
+  const usable = (e: { type: string }): e is LeaderEnt => e.type === 'leader' && !isMark(e) && !isDatum(e);
   const chosen = ctx.selection.entities.filter(usable);
   let e = chosen.length === 1 ? chosen[0]! : null;
   if (!e) {

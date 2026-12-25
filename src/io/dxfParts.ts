@@ -1,7 +1,8 @@
 import { type PVertex, curvesToPath, seg } from '../geometry/curves';
 import { type Vec, DEG, add, angleOf, cross, dist, mul, norm, perp, sub } from '../geometry/vec';
 import { wrapText } from '../document/strokeFont';
-import type { Draft, HatchLine, Shape } from '../document/types';
+import { GEO, ringed } from '../document/gtol';
+import type { Draft, FrameRow, GeoKind, HatchLine, Shape } from '../document/types';
 import type { Vec3 } from '../geometry/mat3d';
 
 /** Składanie obiektów, które w DXF są listą powtarzających się kodów, a w programie zwykłą geometrią. */
@@ -219,3 +220,24 @@ export function objectAxes(n: { x: number; y: number; z: number }): { ax: Vec; a
   return { ax: { x: ax, y: ay }, ay: { x: y * az - z * ay, y: z * ax - x * az }, n: { x, y } };
 }
 
+/** Znaki czcionki gdt.shx, które nie są symbolami rodzaju tolerancji. */
+const GDT_MARKS: Record<string, string> = { n: 'Ø', m: ringed('M'), l: ringed('L'), s: ringed('S'), p: ringed('P') };
+
+/**
+ * Treść obiektu TOLERANCE: wiersze rozdziela ^J, komórki %%v. Kolejno: symbol, dwie tolerancje i trzy bazy.
+ * rest to wiersze, które ramką nie są, np. wysokość wystającego pola tolerancji.
+ */
+export function toleranceRows(text: string): { rows: FrameRow[]; rest: string[] } {
+  const kinds = new Map((Object.keys(GEO) as GeoKind[]).map((k) => [GEO[k].gdt, k]));
+  const clean = (s: string) => s.replace(/\\F[^;]*;/gi, '').replace(/[{}]/g, '').trim();
+  const rows: FrameRow[] = [];
+  const rest: string[] = [];
+  for (const line of text.split(/\^J/i)) {
+    const [first = '', ...cells] = line.split(/%%v/i);
+    const kind = kinds.get((/\\Fgdt[^;]*;\s*([a-z])/i.exec(first)?.[1] ?? '').toLowerCase());
+    const [value = '', ...refs] = cells.map((c) => clean(c.replace(/\\Fgdt[^;]*;\s*([a-z])/gi, (_, l: string) => GDT_MARKS[l.toLowerCase()] ?? '')));
+    if (kind && (value || refs.some(Boolean))) rows.push({ kind, value, refs: refs.filter(Boolean) });
+    else { const t = clean(line.replace(/%%v/gi, ' ')).replace(/\s+/g, ' '); if (t) rest.push(t); }
+  }
+  return { rows, rest };
+}

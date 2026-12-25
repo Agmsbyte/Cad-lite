@@ -1,12 +1,12 @@
 import { type Curve, type Path, type PVertex, arc, curvesToPath, flatten, seg } from '../geometry/curves';
-import { type Mat, apply, compose, det, scaling, translation } from '../geometry/mat';
+import { type Mat, apply, compose, det, rotation, scaling, translation } from '../geometry/mat';
 import { I3, type Vec3 } from '../geometry/mat3d';
 import { clipSegment } from '../geometry/clip';
 import { boxOf, emptyBox, inflate, isEmpty, union } from '../geometry/bbox';
 import { dimLabel, formatNumber } from '../document/dimension';
 import { isFit, parseTol } from '../document/tolerance';
 import { type Vec, DEG, TAU, add, angleOf, dist, len, mid, mul, norm, normAngle, polar, projectT, lerp, sub } from '../geometry/vec';
-import { type Context, boundsOf, curvesOf, ellipsePoints, strip, transform } from '../document/entity';
+import { type Context, boundsOf, curveToDraft, curvesOf, ellipsePoints, strip, transform } from '../document/entity';
 import { undocked } from '../document/finish';
 import { leaderShape, leaderSide } from '../document/leader';
 import { partsShape } from '../document/parts';
@@ -16,7 +16,7 @@ import {
 } from '../document/types';
 import { HATCHES, LINETYPES, WEIGHTS } from '../render/patterns';
 import { aciToColor } from './aci';
-import { type LeaderParts, type Tag, arrowhead, faceEdges, flatDraft, gridFaces, hatchPattern, meshGrid, meshShapes, multileader, multiline, objectAxes, toNum } from './dxfParts';
+import { type LeaderParts, type Tag, arrowhead, faceEdges, flatDraft, gridFaces, hatchPattern, meshGrid, meshShapes, multileader, multiline, objectAxes, toNum, toleranceRows } from './dxfParts';
 import { APP, FRAME_MARK, LEADER_MARK, LEADER_PART, NO_PLOT, OLD_APP, PARTS_MARK } from './dxfWrite';
 import { Drawing } from '../document/document';
 import { layoutFrame } from '../document/layout';
@@ -409,6 +409,7 @@ class Reader {
         if (isEntity(e)) {
           target.push(e);
           made.push(e.id);
+          if (this.pendingFrame && e.type === 'leader') { this.frameHeights.set(e.id, this.pendingFrame); this.pendingFrame = 0; }
           if (r.str(1001)?.trim() === APP && r.str(1000)?.trim() === FRAME_MARK) this.frames.add(e);
           if (e.type === 'insert' && r.str(1001)?.trim() === APP && r.str(1000)?.trim() === PARTS_MARK) this.partsData.set(e.id, r.tags.filter((t) => t.code === 1000).slice(1).map((t) => t.value.trim().slice(1, -1)).join(''));
           if (r.str(1001)?.trim() === APP && r.str(1000)?.trim() === LEADER_PART) this.leaderBits.set(e.id, (r.str(1005) ?? '').trim().toUpperCase());
@@ -642,6 +643,7 @@ class Reader {
         this.leaderParts(r, pts, st.scale * st.arrow);
         return [{ type: 'polyline', pts, closed: false }, ...(r.num(71, 1) ? arrowhead(pts[0]!, pts[1]!, st.scale * st.arrow) : [])];
       }
+      case 'TOLERANCE': return this.tolerance(r);
       case 'MULTILEADER': case 'MLEADER': {
         const { drafts, parts } = multileader(r.tags, plainMText);
         if (parts && drafts.length) this.pendingLeader = { ...parts, note: null, own: null };
@@ -656,13 +658,35 @@ class Reader {
     }
   }
 
+  /** Ramka tolerancji: punkt wstawienia to środek lewego boku pierwszego wiersza. */
+  private tolerance(r: Rec): Draft[] {
+    const { rows, rest } = toleranceRows(decode(r.str(1) ?? ''));
+    const p = r.pt(10);
+    const st = this.dimNumbers(r);
+    const h = st.scale * st.text;
+    const turn = r.has(11) ? angleOf(r.pt(11)) : 0;
+    const below = rest.map((text, i): Draft => ({ type: 'text', p: { x: p.x, y: p.y - h * (rows.length ? 2 * rows.length + 0.4 + i * 1.6 : 0.5 + i * 1.6) }, text, h, rot: 0, ha: 'left', va: 'base' }));
+    const frame = { type: 'leader', tips: [p], at: p, text: '', look: 'frame', frame: { rows } } as const;
+    if (!turn) { if (rows.length) this.pendingFrame = h; return [...(rows.length ? [frame] : []), ...below]; }
+    // Ramka w programie jest zawsze pozioma, więc obrócona wraca jako linie i teksty.
+    const shape = rows.length ? leaderShape({ ...frame, id: 0, layer: '', color: null, linetype: null, weight: null }, { ...DEFAULT_SETTINGS, dimText: h, dimArrow: h }) : null;
+    const m = compose(translation(p), compose(rotation(turn), translation({ x: -p.x, y: -p.y })));
+    const drafts: Draft[] = [...(shape ? [...shape.curves.map(curveToDraft), ...shape.fills.map((pts): Draft => ({ type: 'hatch', loops: [{ pts, closed: true }], pattern: 'SOLID', scale: 1, angle: 0 })), ...shape.extra!] : []), ...below];
+    return drafts.map((d) => strip(transform({ ...d, id: 0 } as Entity, m)));
+  }
+  private pendingFrame = 0;
+  /** Wysokość pisma w ramkach, z której po wczytaniu stylu całego rysunku wychodzi ich wielkość. */
+  private readonly frameHeights = new Map<EntityId, number>();
+
   /** Treść wykazów części i znaków chropowatości zapisana przy wstawieniach ich bloków. */
   private readonly partsData = new Map<EntityId, string>();
 
   /** Blok wykazu albo znaku wraca jako taki obiekt, o ile nikt nie zmienił go w innym programie. */
   private parts(list: Entity[], settings: Settings): Entity[] {
-    if (!this.partsData.size) return list;
+    if (!this.partsData.size && !this.frameHeights.size) return list;
     return list.map((e) => {
+      const height = this.frameHeights.get(e.id);
+      if (height && e.type === 'leader') { const size = round(height / (paperUnit(settings) * settings.dimText)); return Math.abs(size - 1) > 0.01 ? { ...e, size } : e; }
       const data = e.type === 'insert' ? this.partsData.get(e.id) : undefined;
       if (e.type !== 'insert' || !data || e.sx !== 1 || e.sy !== 1 || e.rot) return e;
       let raw: Partial<PartsEnt> & Partial<LeaderEnt>;
@@ -670,16 +694,16 @@ class Reader {
       const { id, layer, color, linetype, weight, p } = e;
       const words = (texts: Iterable<string>) => [...texts].map((t) => t.replace(/\s+/g, ' ')).sort().join('|');
       const seen = words((this.blocks.get(e.block)?.entities ?? []).flatMap((x) => (x.type === 'text' ? [x.text] : [])));
-      if (raw.finish) {
-        const { tips, at, text, end, side, size, finish } = raw;
-        const mark = { id, layer, color, linetype, weight, type: 'leader', tips, at, text, look: 'finish', finish, ...(end && { end }), ...(side && { side }), ...(size && { size }) } as LeaderEnt;
+      if (raw.finish || raw.frame || raw.datum) {
+        const { tips, at, text, end, side, size, finish, frame, datum } = raw;
+        const mark = { id, layer, color, linetype, weight, type: 'leader', tips, at, text, look: finish ? 'finish' : frame ? 'frame' : 'datum', ...(finish && { finish }), ...(frame && { frame }), ...(datum && { datum }), ...(end && { end }), ...(side && { side }), ...(size && { size }) } as LeaderEnt;
         if (!isEntity(mark)) return e;
         const shape = leaderShape(mark, settings);
         if (seen !== words([...(shape.text ? [shape.text] : []), ...(shape.extra ?? [])].map((t) => t.text))) return e;
         this.partsBlocks.add(e.block);
         // Wstawienie mogło zostać przesunięte w innym programie.
         const d = sub(p, mark.tips[0]!);
-        return len(d) < 1e-9 ? mark : { ...mark, tips: mark.tips.map((q) => add(q, d)), at: add(mark.at, d), finish: undocked(mark.finish!) };
+        return len(d) < 1e-9 ? mark : { ...mark, tips: mark.tips.map((q) => add(q, d)), at: add(mark.at, d), ...(mark.finish && { finish: undocked(mark.finish) }) };
       }
       const next = { id, layer, color, linetype, weight, type: 'parts', p, cols: raw.cols, rows: raw.rows, up: raw.up, ...(raw.dock && { dock: true }), ...(raw.size && { size: raw.size }) } as PartsEnt;
       if (!isEntity(next)) return e;

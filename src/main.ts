@@ -1,7 +1,7 @@
 import { COMMANDS } from './commands';
 import { copyToClipboard } from './commands/modify';
 import { SCALES, addLayout, duplicateLayout, paperName, scaleLabel } from './document/layout';
-import { MODEL, type PartsEnt, type Picture } from './document/types';
+import { type LeaderEnt, MODEL, type PartsEnt, type Picture } from './document/types';
 import { DRAW } from './commands/draw';
 import { MODIFY, VIEW } from './commands/modify';
 import { blockProblem, endBlockEdit } from './document/blockEdit';
@@ -24,6 +24,9 @@ import { unzip, zip } from './io/zip';
 import { IMAGES, holdPictures } from './commands/images';
 import { LEADERS } from './commands/leaders';
 import { TOLERANCES } from './commands/tolerance';
+import { GTOL, holdFrame } from './commands/gtol';
+import { isFrame } from './document/gtol';
+import { openFrame } from './ui/gtolDialog';
 import { PARTS } from './commands/parts';
 import { UNDERLAYS, holdUnderlay } from './commands/underlay';
 import { baseName, fillPictures, missingPictures, swapPicture, withPictures } from './document/pictures';
@@ -86,7 +89,7 @@ const panel = new Panel(doc, view, selection, cad, (m) => toast(m), {
   adjust: (id) => canvas.beginAdjust(id),
   fit,
   plot: () => void actions['plot']!(),
-  removeSheet, copySheet, editParts,
+  removeSheet, copySheet, editParts, editFrame,
   pickPicture: (e) => { swap = e.picture; $('image-input').click(); },
 });
 
@@ -351,6 +354,7 @@ const actions: Record<string, () => void | Promise<void>> = {
   image: () => { swap = null; $('image-input').click(); },
   pdf: () => $('pdf-input').click(),
   // Okno otwiera się dopiero po zamknięciu transakcji komendy, bo samo zapisuje osobny krok.
+  gtol: () => queueMicrotask(() => openFrame(doc, null, (rows, note) => { holdFrame({ rows, note }); run('GTOL'); })),
   parts: () => queueMicrotask(() => { const [e] = selection.entities; if (e?.type === 'parts') editParts(e); }),
   save: () => settleBlock(() => void saveDrawing()),
   dxf: () => settleBlock(async () => { await views.ready(); const list = dxfPackage(doc, title()); const saved = list.length > 1 ? await saveFile(`${title()}.zip`, zip(list)) : await saveFile(`${title()}.dxf`, list[0]!.data); const m = list.length > 1 && saved.startsWith('Zapisano') ? `${saved}: DXF i obrazy (${list.length - 1})` : saved; toast(placedSolids(doc).length ? `${m}. Bryły są w nim siatkami; dokładny kształt zapisuje STEP` : m); }),
@@ -377,7 +381,7 @@ function openHelp(): void {
       table('Jak podawać punkty', [['10,20', 'współrzędne X,Y'], ['@30,0', 'przesunięcie od ostatniego punktu'], ['@50<45', 'długość i kąt'], ['50', 'długość w kierunku kursora'], ['Enter, spacja', 'zatwierdza albo powtarza ostatnią komendę'], ['Esc', 'przerywa'], ["'ZOOM", 'uruchamia widok w trakcie innej komendy']]),
       table('Mysz i dotyk', [['Kółko', 'powiększa w miejscu kursora'], ['Środkowy przycisk', 'przesuwa kartkę'], ['Prawy przycisk', 'działa jak Enter'], ['Okno w prawo', 'zaznacza obiekty w całości w środku'], ['Okno w lewo', 'zaznacza także przecięte'], ['Dwuklik', 'otwiera blok, tekst albo widok w rzucie'], ['Dwa palce', 'przesuwają i powiększają']]),
       table('Klawisze', [['F3', 'przyciąganie do obiektów'], ['F7', 'siatka'], ['F8', 'ortho'], ['F9', 'skok do siatki'], ['F10', 'śledzenie biegunowe'], ['Ctrl+Z, Ctrl+Y', 'cofnij, ponów'], ['Ctrl+C, Ctrl+V', 'kopiuj, wklej'], ['Ctrl+A', 'zaznacz wszystko'], ['Delete', 'usuń zaznaczone']]),
-      table('Rysowanie', list(DRAW)), table('Opis rysunku', list([...TOLERANCES, ...LEADERS, ...PARTS])), table('Obrazy i podkłady', list([...IMAGES, ...UNDERLAYS])), table('Zmiany', list(MODIFY)), table('Bryły 3D', list([...SOLIDS, ...VIEWS])), table('Widok i pliki', list([...VIEW, ...SPACE]))),
+      table('Rysowanie', list(DRAW)), table('Opis rysunku', list([...TOLERANCES, ...GTOL, ...LEADERS, ...PARTS])), table('Obrazy i podkłady', list([...IMAGES, ...UNDERLAYS])), table('Zmiany', list(MODIFY)), table('Bryły 3D', list([...SOLIDS, ...VIEWS])), table('Widok i pliki', list([...VIEW, ...SPACE]))),
     h('div', { class: 'foot' },
       h('button', { type: 'button', class: 'btn', onclick: () => { box.close(); void actions['sample']!(); } }, 'Otwórz rysunek przykładowy'),
       h('button', { type: 'button', class: 'btn main', onclick: () => box.close() }, 'Zamknij')));
@@ -501,7 +505,7 @@ function run(name: string): void {
 
 const GROUPS: [string, string[]][] = [
   ['Rysuj', ['LINE', 'PLINE', 'CIRCLE', 'ARC', 'RECTANG', 'POLYGON', 'ELLIPSE', 'POINT', 'HATCH', 'TEXT']],
-  ['Wymiaruj', ['DIMLINEAR', 'DIMALIGNED', 'DIMRADIUS', 'DIMDIAMETER', 'DIMANGULAR', 'DIMTOL']],
+  ['Wymiaruj', ['DIMLINEAR', 'DIMALIGNED', 'DIMRADIUS', 'DIMDIAMETER', 'DIMANGULAR', 'DIMTOL', 'GTOL', 'DATUM']],
   ['Opisz', ['LEADER', 'LEADERADD', 'SURFACE', 'BALLOON', 'PARTSLIST']],
   ['Zmień', ['MOVE', 'COPY', 'ROTATE', 'SCALE', 'MIRROR', 'TRIM', 'EXTEND', 'OFFSET', 'FILLET', 'CHAMFER', 'ARRAY', 'JOIN', 'EXPLODE', 'ERASE']],
   ['Bryły', ['EXTRUDE', 'REVOLVE', 'BOX', 'CYLINDER', 'SPHERE', 'UNION', 'SUBTRACT', 'INTERSECT', 'FILLETEDGE', 'CHAMFEREDGE', 'MOVEZ', 'ROTATE3D']],
@@ -553,7 +557,13 @@ function editParts(e: PartsEnt): void {
   $('parts').addEventListener('close', () => selection.clear(), { once: true });
   openParts(doc, e, toast, (csv) => void saveFile(`${title()} - wykaz.csv`, csv).then(toast));
 }
+function editFrame(e: LeaderEnt): void {
+  if (cad.active) cad.cancel();
+  if (!doc.isEditable(e)) { toast('Warstwa ramki jest zablokowana'); return; }
+  openFrame(doc, e, (rows, text) => doc.transact('Ramka tolerancji', (tx) => tx.modify(e.id, (x) => (isFrame(x) ? { ...x, text, frame: { ...x.frame, rows } } : x))));
+}
 canvas.onEdit = (e) => {
+  if (isFrame(e)) { editFrame(e); return; }
   if (e.type === 'parts') { editParts(e); return; }
   if (e.type === 'insert') { cad.run('BEDIT'); return; }
   document.body.classList.remove('no-panel'); if (e.type === 'text' || e.type === 'dim' || e.type === 'leader') panel.focusText();

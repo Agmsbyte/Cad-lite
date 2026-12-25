@@ -127,9 +127,13 @@ export interface LeaderEnt extends Common {
   /** Koniec linii: strzałka na krawędzi (brak pola), kropka wewnątrz pola albo sama linia. */
   readonly end?: 'dot' | 'none';
   /** side = tekst obok krótkiej półki, circle = numer pozycji w kółku; brak = tekst nad półką. */
-  readonly look?: 'side' | 'circle' | 'finish';
+  readonly look?: 'side' | 'circle' | 'finish' | 'frame' | 'datum';
   /** Znak chropowatości; jest zawsze i tylko przy look = 'finish'. */
   readonly finish?: Finish;
+  /** Ramka tolerancji geometrycznej, tylko przy look = 'frame'. n to prostopadła do krawędzi, z której wychodzi strzałka. */
+  readonly frame?: { readonly n?: number; readonly rows: readonly FrameRow[] };
+  /** Oznaczenie bazy, tylko przy look = 'datum'; litera jest w polu text. */
+  readonly datum?: { readonly n?: number };
   /** Strona opisu; brak = na zewnątrz od strzałek. */
   readonly side?: 'left' | 'right';
   /** Wielkość względem ustawień rysunku; brak = 1. */
@@ -137,6 +141,10 @@ export interface LeaderEnt extends Common {
   /** Obiekt, za którym idzie strzałka o danym numerze. */
   readonly links?: Readonly<Record<number, EntityId>>;
 }
+
+export type GeoKind = 'straight' | 'flat' | 'round' | 'cylinder' | 'line' | 'surface' | 'parallel' | 'square' | 'angle' | 'position' | 'coaxial' | 'symmetry' | 'runout' | 'total';
+/** Wiersz ramki. value to napis z rysunku, np. „Ø0,05Ⓜ”, a refs to kolejne komórki baz. */
+export interface FrameRow { readonly kind: GeoKind; readonly value: string; readonly refs: readonly string[] }
 
 export interface Finish {
   /** Dowolna obróbka, obróbka z usuwaniem materiału albo bez niego. */
