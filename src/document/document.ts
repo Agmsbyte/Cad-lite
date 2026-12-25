@@ -7,6 +7,7 @@ import { followView, refreshDims } from './dimLinks';
 import { type NoteKind, followLeader, noteKind, refreshLeaders } from './leaderLinks';
 import { refreshDatums } from './datums';
 import { followDetail, refreshDetails } from './detail';
+import { holeUnder } from './holeNotes';
 import { refreshDocked } from './finishDock';
 import { refreshParts } from './parts';
 import { refreshArrangement } from './arrange';
@@ -313,7 +314,10 @@ export class Drawing {
         if (d?.type !== 'dim' && d?.type !== 'leader') continue;
         // Powrót do linii, z których wymiar wyszedł, oddaje go co do bajta.
         const past = this.trail.get(d);
-        const { dim, lost } = past && past.from === now.from && past.mm === now.mm && past.view === e ? { dim: past.dim as DimEnt | LeaderEnt, lost: false } : d.type === 'leader' ? followLeader(d, e.id, old, now) : followView(d, e.id, old, now);
+        const { dim: next, lost } = past && past.from === now.from && past.mm === now.mm && past.view === e ? { dim: past.dim as DimEnt | LeaderEnt, lost: false } : d.type === 'leader' ? followLeader(d, e.id, old, now) : followView(d, e.id, old, now);
+        // Opis otworu liczy się z bryły, więc zmienia się razem z rzutem.
+        const text = next.type === 'leader' && next.hole && !lost ? holeUnder(this, next.tips[0]!, e, 1)?.text : undefined;
+        const dim = next.type === 'leader' && text !== undefined && text !== next.text ? { ...next, text } : next;
         if (lost) stuck.push(d.type === 'leader' ? noteKind(d) : d.type);
         if (dim === d) continue;
         if (!past || past.dim !== dim) this.trail.set(dim, { from: old.from, mm: old.mm, view: old.e, dim: d });

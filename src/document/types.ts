@@ -113,6 +113,24 @@ export interface Shape {
   /** Dokładna objętość i pole powierzchni; brak = liczone z siatki. */
   readonly volume?: number;
   readonly area?: number;
+  readonly features?: readonly Feature[];
+}
+/** Gwint: oznaczenie, średnica zewnętrzna i rdzenia, długość od wejścia albo od dna pogłębienia walcowego (null = na całym walcu). */
+export interface Thread { readonly name: string; readonly d: number; readonly core: number; readonly length: number | null }
+/** Otwór albo nagwintowany czop, w układzie i jednostkach kształtu. Bryła jest dokładna, a to mówi, czym są jej walce. */
+export interface Feature {
+  readonly kind: 'hole' | 'stud';
+  /** Środek wejścia i kierunek w głąb. */
+  readonly at: Vec3; readonly dir: Vec3;
+  /** Średnica walca i jego koniec licząc od wejścia; null = na wylot. */
+  readonly d: number; readonly depth: number | null;
+  /** Długość walca otworu na wylot; potrzebna do rysowania gwintu. */
+  readonly reach?: number;
+  /** Gdzie na fazie zaczyna się cienka linia gwintu, licząc od wejścia. */
+  readonly lead?: number;
+  readonly thread?: Thread;
+  /** Pogłębienie walcowe albo stożkowe 90°. */
+  readonly head?: { readonly kind: 'bore' | 'sink'; readonly d: number; readonly depth: number };
 }
 export interface SolidEnt extends Common { readonly type: 'solid'; readonly shape: Shape; readonly m: Mat3D }
 
@@ -130,6 +148,8 @@ export interface LeaderEnt extends Common {
   readonly look?: 'side' | 'circle' | 'finish' | 'frame' | 'datum';
   /** Znak chropowatości; jest zawsze i tylko przy look = 'finish'. */
   readonly finish?: Finish;
+  /** Opis otworu: tekst liczy się z bryły i zmienia razem z nią. */
+  readonly hole?: true;
   /** Ramka tolerancji geometrycznej, tylko przy look = 'frame'. n to prostopadła do krawędzi, z której wychodzi strzałka. */
   readonly frame?: { readonly n?: number; readonly rows: readonly FrameRow[] };
   /** Oznaczenie bazy, tylko przy look = 'datum'; litera jest w polu text. */
@@ -194,6 +214,8 @@ export interface Projection {
   readonly visible: readonly Curve[]; readonly hidden: readonly Curve[]; readonly axes: readonly Curve[];
   /** Przecięte ściany do zakreskowania: obrys, otwory i numer części, od którego zależy kierunek kreskowania. */
   readonly cuts?: readonly { readonly part: number; readonly loops: readonly Path[] }[];
+  /** Cienkie linie gwintów; pole jest tylko wtedy, gdy bryły mają gwinty. */
+  readonly threads?: { readonly visible: readonly Curve[]; readonly hidden: readonly Curve[] };
 }
 
 /** Przekrój: to, co leży bliżej patrzącego niż płaszczyzna przez punkt through, jest odcięte. */

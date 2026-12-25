@@ -5,6 +5,7 @@ import { insertable } from '../document/blockEdit';
 import { linked } from '../document/dimLinks';
 import { finishText, isMark, stands, undocked } from '../document/finish';
 import { GEO, isDatum, isFrame, withNormal } from '../document/gtol';
+import { describeHole, moveFeature } from '../document/features';
 import { linkedLeader } from '../document/leaderLinks';
 import { dockPoint } from '../document/parts';
 import { attached } from '../document/hatch';
@@ -16,7 +17,7 @@ import { PAPERS, SCALES, fitModel, paperName, resizeLayout, scaleLabel } from '.
 import { measure, transform } from '../document/entity';
 import { baseName } from '../document/pictures';
 import type { View } from '../interaction/view';
-import { DEFAULT_LAYER, type BlockDef, type DimEnt, type Detail, type Finish, type LeaderEnt, type Entity, type ImageEnt, type InsertEnt, type Layer, type Layout, MODEL, type PartsEnt, type Settings, type Units, type ViewEnt } from '../document/types';
+import { DEFAULT_LAYER, type BlockDef, type DimEnt, type Detail, type Finish, type LeaderEnt, type Entity, type ImageEnt, type InsertEnt, type Layer, type Layout, MODEL, type PartsEnt, type Settings, type SolidEnt, UNIT_MM, type Units, type ViewEnt } from '../document/types';
 import { rotation, scaling } from '../geometry/mat';
 import { DEG, angleOf, dist } from '../geometry/vec';
 import type { CommandManager, Selection } from '../interaction/command';
@@ -30,6 +31,7 @@ const TYPE_NAMES: Record<Entity['type'], string> = {
   text: 'Tekst', hatch: 'Kreskowanie', dim: 'Wymiar', insert: 'Wstawienie bloku', viewport: 'Rzut modelu', view: 'Rzut brył', image: 'Obraz', leader: 'Odnośnik', parts: 'Wykaz części',
 };
 const VARIES = '*różne*';
+const isField = (e: unknown): e is HTMLInputElement | HTMLTextAreaElement => e instanceof HTMLTextAreaElement || (e instanceof HTMLInputElement && !['checkbox', 'radio', 'color'].includes(e.type));
 
 /** Czynności, które wykonuje okno programu, a nie sam panel. */
 export interface PanelHost {
@@ -59,8 +61,12 @@ export class Panel {
   ) {
     doc.onChange(() => this.update());
     sel.onChange(() => this.update());
+    this.root.addEventListener('focusin', (e) => { this.started = isField(e.target) ? e.target.value : null; });
     this.render();
   }
+
+  /** Wartość pola w chwili, gdy ktoś do niego wszedł. */
+  private started: string | null = null;
 
   update(): void {
     if (this.queued) return;
@@ -75,10 +81,18 @@ export class Panel {
     // Przerysowanie nie może zabrać kursora z pola, w którym ktoś właśnie pisze.
     const active = document.activeElement as HTMLElement | null;
     const id = active && this.root.contains(active) ? active.id : '';
+    const { started } = this;
     const top = this.root.scrollTop;
     this.root.replaceChildren(this.sel.size ? this.selection() : this.doc.layout ? this.sheet(this.doc.layout) : this.drawing(), this.layers(), this.blocks());
     this.root.scrollTop = top;
-    if (id) document.getElementById(id)?.focus({ preventScroll: true });
+    if (!id) return;
+    const next = document.getElementById(id);
+    next?.focus({ preventScroll: true });
+    // Rysunek mógł się zmienić gdzie indziej, na przykład po przeliczeniu rzutów. Wpis i kursor zostają, chyba że zmieniło się samo pole.
+    if (!isField(active) || !isField(next)) return;
+    if (next.value === started) next.value = active.value;
+    if (next.value !== active.value) return;
+    if (active.selectionStart !== null) next.setSelectionRange(active.selectionStart, active.selectionEnd);
   }
 
   focusText(): void {
@@ -201,7 +215,8 @@ export class Panel {
         ...this.number('p-size', 'Wielkość', e.size ?? 1, (n) => { const { size: _, ...rest } = e; if (n > 0) put(n === 1 ? rest : { ...rest, size: n }); }, { min: 0 }),
       ];
       case 'leader': if (isMark(e)) return this.surface(e, put); if (isFrame(e) || isDatum(e)) return this.geometric(e, put); return [
-        ...text('p-text', e.look === 'circle' ? 'Numer' : 'Opis', e.text, (s) => s.trim() && put({ ...e, text: s.trim() })),
+        ...text('p-text', e.look === 'circle' ? 'Numer' : 'Opis', e.text, (s) => { const { hole: _, ...own } = e; if (s.trim() && s.trim() !== e.text) put({ ...own, text: s.trim() }); }, e.hole ? 'liczy się z bryły' : ''),
+        ...(e.hole ? row('Treść', 'zmienia się z bryłą') : []),
         ...this.choice('p-look', 'Wygląd', e.look ?? '', [['', 'Tekst nad półką'], ['side', 'Tekst obok linii'], ['circle', 'Numer w kółku']], (s) => { const { look: _, ...rest } = e; put(s ? { ...rest, look: s as 'side' | 'circle' } : rest); }),
         ...this.choice('p-end', 'Koniec linii', e.end ?? '', [['', 'Strzałka'], ['dot', 'Kropka'], ['none', 'Bez znaku']], (s) => { const { end: _, ...rest } = e; put(s ? { ...rest, end: s as 'dot' | 'none' } : rest); }),
         ...(e.look === 'circle' ? [] : this.choice('p-side', 'Strona', e.side ?? '', [['', 'Od obiektu'], ['left', 'Lewa'], ['right', 'Prawa']], (s) => { const { side: _, ...rest } = e; put(s ? { ...rest, side: s as 'left' | 'right' } : rest); })),
@@ -261,6 +276,8 @@ export class Panel {
           ...row('Wymiary', [b.maxX - b.minX, b.maxY - b.minY, b.maxZ - b.minZ].map(f).join(' × ')),
           ...row('Objętość', `${f(volume)} ${units}³`), ...row('Powierzchnia', `${f(area)} ${units}²`),
           ...(e.shape.brep ? [] : row('Rodzaj', 'siatka: bez składania i STEP')),
+          ...this.holes(e).flatMap((t, i) => row(i ? '' : 'Otwory i gwinty', t)),
+          ...(e.shape.brep ? [h('div', { class: 'buttons wide' }, h('button', { type: 'button', class: 'btn', onclick: () => this.cad.run('HOLE') }, 'Dodaj otwory'), h('button', { type: 'button', class: 'btn', title: 'Gwint na istniejącym wałku albo w otworze', onclick: () => this.cad.run('THREAD') }, 'Dodaj gwint'))] : []),
         ];
       }
       case 'view': return [
@@ -371,6 +388,15 @@ export class Panel {
         ...this.choice('s-comma', 'Separator', s.comma ? ',' : '.', [[',', 'przecinek: 12,5'], ['.', 'kropka: 12.5']], (v) => set({ comma: v === ',' })),
       ),
       h('p', {}, 'Skala opisu ustala wielkość wymiarów i wzorów linii. Wybierz tę, w której wydrukujesz rysunek.'));
+  }
+
+  /** Lista otworów bryły, jednakowe razem. */
+  private holes(e: SolidEnt): string[] {
+    const { units, comma } = this.doc.modelSettings;
+    const count = new Map<string, number>();
+    for (const f of e.shape.features ?? []) if (f.kind === 'hole' || f.thread) { const t = describeHole(moveFeature(f, e.m), UNIT_MM[units], comma ? ',' : '.'); count.set(t, (count.get(t) ?? 0) + 1); }
+    const list = [...count].map(([t, n]) => (n > 1 ? `${n}× ${t}` : t));
+    return list.length > 8 ? [...list.slice(0, 7), `i ${list.length - 7} innych`] : list;
   }
 
   /** Ramka tolerancji albo baza. */

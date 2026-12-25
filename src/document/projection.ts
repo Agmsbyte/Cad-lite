@@ -2,7 +2,7 @@ import { type BBox, emptyBox, inflate, union } from '../geometry/bbox';
 import { type Curve, type Seg, arc, curveBox, lengthOf, seg } from '../geometry/curves';
 import { clipCurve, clipLoops } from '../geometry/disc';
 import { type Mat, apply, compose, scaling, translation } from '../geometry/mat';
-import { type Mat3D, isSimilarity3 } from '../geometry/mat3d';
+import { isSimilarity3 } from '../geometry/mat3d';
 import { chains } from '../geometry/tidy';
 import { type Vec, add, dot, len, mul, norm, perp, sub, v } from '../geometry/vec';
 import type { Drawing } from './document';
@@ -11,7 +11,9 @@ import { frameOf, project } from './looks';
 import { box3 } from './solid';
 import { textWidth } from './strokeFont';
 import { type PlacedSolid, placedSolids } from './space';
-import { type Draft, type EntityId, type Projection, type Shape, UNIT_MM, type ViewEnt } from './types';
+import type { Placed } from '../kernel/protocol';
+import { moveFeature } from './features';
+import { type Draft, type EntityId, type Feature, type Projection, type Shape, UNIT_MM, type ViewEnt } from './types';
 
 /** Linie rzutu na papierze, w milimetrach. */
 export interface ViewLines {
@@ -65,11 +67,18 @@ export class Projections {
   }
 
   /** Bryły, które silnik umie rzutować: z dokładnym kształtem i bez nierównej skali. */
-  sources(e: ViewEnt): { brep: string; m: Mat3D }[] {
-    return this.all(e).filter((s) => s.solid.shape.brep && isSimilarity3(s.solid.m)).map((s) => ({ brep: s.solid.shape.brep!, m: s.solid.m }));
+  sources(e: ViewEnt): Placed[] {
+    const solids = this.all(e).filter((s) => s.solid.shape.brep && isSimilarity3(s.solid.m));
+    const list = solids.map((s): Placed => ({ brep: s.solid.shape.brep!, m: s.solid.m, ...(s.solid.shape.features && { features: s.solid.shape.features }) }));
+    // Gwint sprawdza, co go zasłania, na siatkach, które rysunek już ma.
+    return list.some((p) => p.features?.some((f) => f.thread)) ? list.map((p, i) => ({ ...p, mesh: { pos: solids[i]!.solid.shape.pos, idx: solids[i]!.solid.shape.idx } })) : list;
+  }
+  /** Otwory i gwinty brył widocznych na rzucie, w układzie rysunku. */
+  features(e: ViewEnt): { owner: EntityId; f: Feature }[] {
+    return this.all(e).flatMap((s) => (s.solid.shape.features ?? []).map((f) => ({ owner: s.owner, f: moveFeature(f, s.solid.m) })));
   }
   /** Ile brył trzeba pominąć, bo są samą siatką. */
-  skipped(e: ViewEnt): number { return this.all(e).length - this.sources(e).length; }
+  skipped(e: ViewEnt): number { return this.all(e).filter((s) => !s.solid.shape.brep || !isSimilarity3(s.solid.m)).length; }
 
   key(e: ViewEnt): string {
     let key = this.keys.get(e);
@@ -172,6 +181,8 @@ function assemble(e: ViewEnt, from: Projection | null, mm: number, tag: string, 
   };
   const [all, dashed] = [move(from.visible), e.hidden ? move(from.hidden) : []];
   const [visible, hidden] = [cut(all), cut(dashed)];
+  // Gwint jest cienki, ale przyciąga i wymiaruje się jak każda krawędź.
+  const [thin, buried] = [cut(move(from.threads?.visible ?? [])), e.hidden ? cut(move(from.threads?.hidden ?? [])) : []];
   const axes = e.axes ? cut(move(from.axes).map(longer)) : [];
   const rim = R ? arc(e.p, R, 0, 2 * Math.PI) : null;
   const boxed = (b: BBox, list: readonly Curve[]) => list.reduce((x, c) => union(x, curveBox(c)), b);
@@ -190,7 +201,8 @@ function assemble(e: ViewEnt, from: Projection | null, mm: number, tag: string, 
       return seen.length ? [{ type: 'hatch', pattern: 'ANSI31', scale: 1, angle: c.part % 2 ? Math.PI / 2 : 0, weight: 0.18, loops: seen }] : [];
     }),
     ...axes.map((c): Draft => ({ ...curveToDraft(c), linetype: 'CENTER', weight: 0.18 })),
-    ...joined(hidden).map((d): Draft => ({ ...d, linetype: 'HIDDEN', weight: 0.25 })),
+    ...joined([...hidden, ...buried]).map((d): Draft => ({ ...d, linetype: 'HIDDEN', weight: 0.25 })),
+    ...joined(thin).map((d): Draft => ({ ...d, weight: 0.18 })),
     ...joined(visible),
     ...(rim ? [{ ...curveToDraft(rim), weight: 0.25 }] : []),
   ];
@@ -210,7 +222,7 @@ function assemble(e: ViewEnt, from: Projection | null, mm: number, tag: string, 
     const w = (textWidth(tag) * MARK.letter) / 2;
     box = union(box, { minX: at.x - w, maxX: at.x + w, minY: at.y, maxY: at.y + MARK.letter * 1.2 });
   }
-  return { lines: { visible, hidden, axes, marks, body, box, ...(rim && { whole: [...all, ...dashed] }) }, drafts };
+  return { lines: { visible: [...visible, ...thin], hidden: [...hidden, ...buried], axes, marks, body, box, ...(rim && { whole: [...all, ...dashed, ...move(from.threads?.visible ?? [])] }) }, drafts };
 }
 
 /** Szczegół na rzucie: cienkie kółko i litera po zewnętrznej stronie. */

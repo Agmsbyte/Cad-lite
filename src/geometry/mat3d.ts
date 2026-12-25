@@ -30,6 +30,15 @@ export const scale3 = (k: number): Mat3D => [k, 0, 0, 0, k, 0, 0, 0, k, 0, 0, 0]
 export const det3 = (m: Mat3D): number =>
   m[0] * (m[4] * m[8] - m[5] * m[7]) - m[3] * (m[1] * m[8] - m[2] * m[7]) + m[6] * (m[1] * m[5] - m[2] * m[4]);
 
+/** Przekształcenie odwrotne. */
+export function invert3(m: Mat3D): Mat3D {
+  const d = det3(m);
+  const c = (a: number, b: number, e: number, f: number) => (m[a]! * m[b]! - m[e]! * m[f]!) / d;
+  const r: Mat3D = [c(4, 8, 5, 7), c(2, 7, 1, 8), c(1, 5, 2, 4), c(5, 6, 3, 8), c(0, 8, 2, 6), c(2, 3, 0, 5), c(3, 7, 4, 6), c(1, 6, 0, 7), c(0, 4, 1, 3), 0, 0, 0];
+  const t = apply3(r, m[9], m[10], m[11]);
+  return [r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], -t.x, -t.y, -t.z];
+}
+
 /** Czy zachowuje kształt (obrót, przesunięcie, lustro, jednakowa skala)? */
 export function isSimilarity3(m: Mat3D): boolean {
   const c = [0, 3, 6].map((i) => [m[i]!, m[i + 1]!, m[i + 2]!] as const);

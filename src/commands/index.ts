@@ -4,10 +4,11 @@ import { IMAGES } from './images';
 import { LEADERS } from './leaders';
 import { PARTS } from './parts';
 import { GTOL } from './gtol';
+import { HOLES } from './holes';
 import { TOLERANCES } from './tolerance';
 import { MODIFY, VIEW } from './modify';
 import { SOLIDS, SPACE } from './solids';
 import { UNDERLAYS } from './underlay';
 import { VIEWS } from './views';
 
-export const COMMANDS: readonly CommandDef[] = [...DRAW, ...TOLERANCES, ...GTOL, ...LEADERS, ...PARTS, ...IMAGES, ...UNDERLAYS, ...MODIFY, ...SOLIDS, ...VIEWS, ...VIEW, ...SPACE];
+export const COMMANDS: readonly CommandDef[] = [...DRAW, ...TOLERANCES, ...GTOL, ...LEADERS, ...PARTS, ...IMAGES, ...UNDERLAYS, ...MODIFY, ...SOLIDS, ...HOLES, ...VIEWS, ...VIEW, ...SPACE];

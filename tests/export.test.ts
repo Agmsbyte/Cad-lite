@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import { fullDrawing } from './drawing';
 import { boxShape, cylinderShape } from './shapes';
@@ -13,6 +13,7 @@ it.runIf(out)('zapisuje pliki do kontroli', async () => {
   const d = fullDrawing();
   // Bryły jako siatki: ich budowę też sprawdza niezależny program.
   d.transact('bryły', (tx) => tx.addMany([{ type: 'solid', shape: boxShape(30, 20, 10), m: shift3(300, 0, 5) }, { type: 'solid', shape: cylinderShape(8, 25), m: shift3(300, 50, 0) }]));
+  mkdirSync(out!, { recursive: true });
   writeFileSync(`${out}/kontrola.dxf`, writeDxf(d));
   const page = { paper: 'A3', landscape: true, frame: true } as const;
   const o = { ...page, scale: fitScale(d, page), center: boxCenter(d.extents()!), mono: false, title: 'Kołnierz', author: 'Test', date: '2026-01-01' };

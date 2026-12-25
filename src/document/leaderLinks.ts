@@ -11,9 +11,10 @@ import { type Context, boundsOf, curvesOf, ellipsePoints, insertMatrix } from '.
 import { isMark, normalAt } from './finish';
 import { isDatum, isFrame, normalOf, withNormal } from './gtol';
 import { boxMap } from './hatch';
+import { holeUnder } from './holeNotes';
 import { type SnapHit, fixedPoints, pointsOf } from './points';
 import type { ViewState } from './projection';
-import type { BlockDef, Entity, EntityId, LeaderEnt } from './types';
+import { type BlockDef, type Entity, type EntityId, type LeaderEnt, MODEL } from './types';
 
 // ── Wiązanie ────────────────────────────────────────────────────────────────
 
@@ -230,7 +231,10 @@ export function refreshLeaders(doc: Drawing, tx: Transaction, changes: readonly 
         if (q) to.set(k, q); else { delete links[k]; gone = true; }
       }
       if (gone) lost.push(noteKind(e));
-      const next = turns && (to.size || edge) ? turned(placed(e, to), edge, map) : to.size ? placed(e, to) : e;
+      const at = turns && (to.size || edge) ? turned(placed(e, to), edge, map) : to.size ? placed(e, to) : e;
+      // Opis otworu w modelu; na arkuszu pilnuje go rzut.
+      const text = at.hole && !gone && space === MODEL ? holeUnder(doc, at.tips[0]!, null, near(at.tips[0]!) * 1e3)?.text : undefined;
+      const next = text !== undefined && text !== at.text ? { ...at, text } : at;
       const sameLinks = JSON.stringify(links) === JSON.stringify(e.links);
       if (next !== e || !sameLinks) tx.replace(sameLinks ? next : withLinks(next, links));
     }
