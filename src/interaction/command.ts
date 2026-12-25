@@ -7,7 +7,7 @@ import type { View } from './view';
 /** Opcja w nawiasie kwadratowym: klawisz, który ją wybiera, i pełna nazwa. */
 export interface Keyword { key: string; label: string }
 
-interface AskBase { prompt: string; keywords?: readonly Keyword[]; def?: string }
+interface AskBase { prompt: string; keywords?: readonly Keyword[]; def?: string; /** Podgląd widoczny przez całe pytanie, niezależnie od kursora. */ show?: readonly Draft[] }
 /** Pytanie komendy do użytkownika. Komenda jest maszyną stanów: każde yield to jeden stan. */
 export type Ask =
   | (AskBase & { kind: 'point'; base?: Vec | null; preview?: (p: Vec) => readonly Draft[]; noSnap?: boolean; box?: Vec; /** Gdy w pobliżu nie ma punktu, przyciąga do najbliższej linii. */ edge?: boolean })

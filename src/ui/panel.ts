@@ -8,6 +8,7 @@ import { GEO, isDatum, isFrame, withNormal } from '../document/gtol';
 import { chooseHoles } from '../commands/holeEdit';
 import { setBreaks, turnBreaks } from '../document/breaks';
 import { setHalf } from '../document/half';
+import { patternText } from '../document/holePattern';
 import { columns, fromZero, renumbered, viewOf } from '../document/holeTable';
 import { describeHole, moveFeature, withIds } from '../document/features';
 import { linkedLeader } from '../document/leaderLinks';
@@ -467,7 +468,12 @@ export class Panel {
         h('button', { type: 'button', class: 'btn', disabled: fixed, 'aria-label': `Zmień ${name}`, onclick: run(ids, 'HOLEEDIT') }, 'Zmień'),
         h('button', { type: 'button', class: 'btn', disabled: fixed, 'aria-label': `Usuń ${name}`, onclick: run(ids, 'HOLEERASE') }, 'Usuń'));
     });
-    return [h('div', { class: 'wide' }, h('div', { class: 'label' }, 'Otwory i gwinty'), h('ul', { class: 'holes' }, ...list))];
+    const sets = withIds(e.shape.features ?? []).flatMap((f) => {
+      if (!f.pattern) return [];
+      const name = patternText(moveFeature(f, e.m).pattern!, units, (n) => pl(Number(formatNumber(n, 2))));
+      return [h('li', { class: 'two' }, h('span', {}, name), h('button', { type: 'button', class: 'btn', disabled: fixed, 'aria-label': `Zmień szyk ${name}`, onclick: run([f.id!], 'HOLEPATTERN') }, 'Zmień'))];
+    });
+    return [h('div', { class: 'wide' }, h('div', { class: 'label' }, 'Otwory i gwinty'), h('ul', { class: 'holes' }, ...list), ...(sets.length ? [h('div', { class: 'label' }, 'Szyki'), h('ul', { class: 'holes' }, ...sets)] : []))];
   }
 
   /** Ramka tolerancji albo baza. */

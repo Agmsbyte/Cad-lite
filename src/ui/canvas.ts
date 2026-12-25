@@ -507,6 +507,7 @@ export class CanvasView {
     if (this.screen && ask?.kind === 'pick' && ask.hint && this.hover) {
       try { drawOnCanvas(g, view, this.doc, asEntities(ask.hint(this.hover, view.toWorld(this.screen))), { ...look, color: c.snap, width: 3 }); } catch { /* podpowiedź jest opcjonalna */ }
     }
+    if (ask?.show) drawOnCanvas(g, view, this.doc, this.light(asEntities(ask.show)), { ...look, color: c.select, width: 1.5 });
     if (this.grip) drawOnCanvas(g, view, this.doc, this.light([this.grip.grip.move(this.cursor), ...(this.grip.grip.preview?.(this.cursor) ?? []).map((d) => ({ layer: '0', color: null, linetype: null, weight: null, ...d, id: -1 }) as Entity)]), { ...look, color: c.select, width: 1.5 });
     else if (this.screen && this.wantsPoint) drawOnCanvas(g, view, this.doc, this.light(asEntities(this.cad.preview(this.cursor))), { ...look, color: c.select, width: 1.5 });
 

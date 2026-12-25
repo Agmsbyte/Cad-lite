@@ -1,6 +1,7 @@
 import type { Drawing } from '../document/document';
 import { describeHole, moveFeature, sameBore, withIds } from '../document/features';
 import { type HoleSeen, holeUnder } from '../document/holeNotes';
+import { retie, setOf, untie } from '../document/holePattern';
 import { LOOKS, dot3, frameOf, project, unproject } from '../document/looks';
 import { FLAT } from '../document/projection';
 import { coreOf, threadsFor } from '../document/screws';
@@ -20,14 +21,15 @@ export interface HoleTarget { readonly solid: EntityId; readonly ids: readonly n
 /** Otwory wybrane w panelu, zanim ruszy polecenie. */
 let chosen: HoleTarget | null = null;
 export const chooseHoles = (t: HoleTarget | null): void => { chosen = t; pending = null; change = null; };
+export const takeChosen = (): HoleTarget | null => { const t = chosen; chooseHoles(null); return t; };
 /** Otwór, którego okno jest otwarte, i wymiary, które z niego wróciły. */
 let pending: HoleTarget | null = null;
 let change: { spec: HoleSpec; all: boolean } | null = null;
 export const holdChange = (spec: HoleSpec, all: boolean): void => { change = { spec, all }; };
 
 const mmOf = (doc: Drawing): number => UNIT_MM[doc.modelSettings.units];
-const say = (doc: Drawing, f: Feature): string => describeHole(f, mmOf(doc), doc.modelSettings.comma ? ',' : '.');
-const times = (n: number, text: string): string => (n > 1 ? `${n}× ${text}` : text);
+export const say = (doc: Drawing, f: Feature): string => describeHole(f, mmOf(doc), doc.modelSettings.comma ? ',' : '.');
+export const times = (n: number, text: string): string => (n > 1 ? `${n}× ${text}` : text);
 
 /** Bryła i jej otwory o podanych numerach, w układzie rysunku. */
 function found(doc: Drawing, t: HoleTarget): { e: SolidEnt; list: Feature[] } | null {
@@ -61,13 +63,13 @@ function hit(ctx: CommandContext, p: Vec): HoleSeen | string {
   return seen ? locked(doc, seen.owner) ?? seen : 'W tym miejscu nie ma otworu ani gwintu, który program zna. Jeśli widzisz tu otwór, wydaj polecenie ROZPOZNAJOTWORY';
 }
 
-const ready = (ctx: CommandContext): boolean => {
+export const ready = (ctx: CommandContext): boolean => {
   if (ctx.doc.layout && !viewsOf(ctx.doc, ctx.doc.active).length) { ctx.print('Na tym arkuszu nie ma rzutów brył'); return false; }
   if (!ctx.doc.layout) ctx.ui('flat');
   return true;
 };
 
-function* pick(ctx: CommandContext, prompt: string): Generator<Ask, { seen: HoleSeen; at: Vec } | null, Answer> {
+export function* pick(ctx: CommandContext, prompt: string): Generator<Ask, { seen: HoleSeen; at: Vec } | null, Answer> {
   for (;;) {
     const p = yield* askPoint(prompt, { preview: (q) => { const s = hit(ctx, q); return typeof s === 'string' ? [] : [...s.mark]; } });
     if (!p || typeof p === 'string') return null;
@@ -76,6 +78,9 @@ function* pick(ctx: CommandContext, prompt: string): Generator<Ask, { seen: Hole
     ctx.print(seen);
   }
 }
+
+/** Miejsce otworu w szyku; zostaje przy nim, gdy zmienia się jego rozmiar albo położenie. */
+const tieOf = (f: Feature): Pick<Feature, 'pattern' | 'copy'> => ({ ...(f.pattern && { pattern: f.pattern }), ...(f.copy && { copy: f.copy }) });
 
 /** Zmienia tylko opis walców, bez ruszania kształtu. */
 function* relabel(ctx: CommandContext, e: SolidEnt, features: readonly Feature[]): Generator<Ask, boolean, Answer> {
@@ -88,7 +93,7 @@ function* relabel(ctx: CommandContext, e: SolidEnt, features: readonly Feature[]
   return true;
 }
 
-function* rebuild(ctx: CommandContext, e: SolidEnt, spec: HoleSpec | undefined, spots: readonly HoleSpot[], drop: readonly number[] = [], keep = e.shape.features): Generator<Ask, boolean, Answer> {
+export function* rebuild(ctx: CommandContext, e: SolidEnt, spec: HoleSpec | undefined, spots: readonly HoleSpot[], drop: readonly number[] = [], keep = e.shape.features): Generator<Ask, boolean, Answer> {
   const shapes = yield* compute(ctx, 'Zmieniam otwory', { op: 'hole', a: { ...placed(e), ...(keep && { features: withIds(keep) }) }, ...(spec && { spec }), spots, ...(drop.length && { drop }) });
   if (!shapes?.[0]) return false;
   ctx.tx.replace({ ...e, shape: shapes[0] });
@@ -131,7 +136,7 @@ function* apply1(ctx: CommandContext, t: HoleTarget, mm: HoleSpec): Script {
   const back = invert3(e.m);
   const done = same
     ? yield* relabel(ctx, e, withIds(e.shape.features ?? []).map((f) => { const w = list.find((x) => x.id === f.id); if (!w) return f; const { thread: _, ...bare } = w; return moveFeature({ ...bare, ...(spec.thread && { thread: spec.thread }) }, back); }))
-    : yield* rebuild(ctx, e, spec, list.map((f) => ({ id: f.id!, p: f.at, dir: f.dir })));
+    : yield* rebuild(ctx, e, spec, list.map((f) => ({ id: f.id!, p: f.at, dir: f.dir, tie: tieOf(f) })));
   if (done) ctx.print(`Zmieniono: ${times(list.length, say(doc, { ...list[0]!, thread: undefined, head: undefined, ...spec } as Feature))}`);
 }
 
@@ -174,27 +179,55 @@ function* move(ctx: CommandContext): Script {
     const along = dot3(d, seen.f.dir);
     return { x: d.x - seen.f.dir.x * along, y: d.y - seen.f.dir.y * along, z: d.z - seen.f.dir.z * along };
   };
-  let all = false;
+  const e0 = doc.entitiesOf(MODEL).get(seen.owner) as SolidEnt;
+  const set = setOf(withIds(e0.shape.features ?? []), seen.f.id!);
+  // Otwór z szyku ciągnie za sobą cały szyk; osobno przesuwa się na życzenie.
+  let scope: 'set' | 'one' | 'all' = set ? 'set' : 'one';
   const name = say(doc, seen.f);
   for (;;) {
-    const ids = all ? seen.ids : seen.ids.slice(0, 1);
+    const ids = scope === 'all' ? seen.ids : scope === 'one' ? seen.ids.slice(0, 1) : [seen.f.id!, ...set!.members.map((f) => f.id!).filter((x) => x !== seen.f.id)];
     const ghost = (q: Vec): Draft[] => {
       const d = shift(q);
-      return (found(doc, { solid: seen.owner, ids })?.list ?? []).flatMap((f): Draft[] => (Math.abs(dot3(f.dir, frame.back)) > 1 - 1e-6 ? [{ type: 'circle', c: m.toPaper(project(frame, { x: f.at.x + d.x, y: f.at.y + d.y, z: f.at.z + d.z })), r: (Math.max(f.d, f.thread?.d ?? 0, f.head?.d ?? 0) / 2) * k }] : [{ type: 'line', a: m.toPaper(project(frame, { x: f.at.x + d.x, y: f.at.y + d.y, z: f.at.z + d.z })), b: q }]));
+      return (found(doc, { solid: seen.owner, ids })?.list ?? []).flatMap((f): Draft[] => (Math.abs(dot3(f.dir, frame.back)) > 1 - 1e-6 ? [{ type: 'circle', c: m.toPaper(project(frame, { x: f.at.x + d.x, y: f.at.y + d.y, z: f.at.z + d.z })), r: (f.d / 2) * k }] : []));
     };
-    const a = yield* askPoint(`Nowe miejsce: ${times(ids.length, name)}`, { base: from, preview: ghost, keywords: [{ key: 'O', label: 'Odległość od punktu' }, ...(seen.ids.length > 1 ? [{ key: 'W', label: all ? 'Tylko ten' : `Wszystkie jednakowe (${seen.ids.length})` }] : [])] });
+    const a = yield* askPoint(`Nowe miejsce: ${times(ids.length, name)}${scope === 'set' ? ', cały szyk' : ''}`, {
+      base: from, preview: ghost,
+      keywords: [{ key: 'O', label: 'Odległość od punktu' }, ...(set ? [{ key: 'T', label: scope === 'one' ? 'Cały szyk' : 'Tylko ten' }] : []),
+        ...(seen.ids.length > (set?.members.length ?? 1) ? [{ key: 'W', label: scope === 'all' ? (set ? 'Cały szyk' : 'Tylko ten') : 'Wszystkie jednakowe' }] : [])],
+    });
     if (a === null) return;
-    if (a === 'W') { all = !all; continue; }
+    if (a === 'W') { scope = scope !== 'all' ? 'all' : set ? 'set' : 'one'; continue; }
+    if (a === 'T') { scope = scope === 'one' ? 'set' : 'one'; continue; }
     const to = typeof a === 'string' ? yield* offsetFrom(ctx, () => m) : a;
     if (!to) continue;
     const d = shift(to);
     const far = Math.hypot(d.x, d.y, d.z);
     if (far < 1e-9) { ctx.print('Otwór zostaje na swoim miejscu'); return; }
-    const now = found(doc, { solid: seen.owner, ids })!;
-    const spots = now.list.map((f) => ({ id: f.id!, p: { x: f.at.x + d.x, y: f.at.y + d.y, z: f.at.z + d.z }, dir: f.dir }));
-    if (yield* rebuild(ctx, now.e, specOfFeature(seen.f), spots)) ctx.print(`Przesunięto: ${times(ids.length, name)} o ${formatNumber(far, 3).replace('.', ',')} ${doc.modelSettings.units}`);
+    const tied = retie(withIds(e0.shape.features ?? []).map((f) => moveFeature(f, e0.m)), ids, d);
+    // W szyku mogą być otwory różnej wielkości, a silnik wierci naraz jednakowe.
+    const groups = new Map<string, number[]>();
+    for (const f of found(doc, { solid: seen.owner, ids })!.list) { const t = JSON.stringify(specOfFeature(f)); groups.set(t, [...(groups.get(t) ?? []), f.id!]); }
+    let keep: Feature[] | undefined = tied.map((f) => moveFeature(f, invert3(e0.m)));
+    for (const [spec, own] of [...merged(groups)]) {
+      const now = found(doc, { solid: seen.owner, ids: own })!;
+      const spots = now.list.map((f) => ({ id: f.id!, p: { x: f.at.x + d.x, y: f.at.y + d.y, z: f.at.z + d.z }, dir: f.dir, tie: tieOf(tied.find((x) => x.id === f.id)!) }));
+      if (!(yield* rebuild(ctx, now.e, spec, spots, [], keep ?? now.e.shape.features))) return;
+      keep = undefined;
+    }
+    ctx.print(`Przesunięto: ${times(ids.length, name)} o ${formatNumber(far, 3).replace('.', ',')} ${doc.modelSettings.units}`);
     return;
   }
+}
+
+/** Otwory o wymiarach różniących się tylko zaokrągleniem to jedna grupa. */
+function merged(groups: ReadonlyMap<string, readonly number[]>): [HoleSpec, number[]][] {
+  const out: [HoleSpec, number[]][] = [];
+  for (const [t, ids] of groups) {
+    const spec = JSON.parse(t) as HoleSpec;
+    const same = out.find(([s]) => sameBore({ ...spec } as Feature, s) && s.thread?.name === spec.thread?.name && (s.thread?.length ?? null) === (spec.thread?.length ?? null));
+    if (same) same[1].push(...ids); else out.push([spec, [...ids]]);
+  }
+  return out;
 }
 
 // ── Usuwanie ────────────────────────────────────────────────────────────────
@@ -232,8 +265,8 @@ function* erase(ctx: CommandContext): Script {
     if (!now) continue;
     for (const f of now.list) { const t = `${f.kind === 'stud' ? 'gwint ' : ''}${say(doc, f)}`; names.set(t, (names.get(t) ?? 0) + 1); }
     // Gwint na wałku to tylko opis walca, więc znika bez zmiany kształtu.
-    const keep = withIds(now.e.shape.features ?? []).filter((f) => !now.list.some((x) => x.kind === 'stud' && x.id === f.id));
     const drop = now.list.filter((f) => f.kind === 'hole').map((f) => f.id!);
+    const keep = untie(withIds(now.e.shape.features ?? []).filter((f) => !now.list.some((x) => x.kind === 'stud' && x.id === f.id)), drop);
     if (drop.length) { if (!(yield* rebuild(ctx, now.e, undefined, [], drop, keep))) return; } else {
       const { features: _, ...shape } = now.e.shape;
       ctx.tx.replace({ ...now.e, shape: { ...shape, ...(keep.length && { features: keep }) } });

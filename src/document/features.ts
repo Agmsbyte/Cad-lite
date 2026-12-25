@@ -6,11 +6,14 @@ export function moveFeature(f: Feature, m: Mat3D): Feature {
   const o = apply3(m, 0, 0, 0);
   const d = apply3(m, f.dir.x, f.dir.y, f.dir.z);
   const k = Math.hypot(d.x - o.x, d.y - o.y, d.z - o.z);
+  const way = (w: Vec3): Vec3 => { const p = apply3(m, w.x, w.y, w.z); return { x: p.x - o.x + 0, y: p.y - o.y + 0, z: p.z - o.z + 0 }; };
+  const { pattern: s } = f;
   return {
     ...f, at: apply3(m, f.at.x, f.at.y, f.at.z), dir: { x: (d.x - o.x) / k + 0, y: (d.y - o.y) / k + 0, z: (d.z - o.z) / k + 0 }, d: f.d * k, depth: f.depth === null ? null : f.depth * k,
     ...(f.reach !== undefined && { reach: f.reach * k }), ...(f.lead !== undefined && { lead: f.lead * k }), ...(f.walls && { walls: f.walls.map(([a, b]) => [a * k, b * k] as const) }),
     ...(f.thread && { thread: { ...f.thread, d: f.thread.d * k, core: f.thread.core * k, length: f.thread.length === null ? null : f.thread.length * k } }),
     ...(f.head && { head: { ...f.head, d: f.head.d * k, depth: f.head.depth * k } }),
+    ...(s && { pattern: s.kind === 'grid' ? { ...s, u: way(s.u), v: way(s.v) } : { ...s, c: apply3(m, s.c.x, s.c.y, s.c.z), t: way(s.t) } }),
   };
 }
 export const localFeature = (f: Feature, m: Mat3D): Feature => moveFeature(f, invert3(m));
@@ -22,6 +25,18 @@ export function withIds(list: readonly Feature[]): readonly Feature[] {
   if (own.every(Boolean)) return list;
   let next = Math.max(0, ...used);
   return list.map((f, i) => (own[i] ? f : { ...f, id: ++next }));
+}
+
+/** Cechy kilku brył razem. Numery, które się powtarzają, zmieniają się w następnych bryłach, a kopie z szyków idą za swoim otworem. */
+export function joinFeatures(lists: readonly (readonly Feature[])[]): Feature[] {
+  const used = new Set<number>();
+  let next = Math.max(0, ...lists.flat().map((f) => f.id ?? 0));
+  return lists.flatMap((l) => {
+    const now = new Map<number, number>();
+    const list = withIds(l).map((f) => { const id = used.has(f.id!) ? ++next : f.id!; now.set(f.id!, id); return { ...f, id }; });
+    for (const f of list) used.add(f.id);
+    return list.map((f) => (f.copy ? { ...f, copy: { ...f.copy, of: now.get(f.copy.of) ?? -1 } } : f));
+  });
 }
 
 /** Czy otwór ma już dokładnie taki kształt? Wtedy zmienia się najwyżej jego gwint. */

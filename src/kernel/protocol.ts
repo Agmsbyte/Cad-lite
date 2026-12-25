@@ -15,7 +15,7 @@ export interface Placed { readonly brep: string; readonly m: Mat3D; readonly fea
 /** Otwór do wywiercenia, w jednostkach rysunku. Pogłębienie stożkowe ma zawsze 90°. */
 export type HoleSpec = Pick<Feature, 'd' | 'depth' | 'flat' | 'thread' | 'head'>;
 /** Dowolny punkt osi i kierunek w głąb. Z numerem zastępuje otwór, który już jest, i zaczyna się na powierzchni najbliższej punktowi p. */
-export interface HoleSpot { readonly p: Vec3; readonly dir: Vec3; readonly id?: number }
+export interface HoleSpot { readonly p: Vec3; readonly dir: Vec3; readonly id?: number; /** Miejsce otworu w szyku. */ readonly tie?: Pick<Feature, 'pattern' | 'copy'> }
 /** Walec w układzie bryły: końce na osi, promień i czy to otwór. */
 export interface Cylinder { readonly a: Vec3; readonly b: Vec3; readonly r: number; readonly inner: boolean }
 

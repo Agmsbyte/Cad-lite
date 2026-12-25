@@ -261,7 +261,7 @@ export class Holes {
     const known = withIds(a.features ?? []);
     const old = (id: number): Feature => { const f = known.find((x) => x.id === id && x.kind === 'hole'); if (!f) throw new KernelError('Tego otworu nie ma już w bryle. Wskaż go jeszcze raz'); return f; };
     // Kształt zostaje w swoim układzie, więc przeliczamy do niego i miejsca, i wielkości.
-    const next = spots.map(({ p, dir, id }) => ({ f: localFeature({ kind: 'hole', at: p, dir, ...spec! }, a.m), was: id === undefined ? null : old(id) }));
+    const next = spots.map(({ p, dir, id, tie }) => ({ f: localFeature({ kind: 'hole', at: p, dir, ...spec!, ...tie }, a.m), was: id === undefined ? null : old(id) }));
     if (spec) {
       positive(spec.d, ...(spec.depth === null ? [] : [spec.depth]), ...(spec.head ? [spec.head.d, spec.head.depth] : []));
       if (spec.head && spec.head.d <= spec.d) throw new KernelError('Pogłębienie musi być szersze od otworu');

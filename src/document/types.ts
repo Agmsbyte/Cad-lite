@@ -141,7 +141,18 @@ export interface Feature {
   readonly thread?: Thread;
   /** Pogłębienie walcowe albo stożkowe 90°. */
   readonly head?: { readonly kind: 'bore' | 'sink'; readonly d: number; readonly depth: number };
+  /** Szyk, który zaczyna się od tego otworu. */
+  readonly pattern?: HolePattern;
+  /** Kopia otworu o numerze of na miejscu (i, j) jego szyku. */
+  readonly copy?: { readonly of: number; readonly i: number; readonly j: number };
 }
+/**
+ * Szyk otworów. Siatka: u i v to kroki w rzędzie i między rzędami. Okrąg: c to środek, t wektor styczny w otworze źródłowym, tak długi jak promień,
+ * a sweep kąt od pierwszego do ostatniego otworu albo pełny. skip to miejsca, z których otwór usunięto.
+ */
+export type HolePattern = { readonly skip?: readonly (readonly [number, number])[] } & (
+  | { readonly kind: 'grid'; readonly u: Vec3; readonly v: Vec3; readonly nu: number; readonly nv: number }
+  | { readonly kind: 'ring'; readonly c: Vec3; readonly t: Vec3; readonly n: number; readonly sweep: number });
 /** Otwór w układzie rysunku i obiekt, do którego należy. */
 export interface HoleAt { readonly owner: EntityId; readonly f: Feature }
 export interface SolidEnt extends Common { readonly type: 'solid'; readonly shape: Shape; readonly m: Mat3D }

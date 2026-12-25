@@ -1,7 +1,7 @@
 import type { OpenCascadeInstance as OC, TopoDS_Edge, TopoDS_Face, TopoDS_Shape, TopoDS_Wire } from 'replicad-opencascadejs';
 import { joinHalves } from '../document/half';
 import { type Frame, dot3, project } from '../document/looks';
-import { moveFeature } from '../document/features';
+import { joinFeatures, moveFeature } from '../document/features';
 import type { Feature, Half, HalfLine, Projection, Shape } from '../document/types';
 import { type Arc, type Curve, type Path, arc, flatten, isFull, pathCurves, pointAt, reversed, seg, signedArea } from '../geometry/curves';
 import { tidy } from '../geometry/tidy';
@@ -170,7 +170,7 @@ export class Runner {
     if (!this.each(out, 'SOLID').next().value) throw new KernelError(op === 'subtract' ? 'Po odjęciu nic nie zostało' : 'Bryły nie mają części wspólnej');
     const shape = this.unified(out);
     // Odejmowana bryła zabiera materiał, ale swoich otworów nie zostawia.
-    const features = (op === 'subtract' ? a : [...a, ...b]).flatMap((p) => (p.features ?? []).map((f) => moveFeature(f, p.m)));
+    const features = joinFeatures((op === 'subtract' ? a : [...a, ...b]).map((p) => (p.features ?? []).map((f) => moveFeature(f, p.m))));
     return this.holes.finish(shape, features);
   }
 
