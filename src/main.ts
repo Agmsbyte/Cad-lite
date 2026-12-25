@@ -30,6 +30,9 @@ import { moveFeature } from './document/features';
 import { HOLE_EDITS, holdChange, holeList, targetHole } from './commands/holeEdit';
 import { HOLES, holdHole } from './commands/holes';
 import { openHole } from './ui/holeDialog';
+import { openPocket } from './ui/pocketDialog';
+import { type PocketPlan, holdPocket } from './commands/pockets';
+import type { HoleSpec } from './kernel/protocol';
 import { isFrame } from './document/gtol';
 import { openFrame } from './ui/gtolDialog';
 import { PARTS } from './commands/parts';
@@ -363,7 +366,8 @@ const actions: Record<string, () => void | Promise<void>> = {
   image: () => { swap = null; $('image-input').click(); },
   pdf: () => $('pdf-input').click(),
   // Okno otwiera się dopiero po zamknięciu transakcji komendy, bo samo zapisuje osobny krok.
-  'hole-edit': () => queueMicrotask(() => { const now = targetHole(doc); if (now) openHole((spec, all) => { holdChange(spec, all); run('HOLEEDIT'); }, now); }),
+  'hole-edit': () => queueMicrotask(() => { const now = targetHole(doc); if (now?.spec.slot) openPocket((spec, all) => { holdChange(spec as HoleSpec, all); run('HOLEEDIT'); }, now); else if (now) openHole((spec, all) => { holdChange(spec, all); run('HOLEEDIT'); }, now); }),
+  pocket: () => queueMicrotask(() => openPocket((plan) => { holdPocket(plan as PocketPlan); run('POCKET'); })),
   hole: () => queueMicrotask(() => openHole((spec) => { holdHole(spec); run('HOLE'); })),
   // Miejsca otworów wskazuje się na rysunku płaskim, bo tam działa przyciąganie i współrzędne.
   flat: () => { if (space.visible) toggleSpace(); },
@@ -521,7 +525,7 @@ const GROUPS: [string, string[]][] = [
   ['Wymiaruj', ['DIMLINEAR', 'DIMALIGNED', 'DIMRADIUS', 'DIMDIAMETER', 'DIMHALF', 'DIMANGULAR', 'DIMTOL', 'GTOL', 'DATUM']],
   ['Opisz', ['LEADER', 'LEADERADD', 'SURFACE', 'HOLENOTE', 'HOLETABLE', 'BALLOON', 'PARTSLIST']],
   ['Zmień', ['MOVE', 'COPY', 'ROTATE', 'SCALE', 'MIRROR', 'TRIM', 'EXTEND', 'OFFSET', 'FILLET', 'CHAMFER', 'ARRAY', 'JOIN', 'EXPLODE', 'ERASE']],
-  ['Bryły', ['EXTRUDE', 'REVOLVE', 'BOX', 'CYLINDER', 'SPHERE', 'UNION', 'SUBTRACT', 'INTERSECT', 'FILLETEDGE', 'CHAMFEREDGE', 'HOLE', 'THREAD', 'HOLEEDIT', 'HOLEPATTERN', 'HOLEMOVE', 'HOLEERASE', 'HOLEFIND', 'MOVEZ', 'ROTATE3D']],
+  ['Bryły', ['EXTRUDE', 'REVOLVE', 'BOX', 'CYLINDER', 'SPHERE', 'UNION', 'SUBTRACT', 'INTERSECT', 'FILLETEDGE', 'CHAMFEREDGE', 'HOLE', 'POCKET', 'THREAD', 'HOLEEDIT', 'HOLEPATTERN', 'HOLEMOVE', 'HOLEERASE', 'HOLEFIND', 'MOVEZ', 'ROTATE3D']],
   ['Bloki', ['BLOCK', 'INSERT', 'BEDIT']],
   ['Podkład', ['IMAGE', 'PDFATTACH', 'IMAGESCALE']],
   ['Arkusz', ['MVIEW', 'VIEWBASE', 'SECTIONVIEW', 'HALFVIEW', 'CUTOUT', 'DETAILVIEW', 'BREAKVIEW', 'ARRANGEVIEWS']],

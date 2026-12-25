@@ -28,12 +28,12 @@ export interface SeenHole { readonly x: number; readonly y: number; /** Najwięk
 
 export function seenHoles(list: readonly HoleAt[], frame: Frame, mm: number, separator: string): SeenHole[] {
   return list.flatMap(({ owner, f }): SeenHole[] => {
-    if (f.kind !== 'hole') return [];
+    if (f.kind === 'stud') return [];
     // Otwór na wylot widać z obu stron, a nieprzelotowy tylko od strony wejścia.
     const toward = -dot3(f.dir, frame.back);
     if ((f.depth === null ? Math.abs(toward) : toward) < 1 - 1e-6) return [];
     const { x, y } = project(frame, f.at);
-    return [{ x, y, r: Math.max(f.d, f.thread?.d ?? 0, f.head?.d ?? 0) / 2, d: f.d, text: describeHole(f, mm, separator), of: f.id === undefined ? [] : [[owner, f.id]] }];
+    return [{ x, y, r: f.slot ? (Math.min(f.d, f.slot.length) / 2) * Math.SQRT2 : Math.max(f.d, f.thread?.d ?? 0, f.head?.d ?? 0) / 2, d: f.d, text: describeHole(f, mm, separator), of: f.id === undefined ? [] : [[owner, f.id]] }];
   });
 }
 

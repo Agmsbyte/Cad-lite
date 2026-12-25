@@ -2,7 +2,7 @@ import type { Path } from '../geometry/curves';
 import type { OpenCutout } from '../document/cutout';
 import type { Frame } from '../document/looks';
 import type { Mat3D, Vec3 } from '../geometry/mat3d';
-import type { Feature, Half, Projection, Shape } from '../document/types';
+import type { Feature, Half, Projection, Shape, Slot } from '../document/types';
 import type { Vec } from '../geometry/vec';
 
 /** Pełna elipsa: środek, dłuższa półoś i stosunek półosi (najwyżej 1). */
@@ -14,9 +14,9 @@ export interface Profile { readonly outer: Loop; readonly holes: readonly Loop[]
 /** Dokładny kształt razem z położeniem w rysunku. */
 export interface Placed { readonly brep: string; readonly m: Mat3D; readonly features?: readonly Feature[]; /** Gotowa siatka kształtu, żeby silnik nie liczył jej drugi raz. */ readonly mesh?: Pick<Shape, 'pos' | 'idx'> }
 /** Otwór do wywiercenia, w jednostkach rysunku. Pogłębienie stożkowe ma zawsze 90°. */
-export type HoleSpec = Pick<Feature, 'd' | 'depth' | 'flat' | 'thread' | 'head'>;
+export type HoleSpec = Pick<Feature, 'd' | 'depth' | 'flat' | 'thread' | 'head'> & { /** Z tym polem to kieszeń albo rowek. */ readonly slot?: Omit<Slot, 'u'> };
 /** Dowolny punkt osi i kierunek w głąb. Z numerem zastępuje otwór, który już jest, i zaczyna się na powierzchni najbliższej punktowi p. */
-export interface HoleSpot { readonly p: Vec3; readonly dir: Vec3; readonly id?: number; /** Miejsce otworu w szyku. */ readonly tie?: Pick<Feature, 'pattern' | 'copy'> }
+export interface HoleSpot { readonly p: Vec3; readonly dir: Vec3; readonly id?: number; /** Kierunek długości kieszeni. */ readonly u?: Vec3; /** Miejsce otworu w szyku. */ readonly tie?: Pick<Feature, 'pattern' | 'copy'> }
 /** Walec w układzie bryły: końce na osi, promień i czy to otwór. */
 export interface Cylinder { readonly a: Vec3; readonly b: Vec3; readonly r: number; readonly inner: boolean }
 

@@ -1,14 +1,18 @@
 import type { BRepAdaptor_Surface, TopoDS_Edge, TopoDS_Shape } from 'replicad-opencascadejs';
 import { localFeature, withIds } from '../document/features';
 import { dot3 } from '../document/looks';
+import { girth, inSlot, toOutline } from '../document/pocket';
 import type { Feature, Shape } from '../document/types';
 import { type Vec3, isSimilarity3 } from '../geometry/mat3d';
 import { type Vec, TAU } from '../geometry/vec';
 import { type Mesh, materialOf } from './cover';
 import type { Runner } from './ops';
+import { Pockets } from './pockets';
 import { type Cylinder, type HoleSpec, type HoleSpot, KernelError, type Placed } from './protocol';
 
 const walk = (p: Vec3, d: Vec3, t: number): Vec3 => ({ x: p.x + d.x * t, y: p.y + d.y * t, z: p.z + d.z * t });
+/** Rodzaj cechy z jej wymiarów; kieszeń bez podanego kierunku biegnie w dowolnym. */
+const shapeOf = (s: HoleSpec, dir: Vec3, u?: Vec3): Pick<Feature, 'kind' | 'slot'> => (s.slot ? { kind: 'pocket', slot: { ...s.slot, u: u ?? across(dir) } } : { kind: 'hole' });
 const minus = (a: Vec3, b: Vec3): Vec3 => ({ x: a.x - b.x, y: a.y - b.y, z: a.z - b.z });
 const cross3 = (a: Vec3, b: Vec3): Vec3 => ({ x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x });
 /** Dowolny kierunek prostopadły do d. */
@@ -25,7 +29,7 @@ type End = 'bottom' | 'shoulder' | 'open';
 interface Span { a: number; b: number; i: number }
 /** Miejsce w kształcie, które zajmuje otwór: na odcinku a–b sięga promienia r. */
 interface Zone { a: number; b: number; r: number }
-interface Side { face: TopoDS_Shape; edges: { edge: TopoDS_Edge; pts: Vec3[] }[] }
+export interface Side { face: TopoDS_Shape; edges: { edge: TopoDS_Edge; pts: Vec3[] }[] }
 
 /** Walce, fazy i krawędzie jednego kształtu, po których rozpoznaje się otwory. */
 class Measured {
@@ -134,6 +138,7 @@ class Measured {
 
 /** Wiercenie, zasypywanie i rozpoznawanie otworów. */
 export class Holes {
+  private readonly pockets = new Pockets(this);
   constructor(readonly k: Runner) {}
   /** Pomiar kształtu do wielokrotnego użycia. */
   measured(shape: TopoDS_Shape): Measured { return new Measured(this, shape); }
@@ -175,7 +180,7 @@ export class Holes {
    * Walec, na którym leży ściana, z zakresem wzdłuż osi; null, gdy to inna powierzchnia. Część programów zapisuje w STEP walce
    * jako powierzchnie B-spline albo wyciągnięcia, więc te sprawdzamy po punktach i normalnych. around to kierunki od osi do ściany.
    */
-  private roundOf(x: TopoDS_Shape, tol: number): { o: Vec3; d: Vec3; r: number; inner: boolean; v0: number; v1: number; around: () => Vec3[] } | null {
+  roundOf(x: TopoDS_Shape, tol: number): { o: Vec3; d: Vec3; r: number; inner: boolean; v0: number; v1: number; around: () => Vec3[] } | null {
     const { oc, s } = this.k;
     const face = s.use(oc.TopoDS.Face(x));
     const f = s.use(new oc.BRepAdaptor_Surface(face, true));
@@ -259,9 +264,10 @@ export class Holes {
     if (!isSimilarity3(a.m)) throw new KernelError('Ta bryła jest rozciągnięta nierówno i nie nadaje się do tej operacji');
     const shape = k.load(a.brep);
     const known = withIds(a.features ?? []);
-    const old = (id: number): Feature => { const f = known.find((x) => x.id === id && x.kind === 'hole'); if (!f) throw new KernelError('Tego otworu nie ma już w bryle. Wskaż go jeszcze raz'); return f; };
+    const old = (id: number): Feature => { const f = known.find((x) => x.id === id && x.kind !== 'stud'); if (!f) throw new KernelError('Tego otworu nie ma już w bryle. Wskaż go jeszcze raz'); return f; };
     // Kształt zostaje w swoim układzie, więc przeliczamy do niego i miejsca, i wielkości.
-    const next = spots.map(({ p, dir, id, tie }) => ({ f: localFeature({ kind: 'hole', at: p, dir, ...spec!, ...tie }, a.m), was: id === undefined ? null : old(id) }));
+    const next = spots.map(({ p, dir, id, u, tie }) => ({ f: localFeature({ ...spec!, at: p, dir, ...shapeOf(spec!, dir, u), ...tie } as Feature, a.m), was: id === undefined ? null : old(id) }));
+    if (spec?.slot) for (const { f } of next) Pockets.check(f);
     if (spec) {
       positive(spec.d, ...(spec.depth === null ? [] : [spec.depth]), ...(spec.head ? [spec.head.d, spec.head.depth] : []));
       if (spec.head && spec.head.d <= spec.d) throw new KernelError('Pogłębienie musi być szersze od otworu');
@@ -283,9 +289,9 @@ export class Holes {
     // Oś każdego otworu, a przy zmienianych jeszcze cztery linie przy ścianie: na osi może już być węższy otwór.
     const lines = next.flatMap(({ f }, i) => {
       const p = walk(f.at, f.dir, dot3(minus(mid, f.at), f.dir) - far);
-      const u = across(f.dir);
+      const u = f.slot?.u ?? across(f.dir);
       const w = cross3(f.dir, u);
-      const R = (Math.max(f.d, f.head?.d ?? 0) / 2) * 0.97;
+      const R = (Math.max(Math.min(f.d, f.slot?.length ?? Infinity), f.head?.d ?? 0) / 2) * 0.97;
       return [p, ...(still[i] ? [walk(p, u, R), walk(p, u, -R), walk(p, w, R), walk(p, w, -R)] : [])].map((q) => ({ p: q, q: walk(q, f.dir, far * 2), i }));
     });
     const walls: { axis: [number, number][]; all: [number, number][] }[] = next.map(() => ({ axis: [], all: [] }));
@@ -331,7 +337,7 @@ export class Holes {
     return [{ x: (lo.X() + hi.X()) / 2, y: (lo.Y() + hi.Y()) / 2, z: (lo.Z() + hi.Z()) / 2 }, Math.hypot(hi.X() - lo.X(), hi.Y() - lo.Y(), hi.Z() - lo.Z())];
   }
 
-  private cut(shape: TopoDS_Shape, tools: readonly TopoDS_Shape[], op: 'BRepAlgoAPI_Cut' | 'BRepAlgoAPI_Common' | 'BRepAlgoAPI_Fuse' = 'BRepAlgoAPI_Cut'): TopoDS_Shape {
+  cut(shape: TopoDS_Shape, tools: readonly TopoDS_Shape[], op: 'BRepAlgoAPI_Cut' | 'BRepAlgoAPI_Common' | 'BRepAlgoAPI_Fuse' = 'BRepAlgoAPI_Cut'): TopoDS_Shape {
     if (!tools.length) return shape;
     const { k } = this;
     const x = k.s.use(new k.oc[op]());
@@ -354,7 +360,8 @@ export class Holes {
   }
 
   /** Wiertło otworu, wystające o up nad wejście. Czubek ma 120°, tak jak rysuje się go według normy. */
-  private cutter(f: Feature, up: number, end: number): TopoDS_Shape {
+  cutter(f: Feature, up: number, end: number): TopoDS_Shape {
+    if (f.slot) return this.pockets.tool(f, up, end);
     const r = f.d / 2;
     const { head } = f;
     const top = head ? head.d / 2 : r;
@@ -389,14 +396,15 @@ export class Holes {
       // Krzyżujące się otwory nie mają osobnych brzegów, za to razem już tak.
       const group = own.flat();
       const again: Feature[] = [];
-      const free = rest.filter((f) => f.kind === 'hole').map((f) => ({ f, ...this.voidOf(sides, m, f) }));
+      const free = rest.filter((f) => f.kind !== 'stud').map((f) => ({ f, ...this.voidOf(sides, m, f) }));
       for (let found = true; found;) {
         found = false;
         for (const x of free) if (!again.includes(x.f) && x.faces.some((a) => group.some((b) => touching(a, b)))) { again.push(x.f); group.push(...x.faces.filter((a) => !group.includes(a))); found = true; }
       }
       // Fazy i nietypowe dno nie są zapisane w otworze, więc takiego otworu nie wolno wiercić od nowa.
       const together = () => (again.length && free.every((x) => !again.includes(x.f) || (!x.beveled && m.plain(x.f))) ? this.unwrap(shape, group) : null);
-      const lidded = () => this.unwrap(shape, own.flat(), { lids: true });
+      // Zaślepka na dnie kieszeni zamknęłaby otwór, który przez nią szedł.
+      const lidded = () => (holes.some((f) => f.kind === 'pocket') ? null : this.unwrap(shape, own.flat(), { lids: true }));
       // Otwór na wylot, który kończył się w usuwanym, ma dalej iść na wylot; nieprzelotowy zostaje i dostaje płaską zaślepkę.
       for (const [make, redo] of again.some((f) => f.depth === null) ? ([[together, again], [lidded, []]] as const) : ([[lidded, []], [together, again]] as const)) {
         const body = make();
@@ -407,15 +415,38 @@ export class Holes {
     holes.forEach((f, i) => {
       const [now, on] = i ? [this.sides(body), new Measured(this, body)] : [sides, m];
       const hole = this.voidOf(now, on, f);
-      const next = !hole.faces.length ? null : this.unwrap(body, hole.faces, { lids: true }) ?? attempt(() => this.plug(body, now, on, f, hole, [...holes.slice(i + 1), ...rest].filter((x) => x.kind === 'hole')));
+      const others = [...holes.slice(i + 1), ...rest].filter((x) => x.kind !== 'stud');
+      const next = !hole.faces.length ? null
+        : f.kind === 'pocket' ? this.unwrap(body, hole.faces) ?? attempt(() => this.pockets.wedge(body, now, f, hole.faces, others.filter((o) => this.meets(f, o)), others.flatMap((o) => this.voidOf(now, on, o).faces), this.middle(body)[1], on.tol))
+          : this.unwrap(body, hole.faces, { lids: true }) ?? attempt(() => this.plug(body, now, on, f, hole, others));
       if (next) body = next;
-      else if (!spare(f)) throw new KernelError('Tego otworu nie da się zasypać, bo jego ściana przechodzi w inny kształt bryły. Zakryj go bryłą i połącz je komendą SUMA');
+      else if (!spare(f)) throw new KernelError(f.kind === 'pocket' ? 'Tej kieszeni nie da się usunąć, bo jej ściana przechodzi w inny kształt bryły. Zakryj ją bryłą i połącz je komendą SUMA' : 'Tego otworu nie da się zasypać, bo jego ściana przechodzi w inny kształt bryły. Zakryj go bryłą i połącz je komendą SUMA');
     });
     return { body, again: [] };
   }
 
+  /** Czy otwory są tak blisko siebie, że jeden mógł naruszyć drugi? */
+  private meets(f: Feature, o: Feature): boolean {
+    const end = (x: Feature) => walk(x.at, x.dir, Math.min(Measured.limit(x), 1e6) + girth(x) / 2);
+    return apart(f.at, end(f), o.at, end(o)) < (girth(f) + girth(o)) * 0.55;
+  }
+  touching(a: Side, b: Side): boolean { return touching(a, b); }
+  /** Czy materiał ściany leży w bryle, którą daje beyond: przed płaszczyzną albo wewnątrz walca? */
+  holds(x: TopoDS_Shape): boolean {
+    const { oc, s } = this.k;
+    const cylinder = this.roundOf(x, 1e-6);
+    if (cylinder) return !cylinder.inner;
+    const face = s.use(oc.TopoDS.Face(x));
+    const surface = s.use(new oc.BRepAdaptor_Surface(face, true));
+    if (surface.GetType() !== oc.GeomAbs_SurfaceType.GeomAbs_Plane) return true;
+    const plane = s.use(surface.Plane());
+    const [a, b, n] = [s.use(plane.XAxis()), s.use(plane.YAxis()), s.use(plane.Axis())].map((q) => { const d = s.use(q.Direction()); return { x: d.X(), y: d.Y(), z: d.Z() }; }) as [Vec3, Vec3, Vec3];
+    const out = (dot3(cross3(a, b), n) > 0 ? 1 : -1) * (face.Orientation() === oc.TopAbs_Orientation.TopAbs_REVERSED ? -1 : 1);
+    return out < 0;
+  }
+
   /** Ściany kształtu z punktami na krawędziach. */
-  private sides(shape: TopoDS_Shape): Side[] {
+  sides(shape: TopoDS_Shape): Side[] {
     const { oc, s } = this.k;
     return [...this.k.each(shape, 'FACE')].map((face) => ({
       face,
@@ -434,6 +465,7 @@ export class Holes {
 
   /** Ściany, z których zbudowany jest otwór: walec, pogłębienie, dno, fazy. */
   private voidOf(sides: readonly Side[], m: Measured, f: Feature): { faces: Side[]; zones: Zone[]; beveled: boolean } {
+    if (f.kind === 'pocket') return { faces: this.pockets.faces(sides, f, m.tol), zones: [], beveled: false };
     const { tol } = m;
     const r = f.d / 2;
     const { head } = f;
@@ -551,10 +583,10 @@ export class Holes {
     const depthOf = (x: Feature) => Measured.limit(x) + x.d;
     const near = others.filter((o) => {
       const [p, q] = [{ a: f.at, b: walk(f.at, f.dir, depthOf(f)) }, { a: o.at, b: walk(o.at, o.dir, depthOf(o)) }];
-      return apart(p.a, p.b, q.a, q.b) < (Math.max(f.d, f.head?.d ?? 0) + Math.max(o.d, o.head?.d ?? 0)) * 0.55;
+      return apart(p.a, p.b, q.a, q.b) < (Math.max(f.d, f.head?.d ?? 0) + (o.kind === 'pocket' ? girth(o) : Math.max(o.d, o.head?.d ?? 0))) * 0.55;
     });
     // Sąsiad, który zaczynał się w tym otworze albo ściął coś nad swoim wejściem, zostaje otwarty na zewnątrz.
-    const above = (o: Feature) => (within(f, walk(o.at, o.dir, -o.d * 0.05)) || m.spans(o, (o.head?.d ?? o.d) / 2).some((c) => c.a < -tol && c.a < Measured.limit(o)) ? size : o.d * 0.1);
+    const above = (o: Feature) => (o.kind === 'pocket' || within(f, walk(o.at, o.dir, -o.d * 0.05)) || m.spans(o, (o.head?.d ?? o.d) / 2).some((c) => c.a < -tol && c.a < Measured.limit(o)) ? size : o.d * 0.1);
     const foreign = near.flatMap((o) => this.voidOf(sides, m, o).faces);
 
     // Otwór przez kilka ścian to kilka osobnych kawałków, każdy z własnym korkiem.
@@ -623,7 +655,7 @@ export class Holes {
     return k.isValid(out) && count(out) <= count(shape) && k.volume(out) > k.volume(shape) ? out : null;
   }
 
-  private solids(shape: TopoDS_Shape): TopoDS_Shape[] { return shape.IsNull() ? [] : [...this.k.each(shape, 'SOLID')]; }
+  solids(shape: TopoDS_Shape): TopoDS_Shape[] { return shape.IsNull() ? [] : [...this.k.each(shape, 'SOLID')]; }
 
   private ballOf(surface: BRepAdaptor_Surface): { c: Vec3; r: number } {
     const { oc, s } = this.k;
@@ -648,7 +680,7 @@ export class Holes {
   }
 
   /** Bryła ograniczona przedłużoną ścianą: prostopadłościan na płaszczyźnie albo cały walec. Innych powierzchni nie przedłużamy. */
-  private beyond(x: TopoDS_Shape, f: Feature, size: number): { key: string; body: TopoDS_Shape } | null {
+  beyond(x: TopoDS_Shape, f: Feature, size: number): { key: string; body: TopoDS_Shape } | null {
     const { k } = this;
     const { oc, s } = k;
     const surface = s.use(new oc.BRepAdaptor_Surface(s.use(oc.TopoDS.Face(x)), true));
@@ -727,7 +759,8 @@ export class Holes {
     const some = (f: Feature, t: number) => { const [u, c] = [across(f.dir), walk(f.at, f.dir, t)]; const w = cross3(f.dir, u); return [0.3, 0.75].some((k) => Array.from({ length: 12 }, (_, i) => ((i + 0.31) / 12) * TAU).some((a) => full(walk(walk(c, u, Math.cos(a) * k * (f.d / 2)), w, Math.sin(a) * k * (f.d / 2))))); };
     const coreOf = (f: Feature) => m.find(f, f.d / 2, 0, Measured.limit(f));
     // Walec, od którego zaczyna się inny otwór, nie jest dalszą ścianą tego.
-    const taken = new Set(list.map((f) => coreOf(f)?.i));
+    const taken = new Set(list.filter((f) => f.kind !== 'pocket').map((f) => coreOf(f)?.i));
+    const sides = list.some((f) => f.kind === 'pocket') ? this.sides(shape) : [];
     const one = (f: Feature, turned = false): { f: Feature; i: number } | null => {
       const r = f.d / 2;
       const hole = f.kind === 'hole';
@@ -744,7 +777,7 @@ export class Holes {
       const top = flared || (edge0.a < -tol && m.kept(f, edge0)) ? 0 : mouth.end;
       const beyond = last.b + f.d * 0.32;
       // Otwór nieprzelotowy, który kończy się w innym otworze, nadal jest nieprzelotowy i ma swoją głębokość.
-      const joined = hole && f.depth !== null && f.depth > last.b - tol && list.some((o) => o !== f && o.kind === 'hole' && within(o, walk(f.at, f.dir, beyond)));
+      const joined = hole && f.depth !== null && f.depth > last.b - tol && list.some((o) => o !== f && o.kind !== 'stud' && within(o, walk(f.at, f.dir, beyond)));
       const open = hole && !joined && !solid(f, beyond) && (f.depth === null || (!m.tip(f, last.b) && !some(f, beyond)));
       // Wejście zasłonięte, a drugi koniec wolny: to otwór wiercony od drugiej strony.
       if (open && !turned && !head && (!thread || thread.length === null) && solid(f, top - f.d * 0.05)) {
@@ -772,6 +805,7 @@ export class Holes {
     const used = new Map<number, number>();
     const out: Feature[] = [];
     for (const x of list) {
+      if (x.kind === 'pocket') { const f = this.pockets.kept(sides, x, mesh, tol); if (f) out.push(f); continue; }
       const found = one(x);
       if (!found) continue;
       // Ten sam walec opisany dwa razy, na przykład po ponownym wierceniu: zostaje opis z gwintem.
@@ -935,7 +969,9 @@ function profileOf(zones: readonly Zone[]): Zone[] {
 const attempt = <T>(f: () => T | null): T | null => { try { return f(); } catch { return null; } };
 
 /** Czy punkt leży w walcu otworu o? */
-const within = (o: Feature, p: Vec3): boolean => { const t = dot3(minus(p, o.at), o.dir); return t > -o.d && t < Measured.limit(o) + o.d / 2 && offAxis(o.at, o.dir, p) < Math.max(o.d, (o.head && t < o.head.depth ? o.head.d : 0)) / 2; };
+const within = (o: Feature, p: Vec3): boolean => {
+  if (o.kind === 'pocket') { const q = inSlot(o, p); return q.t > -o.d && q.t < Measured.limit(o) + o.d * 0.05 && toOutline(o, q.x, q.y) < 0; }
+  const t = dot3(minus(p, o.at), o.dir); return t > -o.d && t < Measured.limit(o) + o.d / 2 && offAxis(o.at, o.dir, p) < Math.max(o.d, (o.head && t < o.head.depth ? o.head.d : 0)) / 2; };
 
 /** Czy to próbki tej samej krawędzi, być może przebieganej w drugą stronę? */
 const alike = (a: readonly Vec3[], b: readonly Vec3[], tol: number): boolean => { const near = (p: Vec3, q: Vec3) => Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z) < tol; return near(a[4]!, b[4]!) && ((near(a[0]!, b[0]!) && near(a[8]!, b[8]!)) || (near(a[0]!, b[8]!) && near(a[8]!, b[0]!))); };
@@ -945,6 +981,8 @@ const touching = (a: Side, b: Side): boolean => a.edges.some((x) => b.edges.some
 
 /** Czy otwór a w całości obejmuje otwór b w tym samym miejscu? */
 function covers(a: Feature, b: Feature, tol: number): boolean {
+  if (a.kind !== b.kind) return false;
+  if (a.kind === 'pocket') return Pockets.covers(a, b, tol);
   if (Math.hypot(a.at.x - b.at.x, a.at.y - b.at.y, a.at.z - b.at.z) > tol || dot3(a.dir, b.dir) < 1 - 1e-9 || a.d < b.d - tol) return false;
   if (a.depth !== null && (b.depth === null || a.depth < b.depth - tol)) return false;
   return !b.head || a.d >= b.head.d - tol || (a.head?.kind === 'bore' && a.head.d >= b.head.d - tol && a.head.depth >= b.head.depth - tol) || (a.head?.kind === b.head.kind && a.head.d - a.d >= b.head.d - b.d - tol && a.head.d >= b.head.d - tol);

@@ -1,12 +1,15 @@
 import { formatNumber } from '../document/dimension';
 import { localFeature, moveFeature, sameBore, withIds } from '../document/features';
 import { loose, places, setOf, stepOf } from '../document/holePattern';
-import { LOOKS, dot3, frameOf, project, unproject } from '../document/looks';
+import { type Frame, LOOKS, dot3, frameOf, project, unproject } from '../document/looks';
 import { firstHit } from '../document/pierce';
+import { girth, outlineAt } from '../document/pocket';
 import { FLAT } from '../document/projection';
 import { box3 } from '../document/solid';
 import { type Draft, type Feature, type HolePattern, MODEL, type SolidEnt } from '../document/types';
 import { viewUnder } from '../document/viewSet';
+import { flatten } from '../geometry/curves';
+import type { Vec3 } from '../geometry/mat3d';
 import { type Vec, DEG, TAU, angleOf, cross, dist, perp, polar, sub, v } from '../geometry/vec';
 import { type Answer, type Ask, type CommandContext, type CommandDef, type Script, askNumber, askPoint } from '../interaction/command';
 import { say, pick, ready, rebuild, takeChosen, times } from './holeEdit';
@@ -15,7 +18,26 @@ import { specOfFeature } from './holes';
 /** Ustawienia szyku tak, jak widać je na rysunku: odstępy w prawo i w górę, kąty przeciwnie do wskazówek zegara. */
 interface State { readonly kind: 'grid' | 'ring'; readonly nu: number; readonly nv: number; readonly dx: number; readonly dy: number; readonly turn: number; readonly c: Vec; readonly n: number; readonly sweep: number }
 const MOST = 500;
-const wide = (f: Feature): number => Math.max(f.d, f.thread?.d ?? 0, f.head?.d ?? 0);
+const wide = girth;
+/** Obrys otworu na rzucie: okrąg albo wielokąt kieszeni. */
+interface Foot { readonly c: Vec; readonly r: number; readonly poly: readonly Vec[] | null }
+const footOf = (f: Feature, frame: Frame, p: Vec3 = f.at, u: Vec3 | undefined = f.slot?.u): Foot => ({ c: project(frame, p), r: wide(f) / 2, poly: f.slot ? outlineAt(f, project(frame, p), project(frame, u!)).flatMap((k) => flatten(k, f.d * 1e-3, true)) : null });
+const ring32 = (f: Foot): readonly Vec[] => f.poly ?? Array.from({ length: 32 }, (_, i) => polar(f.c, (i / 32) * TAU, f.r));
+/** Czy dwa obrysy na siebie nachodzą? Wypukłe wielokąty rozdziela kierunek prostopadły do któregoś z boków. */
+function clash(a: Foot, b: Foot): boolean {
+  if (dist(a.c, b.c) > a.r + b.r) return false;
+  if (!a.poly && !b.poly) return dist(a.c, b.c) < a.r + b.r - 1e-9;
+  const [p, q] = [ring32(a), ring32(b)];
+  const tol = 1e-6 * (a.r + b.r);
+  return [p, q].every((side) => side.every((s, i) => {
+    const n = perp(sub(side[(i + 1) % side.length]!, s));
+    const l = Math.hypot(n.x, n.y);
+    if (l < 1e-12) return true;
+    const reach = (list: readonly Vec[]) => { const d = list.map((x) => (x.x * n.x + x.y * n.y) / l); return [Math.min(...d), Math.max(...d)] as const; };
+    const [m, k] = [reach(p), reach(q)];
+    return m[1] > k[0] + tol && k[1] > m[0] + tol;
+  }));
+}
 
 function* pattern(ctx: CommandContext): Script {
   const { doc } = ctx;
@@ -76,28 +98,30 @@ function* pattern(ctx: CommandContext): Script {
     return { ...loose(source), ...(next && { pattern: { ...next, ...(kept && { skip: kept }) } }) };
   };
 
-  const others = all.filter((f) => f.kind === 'hole' && !members.includes(f) && Math.abs(dot3(f.dir, source.dir)) > 1 - 1e-6);
+  const others = all.filter((f) => f.kind !== 'stud' && !members.includes(f) && Math.abs(dot3(f.dir, source.dir)) > 1 - 1e-6);
   const box = box3(e);
   const far = Math.hypot(box.maxX - box.minX, box.maxY - box.minY, box.maxZ - box.minZ) * 2 + dist(base, v(0, 0));
   /** Czy w tym miejscu da się wywiercić otwór. Tam, gdzie stoi otwór tego szyku, materiał zaraz wróci. */
-  const check = (p: Feature['at']): 'ok' | 'off' | 'taken' => {
-    const q = project(frame, p);
-    if (others.some((f) => dist(q, project(frame, f.at)) < (wide(f) + size) / 2 - 1e-9)) return 'taken';
-    if (members.some((f) => dist(q, project(frame, f.at)) < wide(f) / 2 + 1e-9)) return 'ok';
+  const check = (p: Vec3, u?: Vec3): 'ok' | 'off' | 'taken' => {
+    const mine = footOf(source, frame, p, u);
+    if (others.some((f) => clash(mine, footOf(f, frame)))) return 'taken';
+    const speck: Foot = { c: mine.c, r: 1e-9, poly: null };
+    if (members.some((f) => (f.slot ? clash(speck, footOf(f, frame)) : dist(mine.c, project(frame, f.at)) < wide(f) / 2 + 1e-9))) return 'ok';
     const { dir } = source;
     return firstHit(e, { x: p.x - dir.x * far, y: p.y - dir.y * far, z: p.z - dir.z * far }, dir) === null ? 'off' : 'ok';
   };
-  const spotsOf = (s: State) => places(goalOf(s)).map((q) => ({ ...q, state: q.i || q.j ? check(q.p) : 'ok' as const }));
-  const ghost = (s: State): Draft[] => spotsOf(s).flatMap(({ p, state }): Draft[] => {
-    const [c, r] = [m.toPaper(project(frame, p)), (size / 2) * m.k];
+  const spotsOf = (s: State) => places(goalOf(s)).map((q) => ({ ...q, state: q.i || q.j ? check(q.p, q.u) : 'ok' as const }));
+  const ghost = (s: State): Draft[] => spotsOf(s).flatMap(({ p, u, state }): Draft[] => {
+    const [c, r] = [m.toPaper(project(frame, p)), (source.slot ? source.d / 2 : size / 2) * m.k];
+    if (state === 'ok' && source.slot) return [{ type: 'polyline', closed: true, pts: footOf(source, frame, p, u).poly!.map((q) => m.toPaper(q)) }];
     // Przekreślone miejsca zostaną pominięte.
     return state === 'ok' ? [{ type: 'circle', c, r }] : [45, 135].map((a) => ({ type: 'line', a: polar(c, a * DEG, r), b: polar(c, a * DEG, -r) }));
   });
   const problem = (s: State): string | null => {
     if ((s.kind === 'grid' ? s.nu * s.nv : s.n) > MOST) return `Szyk może mieć najwyżej ${MOST} otworów`;
-    if (s.kind === 'ring' && dist(s.c, base) < size / 2) return 'Środek okręgu musi leżeć poza otworem';
-    const pts = places(goalOf(s), true).map((q) => project(frame, q.p));
-    return pts.some((a, i) => pts.some((b, j) => j > i && dist(a, b) < size - 1e-9)) ? `Jeden otwór nachodzi wtedy na drugi, bo mają Ø${n2(size)} ${units}. Podaj większy odstęp` : null;
+    if (s.kind === 'ring' && (source.slot ? clash({ c: s.c, r: 1e-9, poly: null }, footOf(source, frame)) : dist(s.c, base) < size / 2)) return 'Środek okręgu musi leżeć poza otworem';
+    const feet = places(goalOf(s), true).map((q) => footOf(source, frame, q.p, q.u));
+    return feet.some((a, i) => feet.some((b, j) => j > i && clash(a, b))) ? `Jeden otwór nachodzi wtedy na drugi, bo mają ${source.slot ? `${n2(source.d)}×${n2(source.slot.length)}` : `Ø${n2(size)}`} ${units}. Podaj większy odstęp` : null;
   };
   const label = (s: State): string => (s.kind === 'grid' ? `${s.nu} × ${s.nv}${s.nu * s.nv > 1 ? ` co ${[...(s.nu > 1 ? [s.dx] : []), ...(s.nv > 1 ? [s.dy] : [])].map(n2).join(' × ')} ${units}` : ''}`
     : `${s.n} po okręgu Ø${n2(dist(s.c, base) * 2)}${s.n > 1 ? `, co ${n2(Math.abs(stepOf({ kind: 'ring', n: s.n, sweep: s.sweep } as Extract<HolePattern, { kind: 'ring' }>)) / DEG)}°` : ''}`);
@@ -170,11 +194,11 @@ function* pattern(ctx: CommandContext): Script {
   const old = new Map(members.slice(1).map((f) => [`${f.copy!.i},${f.copy!.j}`, f]));
   const spec = specOfFeature(source);
   const stay = new Set<number>();
-  const spots = list.filter((q) => q.state === 'ok' && (q.i || q.j)).flatMap(({ i, j, p }) => {
+  const spots = list.filter((q) => q.state === 'ok' && (q.i || q.j)).flatMap(({ i, j, p, u }) => {
     const was = same ? old.get(`${i},${j}`) : undefined;
     if (was) stay.add(was.id!);
-    if (was && dist(project(frame, was.at), project(frame, p)) < 1e-7 * Math.max(1, far) && sameBore(was, spec) && JSON.stringify(was.thread) === JSON.stringify(spec.thread)) return [];
-    return [{ ...(was && { id: was.id! }), p, dir: source.dir, tie: { copy: { of: source.id!, i, j } } }];
+    if (was && dist(project(frame, was.at), project(frame, p)) < 1e-7 * Math.max(1, far) && sameBore(was, spec) && JSON.stringify(was.thread) === JSON.stringify(spec.thread) && (!u || Math.abs(dot3(u, was.slot!.u)) > 1 - 1e-9)) return [];
+    return [{ ...(was && { id: was.id! }), p, dir: source.dir, ...(u && { u }), tie: { copy: { of: source.id!, i, j } } }];
   });
   const drop = members.slice(1).map((f) => f.id!).filter((x) => !stay.has(x));
   const keep = all.map((f) => localFeature(f === source ? goal : f, e.m));

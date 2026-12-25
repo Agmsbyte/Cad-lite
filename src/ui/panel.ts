@@ -313,7 +313,7 @@ export class Panel {
           ...row('Objętość', `${f(volume)} ${units}³`), ...row('Powierzchnia', `${f(area)} ${units}²`),
           ...(e.shape.brep ? [] : row('Rodzaj', 'siatka: bez składania i STEP')),
           ...this.holes(e),
-          ...(e.shape.brep ? [h('div', { class: 'buttons wide' }, h('button', { type: 'button', class: 'btn', onclick: () => this.cad.run('HOLE') }, 'Dodaj otwory'), h('button', { type: 'button', class: 'btn', title: 'Gwint na istniejącym wałku albo w otworze', onclick: () => this.cad.run('THREAD') }, 'Dodaj gwint'), h('button', { type: 'button', class: 'btn', title: 'Szuka otworów, których program jeszcze nie zna, np. wyciętych walcem', onclick: () => this.cad.run('HOLEFIND') }, 'Rozpoznaj otwory'))] : []),
+          ...(e.shape.brep ? [h('div', { class: 'buttons wide' }, h('button', { type: 'button', class: 'btn', onclick: () => this.cad.run('HOLE') }, 'Dodaj otwory'), h('button', { type: 'button', class: 'btn', title: 'Rowek pod wpust, zwykły rowek, kieszeń prostokątna albo rowek w piaście', onclick: () => this.cad.run('POCKET') }, 'Dodaj kieszeń'), h('button', { type: 'button', class: 'btn', title: 'Gwint na istniejącym wałku albo w otworze', onclick: () => this.cad.run('THREAD') }, 'Dodaj gwint'), h('button', { type: 'button', class: 'btn', title: 'Szuka otworów, których program jeszcze nie zna, np. wyciętych walcem', onclick: () => this.cad.run('HOLEFIND') }, 'Rozpoznaj otwory'))] : []),
         ];
       }
       case 'view': return [
@@ -471,7 +471,7 @@ export class Panel {
   private holes(e: SolidEnt): Node[] {
     const { units, comma } = this.doc.modelSettings;
     const groups = new Map<string, number[]>();
-    for (const f of withIds(e.shape.features ?? [])) if (f.kind === 'hole' || f.thread) { const t = describeHole(moveFeature(f, e.m), UNIT_MM[units], comma ? ',' : '.'); groups.set(t, [...(groups.get(t) ?? []), f.id!]); }
+    for (const f of withIds(e.shape.features ?? [])) if (f.kind !== 'stud' || f.thread) { const t = describeHole(moveFeature(f, e.m), UNIT_MM[units], comma ? ',' : '.'); groups.set(t, [...(groups.get(t) ?? []), f.id!]); }
     if (!groups.size) return [];
     const run = (ids: number[], cmd: string) => () => { chooseHoles({ solid: e.id, ids }); this.cad.run(cmd); };
     const fixed = !e.shape.brep || !this.doc.isEditable(e);
@@ -486,7 +486,7 @@ export class Panel {
       const name = patternText(moveFeature(f, e.m).pattern!, units, (n) => pl(Number(formatNumber(n, 2))));
       return [h('li', { class: 'two' }, h('span', {}, name), h('button', { type: 'button', class: 'btn', disabled: fixed, 'aria-label': `Zmień szyk ${name}`, onclick: run([f.id!], 'HOLEPATTERN') }, 'Zmień'))];
     });
-    return [h('div', { class: 'wide' }, h('div', { class: 'label' }, 'Otwory i gwinty'), h('ul', { class: 'holes' }, ...list), ...(sets.length ? [h('div', { class: 'label' }, 'Szyki'), h('ul', { class: 'holes' }, ...sets)] : []))];
+    return [h('div', { class: 'wide' }, h('div', { class: 'label' }, 'Otwory, kieszenie i gwinty'), h('ul', { class: 'holes' }, ...list), ...(sets.length ? [h('div', { class: 'label' }, 'Szyki'), h('ul', { class: 'holes' }, ...sets)] : []))];
   }
 
   /** Ramka tolerancji albo baza. */

@@ -1,5 +1,6 @@
 import { type Mat3D, type Vec3, apply3, invert3 } from '../geometry/mat3d';
-import type { Feature } from './types';
+import { describePocket } from './pocket';
+import type { Feature, Slot } from './types';
 
 /** Otwór lub gwint razem z bryłą przesuniętą, obróconą albo przeskalowaną przez m. */
 export function moveFeature(f: Feature, m: Mat3D): Feature {
@@ -13,6 +14,7 @@ export function moveFeature(f: Feature, m: Mat3D): Feature {
     ...(f.reach !== undefined && { reach: f.reach * k }), ...(f.lead !== undefined && { lead: f.lead * k }), ...(f.walls && { walls: f.walls.map(([a, b]) => [a * k, b * k] as const) }),
     ...(f.thread && { thread: { ...f.thread, d: f.thread.d * k, core: f.thread.core * k, length: f.thread.length === null ? null : f.thread.length * k } }),
     ...(f.head && { head: { ...f.head, d: f.head.d * k, depth: f.head.depth * k } }),
+    ...(f.slot && { slot: { ...f.slot, u: { x: way(f.slot.u).x / k, y: way(f.slot.u).y / k, z: way(f.slot.u).z / k }, length: f.slot.length * k, r: f.slot.r * k, ...(f.slot.bore !== undefined && { bore: f.slot.bore * k }) } }),
     ...(s && { pattern: s.kind === 'grid' ? { ...s, u: way(s.u), v: way(s.v) } : { ...s, c: apply3(m, s.c.x, s.c.y, s.c.z), t: way(s.t) } }),
   };
 }
@@ -40,15 +42,17 @@ export function joinFeatures(lists: readonly (readonly Feature[])[]): Feature[] 
 }
 
 /** Czy otwór ma już dokładnie taki kształt? Wtedy zmienia się najwyżej jego gwint. */
-export function sameBore(f: Feature, s: Pick<Feature, 'd' | 'depth' | 'flat' | 'head'>): boolean {
+export function sameBore(f: Feature, s: Pick<Feature, 'd' | 'depth' | 'flat' | 'head'> & { readonly slot?: Omit<Slot, 'u'> }): boolean {
   const near = (a: number, b: number) => Math.abs(a - b) <= 1e-6 * Math.max(1, Math.abs(a));
   if (!near(f.d, s.d) || (f.depth === null) !== (s.depth === null) || (f.depth !== null && (!near(f.depth, s.depth!) || !!f.flat !== !!s.flat))) return false;
+  if (f.slot || s.slot) return !!f.slot && !!s.slot && f.slot.use === s.slot.use && near(f.slot.length, s.slot.length) && Math.abs(f.slot.r - s.slot.r) < 1e-6 * Math.max(1, f.d);
   return !f.head || !s.head ? !f.head && !s.head : f.head.kind === s.head.kind && near(f.head.d, s.head.d) && near(f.head.depth, s.head.depth);
 }
 
 /** Opis według ISO 15786: gwint×długość/wiertło×głębokość, a pogłębienie po kresce. Zawsze w milimetrach. */
 export function describeHole(f: Feature, mm: number, separator: string): string {
   const n = (x: number) => String(Number((x * mm).toFixed(2))).replace('.', separator);
+  if (f.kind === 'pocket') return describePocket(f, n);
   const deep = (x: number | null) => (x === null ? '' : `×${n(x)}`);
   const { thread: t, head: h } = f;
   if (f.kind === 'stud') return t ? `${t.name}${deep(t.length)}` : `Ø${n(f.d)}`;

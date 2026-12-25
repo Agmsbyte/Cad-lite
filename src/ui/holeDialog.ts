@@ -1,4 +1,5 @@
 import { describeHole } from '../document/features';
+import { asFeature } from '../document/pocket';
 import { SCREWS, THREADS, drillDepth } from '../document/screws';
 import type { Vec } from '../geometry/vec';
 import type { HoleSpec } from '../kernel/protocol';
@@ -115,7 +116,7 @@ export function openHole(done: (spec: HoleSpec, all: boolean) => void, now?: { s
     if ('wrong' in spec) { info.textContent = spec.wrong; view.classList.add('off'); return; }
     view.classList.remove('off');
     view.replaceChildren(drawing(spec));
-    info.textContent = `Na rysunku: ${describeHole({ kind: 'hole', at: { x: 0, y: 0, z: 0 }, dir: { x: 0, y: 0, z: -1 }, ...spec }, 1, ',')}`;
+    info.textContent = `Na rysunku: ${describeHole(asFeature(spec), 1, ',')}`;
   }
   const number = (key: 'd' | 'depth' | 'length' | 'headD' | 'headH', label: string, opt: { disabled?: boolean; hint?: string } = {}) => [h('label', { htmlFor: `hole-${key}` }, label), h('input', {
     id: `hole-${key}`, value: opt.disabled ? '' : s[key], inputMode: 'decimal', autocomplete: 'off', disabled: opt.disabled, placeholder: opt.hint ?? '',

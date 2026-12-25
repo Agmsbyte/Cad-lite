@@ -4,9 +4,10 @@ import { type Frame, LOOKS, dot3, frameOf, unproject } from '../document/looks';
 import { firstHit } from '../document/pierce';
 import { FLAT, type ViewMap } from '../document/projection';
 import { type ThreadSize, SCREWS, coreOf, threadsFor } from '../document/screws';
+import { asFeature } from '../document/pocket';
 import { box3 } from '../document/solid';
 import { placedSolids } from '../document/space';
-import { type Draft, type Entity, type Feature, MODEL, type SolidEnt, UNIT_MM } from '../document/types';
+import { type Draft, type Entity, type Feature, MODEL, type Slot, type SolidEnt, UNIT_MM } from '../document/types';
 import { viewUnder, viewsOf } from '../document/viewSet';
 import { type Vec3, scale3 } from '../geometry/mat3d';
 import { type Vec, add, dist, v } from '../geometry/vec';
@@ -19,14 +20,14 @@ import { compute, placed } from './solids';
 let held: HoleSpec | null = null;
 export const holdHole = (s: HoleSpec | null): void => { held = s; };
 
-const ORIGIN: Pick<Feature, 'kind' | 'at' | 'dir'> = { kind: 'hole', at: { x: 0, y: 0, z: 0 }, dir: { x: 0, y: 0, z: -1 } };
-export const inUnits = (s: HoleSpec, k: number): HoleSpec => specOfFeature(moveFeature({ ...ORIGIN, ...s }, scale3(k)));
+export const inUnits = (s: HoleSpec, k: number): HoleSpec => specOfFeature(moveFeature(asFeature(s), scale3(k)));
 /** Same wymiary otworu, bez miejsca. */
-export const specOfFeature = (f: Feature): HoleSpec => ({ d: f.d, depth: f.depth, ...(f.flat && f.depth !== null && { flat: true as const }), ...(f.thread && { thread: f.thread }), ...(f.head && { head: f.head }) });
+export const specOfFeature = (f: Feature): HoleSpec => ({ d: f.d, depth: f.depth, ...(f.flat && f.depth !== null && { flat: true as const }), ...(f.thread && { thread: f.thread }), ...(f.head && { head: f.head }), ...(f.slot && { slot: slotOf(f.slot) }) });
+export const slotOf = ({ u: _, ...rest }: Slot): Omit<Slot, 'u'> => rest;
 
-interface Aim { solid: SolidEnt; p: Vec3; dir: Vec3 }
+export interface Aim { solid: SolidEnt; p: Vec3; dir: Vec3 }
 /** Bryła pod wskazanym punktem i kierunek wiercenia: w modelu z góry, na rzucie w głąb od patrzącego. Napis = dlaczego się nie da. */
-function aim(ctx: CommandContext, at: Vec): Aim | string {
+export function aim(ctx: CommandContext, at: Vec): Aim | string {
   const { doc } = ctx;
   let frame: Frame = LOOKS.top;
   let flat = at;
@@ -79,7 +80,7 @@ function* holes(ctx: CommandContext): Script {
   const spec = inUnits(held, 1 / mm);
   held = null;
   if (doc.layout) { if (!viewsOf(doc, doc.active).length) { ctx.print('Na tym arkuszu nie ma rzutów brył. Wierć w modelu albo wstaw rzuty'); return; } } else ctx.ui('flat');
-  const label = describeHole({ ...ORIGIN, ...spec }, mm, doc.modelSettings.comma ? ',' : '.');
+  const label = describeHole(asFeature(spec), mm, doc.modelSettings.comma ? ',' : '.');
   /** Przejście między modelem a bieżącą zakładką w tym miejscu. */
   const map = (p: Vec): ViewMap => { const view = doc.layout ? viewUnder(doc, [p]) : null; return view ? doc.views.map(view) : FLAT; };
   const wide = Math.max(spec.d, spec.thread?.d ?? 0, spec.head?.d ?? 0) / 2;
@@ -205,7 +206,7 @@ function* describe(ctx: CommandContext): Script {
   const { doc } = ctx;
   if (doc.layout && !viewsOf(doc, doc.active).length) { ctx.print('Na tym arkuszu nie ma rzutów brył'); return; }
   for (;;) {
-    const p = yield* askPoint('Otwór albo gwint do opisania');
+    const p = yield* askPoint('Otwór, kieszeń albo gwint do opisania');
     if (!p || typeof p === 'string') return;
     const view = doc.layout ? viewUnder(doc, [p]) : null;
     const seen = doc.layout && !view ? null : holeUnder(doc, p, view, doc.layout ? 1 : 6 / ctx.view.scale);

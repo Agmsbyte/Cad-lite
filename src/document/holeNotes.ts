@@ -1,7 +1,9 @@
+import { flatten } from '../geometry/curves';
 import { type Vec, add, dist, dot, mul, norm, perp, sub } from '../geometry/vec';
 import type { Drawing } from './document';
 import { along, describeHole, moveFeature, withIds } from './features';
 import { type Frame, LOOKS, dot3, frameOf, project } from './looks';
+import { isPocket, pocketOutline, toOutline } from './pocket';
 import { FLAT, type ViewMap } from './projection';
 import { placedSolids } from './space';
 import { type Draft, type EntityId, type Feature, type HoleAt, type LeaderEnt, type SolidEnt, UNIT_MM, type ViewEnt } from './types';
@@ -20,6 +22,12 @@ export interface HoleSeen {
 }
 
 const width = (f: Feature): number => Math.max(f.d, f.thread?.d ?? 0, f.head?.d ?? 0) / 2;
+/** Połowa szerokości, w jakiej widać z boku ścianę otworu albo kieszeni; n to kierunek na rzucie w poprzek jej osi. */
+export const halfAcross = (f: Feature, frame: Frame, n: Vec): number => {
+  if (!isPocket(f)) return f.d / 2;
+  const c = Math.min(1, Math.abs(dot(project(frame, f.slot.u), n)));
+  return (f.slot.length / 2 - f.slot.r) * c + (f.d / 2 - f.slot.r) * Math.sqrt(1 - c * c) + f.slot.r;
+};
 
 /** Otwory bryły w układzie rysunku. */
 export const holesOf = (e: SolidEnt, owner: EntityId = e.id): HoleAt[] => withIds(e.shape.features ?? []).map((f) => ({ owner, f: moveFeature(f, e.m) }));
@@ -29,14 +37,23 @@ interface Place { readonly score: number; readonly tip: (to: Vec) => Vec; readon
 function placeOf(f: Feature, frame: Frame, p: Vec, slack: number): (Place & { on: boolean }) | null {
   const facing = Math.abs(dot3(f.dir, frame.back));
   const c = project(frame, f.at);
+  if (facing > 1 - 1e-6 && isPocket(f)) {
+    const u = project(frame, f.slot.u);
+    const far = (q: Vec) => { const w = sub(q, c); return toOutline(f, dot(w, u), dot(w, perp(u))); };
+    const line = pocketOutline(f, frame).flatMap((k) => flatten(k, f.d * 1e-3, true));
+    // Strzałka trafia w obrys na drodze od środka do opisu.
+    const tip = (to: Vec): Vec => { const w = norm(sub(to, c)); let [lo, hi] = [0, f.slot.length + f.d]; for (let i = 0; i < 50; i++) { const t = (lo + hi) / 2; if (far(add(c, mul(w, t))) < 0) lo = t; else hi = t; } return add(c, mul(w, lo)); };
+    return { score: dist(p, c), on: far(p) <= slack, tip, outline: line };
+  }
   if (facing > 1 - 1e-6) return { score: dist(p, c), on: dist(p, c) <= width(f) + slack, tip: (to) => add(c, mul(norm(sub(to, c)), f.d / 2)), outline: { c, r: width(f) } };
   if (facing >= 1e-6) return null;
   const end = project(frame, along(f, f.depth ?? Math.max(f.reach ?? 0, ...(f.walls ?? []).map((x) => x[1]))));
   const [u, l] = [norm(sub(end, c)), dist(end, c)];
   const [t, off] = [dot(sub(p, c), u), Math.abs(dot(sub(p, c), perp(u)))];
   const foot = add(c, mul(u, Math.min(l, Math.max(0, t))));
-  const w = mul(perp(u), width(f));
-  return { score: off, on: t >= -slack && t <= l + slack && off <= width(f) + slack, tip: (to) => add(foot, mul(perp(u), (Math.sign(dot(sub(to, foot), perp(u))) || 1) * (f.d / 2))), outline: [add(c, w), add(end, w), sub(end, w), sub(c, w)] };
+  const side = isPocket(f) ? halfAcross(f, frame, perp(u)) : null;
+  const w = mul(perp(u), side ?? width(f));
+  return { score: off, on: t >= -slack && t <= l + slack && off <= (side ?? width(f)) + slack, tip: (to) => add(foot, mul(perp(u), (Math.sign(dot(sub(to, foot), perp(u))) || 1) * (side ?? f.d / 2))), outline: [add(c, w), add(end, w), sub(end, w), sub(c, w)] };
 }
 
 /** Płaszczyzna, na której szukamy otworów: rzut na arkuszu albo model widziany z góry. */

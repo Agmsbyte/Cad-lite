@@ -11,7 +11,7 @@ const plus = (a: Vec3, b: Vec3, k = 1): Vec3 => ({ x: a.x + b.x * k, y: a.y + b.
 const FULL = 2 * Math.PI;
 
 /** Miejsce szyku; (0, 0) to otwór źródłowy. */
-export interface Place { readonly i: number; readonly j: number; readonly p: Vec3 }
+export interface Place { readonly i: number; readonly j: number; readonly p: Vec3; /** Kierunek długości kieszeni; na okręgu obraca się razem z miejscem. */ readonly u?: Vec3 }
 
 /** Kąt między sąsiednimi otworami. Pełny okrąg dzieli się na tyle części, ile jest otworów, a niepełny ma otwór na obu końcach. */
 export const stepOf = (p: Extract<HolePattern, { kind: 'ring' }>): number => (Math.abs(Math.abs(p.sweep) - FULL) < 1e-9 ? p.sweep / p.n : p.sweep / Math.max(1, p.n - 1));
@@ -19,18 +19,27 @@ export const stepOf = (p: Extract<HolePattern, { kind: 'ring' }>): number => (Ma
 /** Miejsca szyku bez tych, z których otwór usunięto. all podaje także te puste. */
 export function places(f: Feature, all = false): Place[] {
   const { pattern: s } = f;
-  if (!s) return [{ i: 0, j: 0, p: f.at }];
+  const u = f.slot && { u: f.slot.u };
+  if (!s) return [{ i: 0, j: 0, p: f.at, ...u }];
   const list: Place[] = [];
-  if (s.kind === 'grid') for (let j = 0; j < s.nv; j++) for (let i = 0; i < s.nu; i++) list.push({ i, j, p: plus(plus(f.at, s.u, i), s.v, j) });
+  if (s.kind === 'grid') for (let j = 0; j < s.nv; j++) for (let i = 0; i < s.nu; i++) list.push({ i, j, p: plus(plus(f.at, s.u, i), s.v, j), ...u });
   else {
     // Ramię w poprzek osi otworu: środek mógł zostać wskazany na innej głębokości.
     const w = plus(f.at, s.c, -1);
     const deep = dot3(w, f.dir);
     const r = plus(w, f.dir, -deep);
     const o = plus(s.c, f.dir, deep);
-    for (let i = 0; i < s.n; i++) { const a = stepOf(s) * i; list.push({ i, j: 0, p: i ? plus(plus(o, r, Math.cos(a)), s.t, Math.sin(a)) : f.at }); }
+    for (let i = 0; i < s.n; i++) { const a = stepOf(s) * i; list.push({ i, j: 0, ...(f.slot && { u: spun(f.slot.u, r, s.t, a) }), p: i ? plus(plus(o, r, Math.cos(a)), s.t, Math.sin(a)) : f.at }); }
   }
   return all ? list : list.filter((q) => !s.skip?.some(([i, j]) => i === q.i && j === q.j));
+}
+
+/** Wektor obrócony o kąt a wokół osi, dla której t jest styczną na końcu ramienia r. */
+function spun(w: Vec3, r: Vec3, t: Vec3, a: number): Vec3 {
+  const n = { x: r.y * t.z - r.z * t.y, y: r.z * t.x - r.x * t.z, z: r.x * t.y - r.y * t.x };
+  const l = Math.hypot(n.x, n.y, n.z) || 1;
+  const side = { x: (n.y * w.z - n.z * w.y) / l, y: (n.z * w.x - n.x * w.z) / l, z: (n.x * w.y - n.y * w.x) / l };
+  return plus({ x: w.x * Math.cos(a), y: w.y * Math.cos(a), z: w.z * Math.cos(a) }, side, Math.sin(a));
 }
 
 /** Szyk, do którego należy otwór: otwór źródłowy i wszystkie otwory, razem z nim. */

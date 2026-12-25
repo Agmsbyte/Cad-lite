@@ -2,17 +2,20 @@ import type { Drawing } from '../document/document';
 import { describeHole, moveFeature, sameBore, withIds } from '../document/features';
 import { type HoleSeen, holeUnder } from '../document/holeNotes';
 import { retie, setOf, untie } from '../document/holePattern';
+import { hubLap, keyFor } from '../document/keys';
+import { hubAt, hubDepth, hubReach, pocketOutline } from '../document/pocket';
 import { LOOKS, dot3, frameOf, project, unproject } from '../document/looks';
 import { FLAT } from '../document/projection';
 import { coreOf, threadsFor } from '../document/screws';
 import { type Draft, type EntityId, type Feature, MODEL, type SolidEnt, UNIT_MM } from '../document/types';
 import { viewUnder, viewsOf } from '../document/viewSet';
-import { invert3, scale3 } from '../geometry/mat3d';
-import type { Vec } from '../geometry/vec';
-import { type Answer, type Ask, type CommandContext, type CommandDef, type Script, askPoint } from '../interaction/command';
+import { type Vec3, invert3, scale3 } from '../geometry/mat3d';
+import { flatten } from '../geometry/curves';
+import { type Vec, DEG, TAU, angleOf, polar, v } from '../geometry/vec';
+import { type Answer, type Ask, type CommandContext, type CommandDef, type Script, askNumber, askPoint } from '../interaction/command';
 import type { HoleSpec, HoleSpot } from '../kernel/protocol';
 import { formatNumber } from '../document/dimension';
-import { inUnits, offsetFrom, specOfFeature, threadLength } from './holes';
+import { inUnits, offsetFrom, slotOf, specOfFeature, threadLength } from './holes';
 import { compute, placed } from './solids';
 
 /** Otwory jednej bryły; pierwszy numer to otwór wskazany, reszta to takie same. */
@@ -114,7 +117,7 @@ function* edit(ctx: CommandContext): Script {
   chooseHoles(null);
   if (!t) {
     if (!ready(ctx)) return;
-    const p = yield* pick(ctx, 'Otwór albo gwint do zmiany');
+    const p = yield* pick(ctx, 'Otwór, kieszeń albo gwint');
     if (!p) return;
     t = { solid: p.seen.owner, ids: p.seen.ids };
   }
@@ -134,10 +137,50 @@ function* apply1(ctx: CommandContext, t: HoleTarget, mm: HoleSpec): Script {
   const spec = inUnits(mm, 1 / mmOf(doc));
   const same = list.every((f) => sameBore(f, spec));
   const back = invert3(e.m);
+  // Rowki w piaście idą za otworem. Większy otwór pochłonąłby rowek, więc rowek wydłuża się przed powiększeniem; przy mniejszym ustawia się go po zmianie.
+  const hubs = same || spec.slot ? [] : list.flatMap((f) => hubsOf(e, f));
+  const r = spec.d / 2;
+  const [wider, narrower] = [hubs.filter((g) => r > g.slot!.bore!), hubs.filter((g) => r < g.slot!.bore!)];
+  /** Gdy któryś krok się nie uda, bryła wraca do stanu sprzed zmiany. */
+  const undone = () => { ctx.tx.replace(e); };
+  if (!(yield* carryHubs(ctx, e.id, wider, (g) => [g.slot!.bore!, hubDepth(g) + r - g.slot!.bore!]))) { undone(); return; }
   const done = same
     ? yield* relabel(ctx, e, withIds(e.shape.features ?? []).map((f) => { const w = list.find((x) => x.id === f.id); if (!w) return f; const { thread: _, ...bare } = w; return moveFeature({ ...bare, ...(spec.thread && { thread: spec.thread }) }, back); }))
-    : yield* rebuild(ctx, e, spec, list.map((f) => ({ id: f.id!, p: f.at, dir: f.dir, tie: tieOf(f) })));
-  if (done) ctx.print(`Zmieniono: ${times(list.length, say(doc, { ...list[0]!, thread: undefined, head: undefined, ...spec } as Feature))}`);
+    : yield* rebuild(ctx, doc.entitiesOf(MODEL).get(e.id) as SolidEnt, spec, list.map((f) => ({ id: f.id!, p: hubShift(f, spec), dir: f.dir, ...(f.slot && { u: f.slot.u }), tie: tieOf(f) })));
+  if (!done || !(yield* carryHubs(ctx, e.id, narrower, (g) => [r, hubDepth(g)]))) { undone(); return; }
+  ctx.print(`Zmieniono: ${times(list.length, say(doc, { ...list[0]!, thread: undefined, head: undefined, ...spec } as Feature))}${keyHint(doc, hubs, spec.d)}`);
+}
+/** Rowek zachowuje wymiary, więc przy nowej średnicy może nie pasować do normy. */
+function keyHint(doc: Drawing, hubs: readonly Feature[], d: number): string {
+  const key = hubs.length ? keyFor(d * mmOf(doc)) : null;
+  return key && Math.abs(key.b - hubs[0]!.d * mmOf(doc)) > 1e-3 ? `. Rowek w piaście został bez zmian, a do tej średnicy norma podaje wpust ${key.b}×${key.h}` : '';
+}
+
+const shifted = (p: Vec3, d: Vec3, t = 1): Vec3 => ({ x: p.x + d.x * t, y: p.y + d.y * t, z: p.z + d.z * t });
+const hubAxis = (f: Feature): Vec3 => shifted(f.at, f.slot!.u, -hubReach(f));
+/** Rowek w piaście mierzy się od ściany otworu, więc przy innych wymiarach jego środek leży gdzie indziej. */
+const hubShift = (f: Feature, spec: HoleSpec): Vec3 => (f.slot?.use === 'hub' && f.slot.bore && spec.slot ? hubAt(hubAxis(f), f.slot.u, f.slot.bore, spec.d, spec.slot.length - hubLap(f.slot.bore, spec.d)).at : f.at);
+
+/** Rowki w piaście, które stoją na ścianie otworu f. */
+function hubsOf(e: SolidEnt, f: Feature): Feature[] {
+  if (f.kind !== 'hole') return [];
+  return withIds(e.shape.features ?? []).map((g) => moveFeature(g, e.m)).filter((g) => {
+    if (g.slot?.use !== 'hub' || !g.slot.bore || Math.abs(dot3(g.dir, f.dir)) < 1 - 1e-6 || Math.abs(g.slot.bore - f.d / 2) > f.d * 1e-3) return false;
+    const w = shifted(hubAxis(g), f.at, -1);
+    const off = shifted(w, f.dir, -dot3(w, f.dir));
+    return Math.hypot(off.x, off.y, off.z) < f.d * 1e-3;
+  });
+}
+/** Ustawia rowki od nowa przy otworze przesuniętym o d; fit podaje jego promień i głębokość rowka. */
+function* carryHubs(ctx: CommandContext, owner: number, hubs: readonly Feature[], fit: (g: Feature) => readonly [number, number], d: Vec3 = { x: 0, y: 0, z: 0 }): Generator<Ask, boolean, Answer> {
+  for (const g of hubs) {
+    const [bore, t] = fit(g);
+    if (g.d >= bore * 2 || t <= hubLap(bore, g.d) * 0.5) { ctx.print('Rowek jest za szeroki do tak małego otworu. Usuń go albo zwęź przed zmianą średnicy'); return false; }
+    const { at, slot } = hubAt(shifted(hubAxis(g), d), g.slot!.u, bore, g.d, t);
+    const e = ctx.doc.entitiesOf(MODEL).get(owner) as SolidEnt;
+    if (!(yield* rebuild(ctx, e, { d: g.d, depth: null, slot: slotOf(slot) }, [{ id: g.id!, p: at, dir: g.dir, u: slot.u, tie: tieOf(g) }]))) return false;
+  }
+  return true;
 }
 
 function* editStud(ctx: CommandContext, e: SolidEnt, f: Feature): Script {
@@ -188,14 +231,30 @@ function* move(ctx: CommandContext): Script {
     const ids = scope === 'all' ? seen.ids : scope === 'one' ? seen.ids.slice(0, 1) : [seen.f.id!, ...set!.members.map((f) => f.id!).filter((x) => x !== seen.f.id)];
     const ghost = (q: Vec): Draft[] => {
       const d = shift(q);
-      return (found(doc, { solid: seen.owner, ids })?.list ?? []).flatMap((f): Draft[] => (Math.abs(dot3(f.dir, frame.back)) > 1 - 1e-6 ? [{ type: 'circle', c: m.toPaper(project(frame, { x: f.at.x + d.x, y: f.at.y + d.y, z: f.at.z + d.z })), r: (f.d / 2) * k }] : []));
+      return (found(doc, { solid: seen.owner, ids })?.list ?? []).flatMap((f): Draft[] => {
+        if (Math.abs(dot3(f.dir, frame.back)) < 1 - 1e-6) return [];
+        const c = { x: f.at.x + d.x, y: f.at.y + d.y, z: f.at.z + d.z };
+        return f.slot ? [{ type: 'polyline', closed: true, pts: pocketOutline({ ...f, at: c }, frame).flatMap((x) => flatten(x, f.d * 1e-3, true)).map((x) => m.toPaper(x)) }] : [{ type: 'circle', c: m.toPaper(project(frame, c)), r: (f.d / 2) * k }];
+      });
     };
     const a = yield* askPoint(`Nowe miejsce: ${times(ids.length, name)}${scope === 'set' ? ', cały szyk' : ''}`, {
       base: from, preview: ghost,
-      keywords: [{ key: 'O', label: 'Odległość od punktu' }, ...(set ? [{ key: 'T', label: scope === 'one' ? 'Cały szyk' : 'Tylko ten' }] : []),
+      keywords: [{ key: 'O', label: 'Odległość od punktu' }, ...(seen.f.slot && !set && scope === 'one' ? [{ key: 'K', label: 'Obróć' }] : []), ...(set ? [{ key: 'T', label: scope === 'one' ? 'Cały szyk' : 'Tylko ten' }] : []),
         ...(seen.ids.length > (set?.members.length ?? 1) ? [{ key: 'W', label: scope === 'all' ? (set ? 'Cały szyk' : 'Tylko ten') : 'Wszystkie jednakowe' }] : [])],
     });
     if (a === null) return;
+    if (a === 'K') {
+      const now = project(frame, seen.f.slot!.u);
+      const hub = seen.f.slot!.use === 'hub' && !!seen.f.slot!.bore;
+      const turn = yield* askNumber('Kąt długości w stopniach', { def: Math.round((((angleOf(now) + TAU) % (hub ? TAU : Math.PI)) / DEG) * 1e4) * 1e-4 * DEG, angle: true });
+      if (typeof turn !== 'number') continue;
+      const own = found(doc, { solid: seen.owner, ids: [seen.f.id!] })!;
+      const u = unproject(frame, polar(v(0, 0), turn, 1));
+      // Rowek w piaście obraca się wokół osi otworu, a każdy inny wokół własnego środka.
+      const p = hub ? hubAt(hubAxis(seen.f), u, seen.f.slot!.bore!, seen.f.d, hubDepth(seen.f)).at : seen.f.at;
+      if (yield* rebuild(ctx, own.e, specOfFeature(seen.f), [{ id: seen.f.id!, p, dir: seen.f.dir, u, tie: {} }])) ctx.print(`Obrócono: ${name}`);
+      return;
+    }
     if (a === 'W') { scope = scope !== 'all' ? 'all' : set ? 'set' : 'one'; continue; }
     if (a === 'T') { scope = scope === 'one' ? 'set' : 'one'; continue; }
     const to = typeof a === 'string' ? yield* offsetFrom(ctx, () => m) : a;
@@ -207,13 +266,15 @@ function* move(ctx: CommandContext): Script {
     // W szyku mogą być otwory różnej wielkości, a silnik wierci naraz jednakowe.
     const groups = new Map<string, number[]>();
     for (const f of found(doc, { solid: seen.owner, ids })!.list) { const t = JSON.stringify(specOfFeature(f)); groups.set(t, [...(groups.get(t) ?? []), f.id!]); }
+    const hubs = found(doc, { solid: seen.owner, ids })!.list.flatMap((f) => hubsOf(e0, f)).filter((g) => !ids.includes(g.id!));
     let keep: Feature[] | undefined = tied.map((f) => moveFeature(f, invert3(e0.m)));
     for (const [spec, own] of [...merged(groups)]) {
       const now = found(doc, { solid: seen.owner, ids: own })!;
-      const spots = now.list.map((f) => ({ id: f.id!, p: { x: f.at.x + d.x, y: f.at.y + d.y, z: f.at.z + d.z }, dir: f.dir, tie: tieOf(tied.find((x) => x.id === f.id)!) }));
-      if (!(yield* rebuild(ctx, now.e, spec, spots, [], keep ?? now.e.shape.features))) return;
+      const spots = now.list.map((f) => ({ id: f.id!, p: { x: f.at.x + d.x, y: f.at.y + d.y, z: f.at.z + d.z }, dir: f.dir, ...(f.slot && { u: f.slot.u }), tie: tieOf(tied.find((x) => x.id === f.id)!) }));
+      if (!(yield* rebuild(ctx, now.e, spec, spots, [], keep ?? now.e.shape.features))) { ctx.tx.replace(e0); return; }
       keep = undefined;
     }
+    if (!(yield* carryHubs(ctx, seen.owner, hubs, (g) => [g.slot!.bore!, hubDepth(g)], d))) { ctx.tx.replace(e0); return; }
     ctx.print(`Przesunięto: ${times(ids.length, name)} o ${formatNumber(far, 3).replace('.', ',')} ${doc.modelSettings.units}`);
     return;
   }
@@ -265,7 +326,7 @@ function* erase(ctx: CommandContext): Script {
     if (!now) continue;
     for (const f of now.list) { const t = `${f.kind === 'stud' ? 'gwint ' : ''}${say(doc, f)}`; names.set(t, (names.get(t) ?? 0) + 1); }
     // Gwint na wałku to tylko opis walca, więc znika bez zmiany kształtu.
-    const drop = now.list.filter((f) => f.kind === 'hole').map((f) => f.id!);
+    const drop = now.list.filter((f) => f.kind !== 'stud').map((f) => f.id!);
     const keep = untie(withIds(now.e.shape.features ?? []).filter((f) => !now.list.some((x) => x.kind === 'stud' && x.id === f.id)), drop);
     if (drop.length) { if (!(yield* rebuild(ctx, now.e, undefined, [], drop, keep))) return; } else {
       const { features: _, ...shape } = now.e.shape;

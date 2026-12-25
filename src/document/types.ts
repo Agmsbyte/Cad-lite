@@ -123,7 +123,8 @@ export interface Shape {
 export interface Thread { readonly name: string; readonly d: number; readonly core: number; readonly length: number | null }
 /** Otwór albo nagwintowany czop, w układzie i jednostkach kształtu. Bryła jest dokładna, a to mówi, czym są jej walce. */
 export interface Feature {
-  readonly kind: 'hole' | 'stud';
+  /** pocket to kieszeń albo rowek; jego kształt opisuje slot, a d to szerokość. */
+  readonly kind: 'hole' | 'stud' | 'pocket';
   /** Numer w obrębie bryły. Zostaje przy otworze, gdy zmienia się jego miejsce albo rozmiar. */
   readonly id?: number;
   /** Środek wejścia i kierunek w głąb. */
@@ -141,6 +142,7 @@ export interface Feature {
   readonly thread?: Thread;
   /** Pogłębienie walcowe albo stożkowe 90°. */
   readonly head?: { readonly kind: 'bore' | 'sink'; readonly d: number; readonly depth: number };
+  readonly slot?: Slot;
   /** Szyk, który zaczyna się od tego otworu. */
   readonly pattern?: HolePattern;
   /** Kopia otworu o numerze of na miejscu (i, j) jego szyku. */
@@ -153,6 +155,8 @@ export interface Feature {
 export type HolePattern = { readonly skip?: readonly (readonly [number, number])[] } & (
   | { readonly kind: 'grid'; readonly u: Vec3; readonly v: Vec3; readonly nu: number; readonly nv: number }
   | { readonly kind: 'ring'; readonly c: Vec3; readonly t: Vec3; readonly n: number; readonly sweep: number });
+/** Kieszeń: kierunek długości, długość i promień naroży. use mówi, do czego służy; bore to promień otworu piasty, w którym jest rowek. */
+export interface Slot { readonly u: Vec3; readonly length: number; readonly r: number; readonly use?: 'key' | 'hub'; readonly bore?: number }
 /** Otwór w układzie rysunku i obiekt, do którego należy. */
 export interface HoleAt { readonly owner: EntityId; readonly f: Feature }
 export interface SolidEnt extends Common { readonly type: 'solid'; readonly shape: Shape; readonly m: Mat3D }

@@ -8,7 +8,8 @@ export function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Props = 
     if (v === undefined || v === null || v === false) continue;
     if (k.startsWith('on')) el.addEventListener(k.slice(2), v as EventListener);
     else if (k === 'class') el.className = String(v);
-    else if (k in el && !k.startsWith('aria')) (el as unknown as Props)[k] = v;
+    // Pole list wskazuje listę podpowiedzi, ale przeglądarka przyjmuje je tylko jako atrybut.
+    else if (k in el && !k.startsWith('aria') && k !== 'list') (el as unknown as Props)[k] = v;
     else el.setAttribute(k, v === true ? '' : String(v));
   }
   el.append(...children.filter((c): c is Node | string => !!c || c === ''));
