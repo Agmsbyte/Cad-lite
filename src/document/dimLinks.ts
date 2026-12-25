@@ -6,6 +6,7 @@ import { dependsOn } from './blockEdit';
 import type { Drawing, EntityChange, Transaction } from './document';
 import { type Context, curvesOf } from './entity';
 import { boxMap } from './hatch';
+import { openKey } from './half';
 import { type HoleMoves, holeMoves } from './holeMoves';
 import { holesOf } from './holeNotes';
 import { LOOKS, frameOf } from './looks';
@@ -257,8 +258,8 @@ export const linked = <T extends Pick<DimEnt, 'kind' | 'a' | 'b' | 'c' | 'half'>
 
 /** Rzut przesunięty lub przeskalowany bez zmiany tego, co pokazuje, przenosi punkty dokładnie. */
 export function viewShift(old: ViewState, now: ViewState): { to: (p: Vec) => Vec; k: number } | null {
-  // Półprzekrój odsłania wnętrze, ale bryła jest ta sama, więc punkty stoją tam, gdzie stały.
-  const opened = !!old.from && !!now.from && old.from.half?.key !== now.from.half?.key && JSON.stringify(old.e.sources) === JSON.stringify(now.e.sources);
+  // Półprzekrój albo wyrwanie odsłania wnętrze, ale bryła jest ta sama, więc punkty stoją tam, gdzie stały.
+  const opened = !!old.from && !!now.from && openKey(old.from) !== openKey(now.from) && JSON.stringify(old.e.sources) === JSON.stringify(now.e.sources);
   const same = (old.from === now.from || opened) && JSON.stringify(frameOf(old.e)) === JSON.stringify(frameOf(now.e));
   return same ? { to: (p) => now.map.toPaper(old.map.toPlane(p)), k: now.map.k / old.map.k } : null;
 }

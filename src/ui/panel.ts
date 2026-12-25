@@ -7,6 +7,7 @@ import { finishText, isMark, stands, undocked } from '../document/finish';
 import { GEO, isDatum, isFrame, withNormal } from '../document/gtol';
 import { chooseHoles } from '../commands/holeEdit';
 import { setBreaks, turnBreaks } from '../document/breaks';
+import { setCutouts } from '../document/cutout';
 import { setHalf } from '../document/half';
 import { patternText } from '../document/holePattern';
 import { columns, fromZero, renumbered, viewOf } from '../document/holeTable';
@@ -316,8 +317,8 @@ export class Panel {
         ];
       }
       case 'view': return [
-        ...(e.detail ? this.detailFields(e, e.detail, put) : e.section ? this.sectionFields(e, put) : this.choice('w-look', 'Widok', e.look, Object.entries(LOOKS).map(([k, l]) => [k, l.label] as const), (look) => { const { half, ...rest } = e; const next: typeof e = { ...rest, look: look as typeof e.look, ...(half && look !== 'iso' && { half: { axis: half.axis, side: half.side } }) }; put(e.breaks ? setBreaks(next, look === 'iso' ? [] : turnBreaks(LOOKS[e.look], LOOKS[next.look], e.breaks)) : next); })),
-        ...(e.section || e.detail || e.look === 'iso' ? [] : this.halfFields(e, put)),
+        ...(e.detail ? this.detailFields(e, e.detail, put) : e.section ? this.sectionFields(e, put) : this.choice('w-look', 'Widok', e.look, Object.entries(LOOKS).map(([k, l]) => [k, l.label] as const), (look) => { const { half, cutouts: _, ...rest } = e; const next: typeof e = { ...rest, look: look as typeof e.look, ...(half && look !== 'iso' && { half: { axis: half.axis, side: half.side } }) }; put(e.breaks ? setBreaks(next, look === 'iso' ? [] : turnBreaks(LOOKS[e.look], LOOKS[next.look], e.breaks)) : next); })),
+        ...(e.section || e.detail || e.look === 'iso' ? [] : [...this.halfFields(e, put), ...this.cutoutFields(e, put)]),
         ...this.choice('w-scale', 'Skala', String(e.scale), scaleOptions(e.scale), (s) => put({ ...e, scale: Number(s) })),
         ...this.check('w-hidden', 'Niewidoczne', e.hidden, (hidden) => put({ ...e, hidden })),
         ...this.check('w-axes', 'Osie', e.axes, (axes) => put({ ...e, axes })),
@@ -357,6 +358,18 @@ export class Panel {
       }),
       ...(own ? [h('label', {}, 'Oś'), h('output', {}, 'wskazana'), h('div', { class: 'buttons wide' }, h('button', { type: 'button', class: 'btn', title: 'Oś i płaszczyzna przekroju wracają do środka bryły', onclick: () => put(setHalf(e, { axis: e.half!.axis, side: e.half!.side })) }, 'Oś w środku'))] : []),
     ];
+  }
+
+  /** Przekroje cząstkowe rzutu. */
+  private cutoutFields(e: ViewEnt, put: (next: Entity) => void): Node[] {
+    const holes = e.cutouts?.some((c) => c.hole) ? this.doc.views.features(e) : [];
+    const { units, comma } = this.doc.modelSettings;
+    const list = (e.cutouts ?? []).map((c, i) => {
+      const f = c.hole && holes.find((h) => h.owner === c.hole![0] && h.f.id === c.hole![1])?.f;
+      const name = c.depth !== undefined ? 'przez wskazany punkt' : f ? `przez otwór ${describeHole(f, UNIT_MM[units], comma ? ',' : '.')}` : 'przez środek bryły';
+      return h('li', { class: 'two' }, h('span', {}, name), h('button', { type: 'button', class: 'btn', 'aria-label': `Usuń przekrój cząstkowy ${name}`, onclick: () => put(setCutouts(e, e.cutouts!.filter((_, k) => k !== i))) }, 'Usuń'));
+    });
+    return list.length ? [h('div', { class: 'wide' }, h('div', { class: 'label' }, 'Przekroje cząstkowe'), h('ul', { class: 'holes' }, ...list))] : [];
   }
 
   /** Schowane fragmenty rzutu. */

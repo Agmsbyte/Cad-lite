@@ -2,7 +2,6 @@ import { describeHole, moveFeature } from '../document/features';
 import { holeUnder } from '../document/holeNotes';
 import { type Frame, LOOKS, dot3, frameOf, unproject } from '../document/looks';
 import { firstHit } from '../document/pierce';
-import { inCut } from '../document/half';
 import { FLAT, type ViewMap } from '../document/projection';
 import { type ThreadSize, SCREWS, coreOf, threadsFor } from '../document/screws';
 import { box3 } from '../document/solid';
@@ -35,8 +34,7 @@ function aim(ctx: CommandContext, at: Vec): Aim | string {
   if (doc.layout) {
     const view = viewUnder(doc, [at]);
     if (!view || view.detail || view.section || view.look === 'iso') return 'Otwór wskazuje się na zwykłym rzucie: z przodu, z góry albo z boku';
-    const half = doc.views.half(view);
-    if (half && inCut(half, doc.views.map(view).toPlane(at))) return 'Ta połowa rzutu pokazuje przekrój. Wskaż miejsce na drugiej, gdzie widać powierzchnię';
+    if (doc.views.opened(view, doc.views.map(view).toPlane(at))) return 'W tym miejscu rzut pokazuje przekrój. Wskaż miejsce, w którym widać powierzchnię';
     [frame, flat, sources] = [frameOf(view), doc.views.map(view).toPlane(at), view.sources];
   }
   const { back } = frame;

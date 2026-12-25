@@ -54,7 +54,7 @@ export function clipLoops(loops: readonly Path[], o: Vec, r: number): Path[] {
 }
 
 /** Składa kawałki brzegu w zamknięte pętle; kierunek kawałków nie ma znaczenia. */
-function rings(pieces: readonly Curve[], tol: number): Path[] {
+export function rings(pieces: readonly Curve[], tol: number): Path[] {
   const left = pieces.filter((c) => dist(startOf(c), endOf(c)) > tol || dist(pointAt(c, 0.5), startOf(c)) > tol);
   const out: Path[] = [];
   while (left.length) {

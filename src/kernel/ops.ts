@@ -1,6 +1,7 @@
 import type { OpenCascadeInstance as OC, TopoDS_Edge, TopoDS_Face, TopoDS_Shape, TopoDS_Wire } from 'replicad-opencascadejs';
+import { insertCutout } from '../document/cutout';
 import { joinHalves } from '../document/half';
-import { type Frame, dot3, project } from '../document/looks';
+import { type Frame, dot3, project, unproject } from '../document/looks';
 import { joinFeatures, moveFeature } from '../document/features';
 import type { Feature, Half, HalfLine, Projection, Shape } from '../document/types';
 import { type Arc, type Curve, type Path, arc, flatten, isFull, pathCurves, pointAt, reversed, seg, signedArea } from '../geometry/curves';
@@ -37,6 +38,8 @@ export function runJob(oc: OC, job: Job): JobResult {
   }
 }
 
+/** Punkt daleko za wszystkim, co może być w rzucie. */
+const behind = (p: Vec3, back: Vec3): Vec3 => ({ x: p.x - back.x * 1e9, y: p.y - back.y * 1e9, z: p.z - back.z * 1e9 });
 /** Okrąg, w którym widać walec patrząc wzdłuż jego osi. */
 interface Round { readonly c: Vec; readonly r: number; readonly tol: number }
 
@@ -80,7 +83,7 @@ export class Runner {
       case 'survey': return { features: this.surveyed(job.a) };
       case 'recognize': { const shape = this.load(job.a.brep); return { features: this.holes.recognize(shape, job.a.features ?? [], job.a.mesh ?? this.triangles(shape)) }; }
       case 'cylinders': return { cylinders: this.holes.cylinders(this.load(job.a.brep)) };
-      case 'project': return { projection: job.half ? this.halved(job.a, job.frame, job.half) : this.project(job.a, job.frame, job.cut) };
+      case 'project': return { projection: this.opened(job) };
       case 'stepOut': return { text: this.stepOut(job.a, job.toMm) };
       case 'stepIn': return this.stepIn(job.text, job.fromMm);
     }
@@ -352,8 +355,7 @@ export class Runner {
     hlr.Update();
     hlr.Hide();
     const out = s.use(new oc.HLRBRep_HLRToShape(hlr));
-    const meshes = solids.map((p, i) => (p.mesh ? { idx: p.mesh.idx, pos: carried(p.mesh.pos, p.m) } : this.triangles(whole[i]!)));
-    const cover = coverOf(meshes, frame, cut && dot3(cut, back));
+    const cover = coverOf(this.meshes(solids, whole), frame, cut && dot3(cut, back));
     const rounds = whole.flatMap((x) => { const tol = this.detail(x).size * 1e-6; return [...this.barrels(x)].flatMap((b): Round[] => (Math.abs(dot3(b.d, back)) > 1 - 1e-9 ? [{ c: project(frame, b.o), r: b.r, tol }] : [])); });
     // Ostre krawędzie i zarysy. Linie styczności (przejście ściany w zaokrąglenie) na rysunku technicznym się pomija.
     const sharp = withoutGhosts(this.flat(out.VCompound(), rounds), shapes.flatMap((x) => this.edgesOf(x).map((e) => e.line)), cover, frame, Math.max(...whole.map((x) => this.detail(x).sag)));
@@ -366,6 +368,41 @@ export class Runner {
       ...(lines && { threads: { visible: lines.visible, hidden: lines.hidden } }), ...extra,
     };
   }
+
+  /** Rzut z półprzekrojem i przekrojami cząstkowymi, jeśli je ma. */
+  private opened({ a, frame, cut, half, cutouts }: Extract<Job, { op: 'project' }>): Projection {
+    const base = half ? this.halved(a, frame, half) : this.project(a, frame, cut);
+    if (!cutouts?.list.length || !a.length) return base;
+    const { back } = frame;
+    const ready = new Map<number, Projection>();
+    const centre = cutouts.list.some((c) => c.depth === null) ? this.middle(a, frame, { axis: 'x', side: 1 }).depth : 0;
+    const cover = coverOf(this.meshes(a, a.map((p) => this.placed(p))), frame);
+    const edges: Curve[] = [];
+    const out = cutouts.list.reduce((sum, c) => {
+      const depth = c.depth ?? centre;
+      let inner = ready.get(depth);
+      if (!inner) ready.set(depth, inner = this.project(a, frame, { x: back.x * depth, y: back.y * depth, z: back.z * depth }));
+      edges.push(...this.within(c.loop, (p) => cover(behind(unproject(frame, p), back))));
+      return insertCutout(sum, inner, c.loop);
+    }, base);
+    return { ...out, cutouts: { key: cutouts.key, edges } };
+  }
+
+  /** Kawałki zamkniętej łamanej, na których spełniony jest warunek. */
+  private within(loop: readonly Vec[], test: (p: Vec) => boolean): Curve[] {
+    const on = loop.map(test);
+    return loop.flatMap((p, i): Curve[] => {
+      const q = loop[(i + 1) % loop.length]!;
+      const [a, b] = [on[i]!, on[(i + 1) % loop.length]!];
+      if (a === b) return a ? [seg(p, q)] : [];
+      let [t0, t1] = [0, 1];
+      const at = (t: number): Vec => ({ x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t });
+      for (let k = 0; k < 30; k++) { const m = (t0 + t1) / 2; if (test(at(m)) === a) t0 = m; else t1 = m; }
+      return [a ? seg(p, at(t0)) : seg(at(t1), q)];
+    });
+  }
+
+  private meshes(solids: readonly Placed[], shapes: readonly TopoDS_Shape[]): Pick<Shape, 'pos' | 'idx'>[] { return solids.map((p, i) => (p.mesh ? { idx: p.mesh.idx, pos: carried(p.mesh.pos, p.m) } : this.triangles(shapes[i]!))); }
 
   /** Półprzekrój: zwykły widok i pełny przekrój złożone na osi. */
   private halved(solids: readonly Placed[], frame: Frame, half: Half): Projection {

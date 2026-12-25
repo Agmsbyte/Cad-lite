@@ -273,7 +273,8 @@ export class Drawing {
     if (solids || views) {
       if (solids) this.views.touch(); else this.views.touchSheets();
       const [drawn, moved] = [this.reindexViews(), this.followViews(settled)];
-      if (views) for (const id of [...drawn, ...moved]) ids?.add(id); else paper = moved;
+      // Po cofnięciu zmiany bryły linie rzutów są od razu znane i nikt inny nie powie, że trzeba je narysować od nowa.
+      if (views) for (const id of [...drawn, ...moved]) ids?.add(id); else paper = new Set([...drawn, ...moved]);
     }
     if (this.space !== MODEL && !this.layouts.has(this.space)) this.switchTo(MODEL);
     this.emit({ ids, space: touched ?? this.space });

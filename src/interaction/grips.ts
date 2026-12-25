@@ -1,3 +1,4 @@
+import { boxOf } from '../geometry/bbox';
 import { type Vec, add, dist, len, lerp, mul, normAngle, perp, polar, sub, v } from '../geometry/vec';
 import { arcCurve, imageCorners, transform, viewportCorners } from '../document/entity';
 import { box3 } from '../document/solid';
@@ -10,10 +11,21 @@ import { hiddenOn } from '../document/projection';
 import type { Drawing } from '../document/document';
 import { isMark, settle, stands, undocked } from '../document/finish';
 import { isDatum, isFrame, settleDatum } from '../document/gtol';
-import { type Draft, type Entity, type Settings, type ViewportEnt, paperUnit } from '../document/types';
+import { type Draft, type Entity, type Settings, type ViewportEnt, paperUnit, type ViewEnt } from '../document/types';
 
 /** Uchwyt: punkt na obiekcie i przepis, jak zmienia go przeciągnięcie. */
 export interface Grip { p: Vec; move: (to: Vec) => Entity; shape: 'point' | 'side'; /** Co pokazać przy przeciąganiu poza samym obiektem. */ preview?: (to: Vec) => Draft[]; /** Wielkość ustawiana na oko: bez przyciągania. */ noSnap?: true }
+
+/** Uchwyt w środku każdego przekroju cząstkowego przesuwa jego granicę. */
+function openings(doc: Drawing, e: ViewEnt): Grip[] {
+  const map = doc.views.map(e);
+  return doc.views.cutouts(e).flatMap((c, i): Grip[] => {
+    const b = boxOf(c.loop);
+    const mid = { x: (b.minX + b.maxX) / 2, y: (b.minY + b.maxY) / 2 };
+    if (hiddenOn(map, mid)) return [];
+    return [{ p: map.toPaper(mid), shape: 'point', noSnap: true, move: (to) => { const q = map.toPlane(to); return { ...e, cutouts: e.cutouts!.map((x, k) => (k === i ? { ...x, pts: x.pts.map((p) => ({ x: p.x + q.x - mid.x, y: p.y + q.y - mid.y })) } : x)) }; } }];
+  });
+}
 
 /** Okno między narożnikami a i b. Środek widoku przesuwa się tak, żeby zawartość została w tym samym miejscu kartki. */
 export function resizeViewport(e: ViewportEnt, a: Vec, b: Vec, factor = 1): ViewportEnt {
@@ -125,7 +137,7 @@ export function gripsOf(e: Entity, factor = 1, s?: Settings, doc?: Drawing): Gri
         const { body } = doc.views.lines(e);
         // Uchwyt na każdym brzegu przerwania; przeciągnięty chowa więcej albo mniej.
         const paper = (axis: 'x' | 'y', s: number): Vec => { const q = map.toPaper({ x: s, y: s }); return axis === 'x' ? { x: q.x, y: (body.minY + body.maxY) / 2 } : { x: (body.minX + body.maxX) / 2, y: q.y }; };
-        return [shift(e.p), ...e.breaks.flatMap((z, i) => (!map.breaks.some((w) => w.axis === z.axis && w.a <= z.a && w.b >= z.b) ? [] : (['a', 'b'] as const).map((side): Grip => ({
+        return [shift(e.p), ...openings(doc, e), ...e.breaks.flatMap((z, i) => (!map.breaks.some((w) => w.axis === z.axis && w.a <= z.a && w.b >= z.b) ? [] : (['a', 'b'] as const).map((side): Grip => ({
           p: paper(z.axis, z[side]), shape: 'point', noSnap: true,
           move: (to) => {
             const s = map.toPlane(to)[z.axis];
@@ -136,7 +148,7 @@ export function gripsOf(e: Entity, factor = 1, s?: Settings, doc?: Drawing): Gri
         }))))];
       }
       const ring = doc && detailCircle(doc, e);
-      if (!ring || !e.detail) return [shift(e.p)];
+      if (!ring || !e.detail) return [shift(e.p), ...(doc && !e.detail ? openings(doc, e) : [])];
       // Środek i brzeg kółka na rzucie, z którego szczegół jest wycięty.
       const size = (to: Vec) => Math.max(dist(to, ring.c), 0.5);
       const { detail } = e;

@@ -3,6 +3,9 @@ import { type Curve, type Seg, arc, curveBox, lengthOf, seg } from '../geometry/
 import { clipCurve, clipLoops } from '../geometry/disc';
 import { type Mat, apply, compose, inverse, scaling, translation } from '../geometry/mat';
 import { type BreakMap, breakMap, tearing, working } from './breaks';
+import { insideLoops } from '../geometry/clip';
+import { type OpenCutout, resolveCutouts } from './cutout';
+import { inCut } from './half';
 import { holeMarks } from './holeTable';
 import { isSimilarity3 } from '../geometry/mat3d';
 import { chains } from '../geometry/tidy';
@@ -89,7 +92,7 @@ export class Projections {
     let key = this.keys.get(e);
     if (key === undefined) {
       const id = (s: Shape) => { let n = this.shapes.get(s); if (!n) this.shapes.set(s, n = ++this.count); return n; };
-      key = `${e.section ? JSON.stringify([e.section.right, e.section.up, e.section.back, e.section.through]) : e.look}${e.half ? JSON.stringify(e.half) : ''}|${this.all(e).filter((s) => s.solid.shape.brep).map((s) => `${id(s.solid.shape)}:${s.solid.m.join()}`).join('|')}`;
+      key = `${e.section ? JSON.stringify([e.section.right, e.section.up, e.section.back, e.section.through]) : e.look}${e.half ? JSON.stringify(e.half) : ''}${e.cutouts ? JSON.stringify([e.cutouts, this.cutouts(e).map((c) => [c.depth, c.loop[0]])]) : ''}|${this.all(e).filter((s) => s.solid.shape.brep).map((s) => `${id(s.solid.shape)}:${s.solid.m.join()}`).join('|')}`;
       this.keys.set(e, key);
     }
     return key;
@@ -155,6 +158,10 @@ export class Projections {
   state(e: ViewEnt): ViewState { const { from, mm, lines, map } = this.build(e); return { e, from, mm, lines, map }; }
   /** Oś półprzekroju; null na zwykłym rzucie i zanim silnik ją policzy. */
   half(e: ViewEnt): HalfLine | null { return (e.half && this.build(e).from?.half) ?? null; }
+  /** Przekroje cząstkowe tam, gdzie mają być teraz; obrys idzie za swoim otworem. */
+  cutouts(e: ViewEnt): OpenCutout[] { return resolveCutouts(e, frameOf(e), () => this.features(e)); }
+  /** Czy w tym miejscu płaszczyzny rzutu widać wnętrze zamiast powierzchni? */
+  opened(e: ViewEnt, q: Vec): boolean { const h = this.half(e); return (!!h && inCut(h, q)) || this.cutouts(e).some((c) => insideLoops(q, [c.loop])); }
   /** Zasięg widocznych linii na płaszczyźnie rzutu; null, gdy silnik jeszcze ich nie policzył. */
   extent(e: ViewEnt): BBox | null { const { from } = this.build(e); return from?.visible.length ? extentOf(from) : null; }
   /** Przejście między płaszczyzną rzutu a papierem, razem z przerwaniami. */
@@ -233,6 +240,8 @@ function assemble(e: ViewEnt, from: Projection | null, mm: number, tag: string, 
   const limit = !line || !ends ? [] : [line.axis === 'x' ? seg(v(line.at, ends.minY), v(line.at, ends.maxY)) : seg(v(ends.minX, line.at), v(ends.maxX, line.at))];
   const centers = [...(e.axes ? move(from.axes) : []), ...move(limit)].map(longer);
   const axes = [...cut(centers.filter((c) => !along(c))), ...centers.filter(along).map((c) => (c.t === 'seg' ? seg(torn!.tear(c.a), torn!.tear(c.b)) : c))];
+  // Granice przekrojów cząstkowych.
+  const rips = e.cutouts && from.cutouts ? cut(move(from.cutouts.edges)) : [];
   const rim = R ? arc(e.p, R, 0, 2 * Math.PI) : null;
   const boxed = (b: BBox, list: readonly Curve[]) => list.reduce((x, c) => union(x, curveBox(c)), b);
   const body = rim ? curveBox(rim) : boxed(emptyBox(), visible);
@@ -254,11 +263,12 @@ function assemble(e: ViewEnt, from: Projection | null, mm: number, tag: string, 
     ...joined(thin).map((d): Draft => ({ ...d, weight: 0.18 })),
     ...joined(visible),
     ...(rim ? [{ ...curveToDraft(rim), weight: 0.25 }] : []),
+    ...chains(rips.filter((c): c is Seg => c.t === 'seg'), 0.01).map((p): Draft => ({ type: 'polyline', ...p, weight: 0.18 })),
     ...(tear?.edges ?? []).flatMap((l) => chains(l, 0.01)).map((p): Draft => ({ type: 'polyline', ...p, weight: 0.18 })),
   ];
 
   let box = boxed(boxed(body, hidden), axes);
-  const marks: Curve[] = [...(rim ? [rim] : []), ...(tear?.edges.flat() ?? [])];
+  const marks: Curve[] = [...(rim ? [rim] : []), ...rips, ...(tear?.edges.flat() ?? [])];
   for (const c of cutters) {
     const mark = c.detail ? detailMark(e, c, map, body) : sectionMark(e, c, map, body);
     if (!mark) continue;

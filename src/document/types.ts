@@ -268,6 +268,8 @@ export interface Projection {
   /** Cienkie linie gwintów; pole jest tylko wtedy, gdy bryły mają gwinty. */
   readonly threads?: { readonly visible: readonly Curve[]; readonly hidden: readonly Curve[] };
   readonly half?: HalfLine;
+  /** Granice przekrojów cząstkowych w obrębie bryły i ustawienia, z których powstały. */
+  readonly cutouts?: { readonly key: string; readonly edges: readonly Curve[] };
 }
 
 /** Półprzekrój. Oś dzieli rzut na prostej x = at albo y = at; side = 1 to przekrój po stronie większych współrzędnych. */
@@ -275,6 +277,14 @@ export interface Half {
   readonly axis: 'x' | 'y'; readonly side: 1 | -1;
   /** Miejsce osi na płaszczyźnie rzutu i płaszczyzna przekroju, liczona w stronę patrzącego; brak = środek bryły, także po jej zmianie. */
   readonly at?: number; readonly depth?: number;
+}
+/** Przekrój cząstkowy: obrys jako punkty gładkiej linii na płaszczyźnie rzutu. */
+export interface Cutout {
+  readonly pts: readonly Vec[];
+  /** Płaszczyzna liczona w stronę patrzącego; brak = przez oś otworu hole, a bez niego przez środek bryły. */
+  readonly depth?: number;
+  /** Otwór (obiekt i numer w bryle), za którym idzie wyrwanie, i jego miejsce na rzucie w chwili, gdy powstało. */
+  readonly hole?: readonly [EntityId, number]; readonly from?: Vec;
 }
 /** Oś półprzekroju, tak jak ją policzył silnik. */
 export interface HalfLine extends Half {
@@ -312,7 +322,9 @@ export interface ViewEnt extends Common {
   readonly section?: Section;
   /** Po jednej stronie osi widok, po drugiej przekrój. */
   readonly half?: Half;
-  /** Z tym polem rzut pokazuje tylko koło z innego rzutu; look, section, half i sources powtarza po nim. */
+  /** Przekroje cząstkowe: miejsca, w których widać wnętrze. */
+  readonly cutouts?: readonly Cutout[];
+  /** Z tym polem rzut pokazuje tylko koło z innego rzutu; look, section, half, cutouts i sources powtarza po nim. */
   readonly detail?: Detail;
   /** Fragmenty schowane na rzucie, w układzie jego płaszczyzny; części po obu stronach zsuwają się na papierze. */
   readonly breaks?: readonly ViewBreak[];

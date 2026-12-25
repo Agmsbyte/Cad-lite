@@ -2,6 +2,7 @@ import { type Curve, endOf, isFull, startOf, tangentAt } from '../geometry/curve
 import { apply, inverse } from '../geometry/mat';
 import { type Vec, angleOf, dist, mul, normAngle, sub } from '../geometry/vec';
 import type { Drawing, EntityChange, Transaction } from './document';
+import { openKey } from './half';
 import { SCALES } from './layout';
 import { frameOf, project, unproject } from './looks';
 import { type ViewLines, type ViewState, viewMatrix } from './projection';
@@ -53,7 +54,7 @@ function features(curves: readonly Curve[]): { p: Vec; key: string }[] {
  */
 export function followDetail(e: ViewEnt, old: ViewState, now: ViewState): ViewEnt {
   const f = frameOf(now.e);
-  if (!e.detail || JSON.stringify(frameOf(old.e)) !== JSON.stringify(f) || old.from?.half?.key !== now.from?.half?.key) return e;
+  if (!e.detail || JSON.stringify(frameOf(old.e)) !== JSON.stringify(f) || (old.from && now.from && openKey(old.from) !== openKey(now.from))) return e;
   const { r } = e.detail;
   const flat = (s: ViewState) => { const back = inverse(viewMatrix(s.e, s.mm)); return features(wholeLines(s.lines)).map((x) => ({ ...x, p: apply(back, x.p) })); };
   const c = project(f, e.o);
@@ -104,12 +105,12 @@ export function refreshDetails(doc: Drawing, tx: Transaction, changes: readonly 
   for (const c of changes) {
     if (!isView(c.before) || c.before.detail) continue;
     const now = isView(c.after) ? c.after : null;
-    if (now && now.look === c.before.look && now.section === c.before.section && now.half === c.before.half && now.sources === c.before.sources) continue;
+    if (now && now.look === c.before.look && now.section === c.before.section && now.half === c.before.half && now.cutouts === c.before.cutouts && now.sources === c.before.sources) continue;
     for (const e of [...doc.entitiesOf(c.space).values()]) {
       if (!isView(e) || e.detail?.parent !== c.key) continue;
       if (!now) { notes.push(`Szczegół ${e.detail.name} został na arkuszu, ale nie ma już rzutu z jego kółkiem`); continue; }
-      const { section: _, half: _h, ...rest } = e;
-      tx.replace({ ...rest, look: now.look, sources: now.sources, ...(now.section && { section: now.section }), ...(now.half && { half: now.half }) });
+      const { section: _, half: _h, cutouts: _c, ...rest } = e;
+      tx.replace({ ...rest, look: now.look, sources: now.sources, ...(now.section && { section: now.section }), ...(now.half && { half: now.half }), ...(now.cutouts && { cutouts: now.cutouts }) });
     }
   }
   return notes;

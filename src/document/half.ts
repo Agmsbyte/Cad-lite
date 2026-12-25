@@ -32,3 +32,6 @@ export function setHalf(e: ViewEnt, half: Half | null): ViewEnt {
 
 /** Domyślna strona według normy: po prawej od osi pionowej, pod osią poziomą. */
 export const usual = (axis: Half['axis']): 1 | -1 => (axis === 'x' ? 1 : -1);
+
+/** Co w rzucie jest otwarte. Zmiana tego odsłania wnętrze, ale nie rusza bryły. */
+export const openKey = (p: Projection): string => `${p.half?.key ?? ''}|${p.cutouts?.key ?? ''}`;
