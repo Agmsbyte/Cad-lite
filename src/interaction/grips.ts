@@ -1,7 +1,9 @@
 import { boxOf } from '../geometry/bbox';
 import { type Vec, add, dist, len, lerp, mul, normAngle, perp, polar, sub, v } from '../geometry/vec';
+import type { Vec3 } from '../geometry/mat3d';
 import { frameOf, project } from '../document/looks';
 import { isProfile, recut, slid } from '../document/profile';
+import { cutLine, slidePath, spaced } from '../document/steps';
 import { arcCurve, imageCorners, transform, viewportCorners } from '../document/entity';
 import { box3 } from '../document/solid';
 import { scaling, translation } from '../geometry/mat';
@@ -37,6 +39,7 @@ export function resizeViewport(e: ViewportEnt, a: Vec, b: Vec, factor = 1): View
 }
 
 /** factor = ile mm papieru ma jednostka modelu; potrzebny tylko rzutom. s przydaje się znakom chropowatości, których wielkość zależy od skali opisu. */
+const dist3 = (a: Vec3, b: Vec3): number => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 export function gripsOf(e: Entity, factor = 1, s?: Settings, doc?: Drawing): Grip[] {
   const shift = (from: Vec): Grip => ({ p: from, shape: 'point', move: (to) => transform(e, translation(sub(to, from))) });
   switch (e.type) {
@@ -134,6 +137,26 @@ export function gripsOf(e: Entity, factor = 1, s?: Settings, doc?: Drawing): Gri
     ];
     case 'point': case 'text': case 'insert': return [shift(e.p)];
     case 'view': {
+      if (doc && e.section?.path && !e.detail) {
+        const own = shift(e.p);
+        const on = doc.views.parent(e);
+        const line = on && cutLine(frameOf(on), e.section, (p) => doc.views.map(on).toPaper(p));
+        if (!on || !line) return [own];
+        // Uchwyt na każdym odcinku linii cięcia przesuwa go równolegle.
+        const flat = e.section.path.map((p) => project(frameOf(on), p));
+        const main = e.section.path.findIndex((p) => dist3(p, e.section!.through) < 1e-9);
+        const move = (i: number) => (to: Vec): Vec[] | null => {
+          const [a, b] = [flat[i]!, flat[i + 1]!];
+          const l = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+          const q = doc.views.map(on).toPlane(to);
+          return slidePath(flat, i, ((b.x - a.x) * (q.y - a.y) - (b.y - a.y) * (q.x - a.x)) / l);
+        };
+        return [own, ...line.pts.slice(1).map((p, i): Grip => ({
+          p: { x: (p.x + line.pts[i]!.x) / 2, y: (p.y + line.pts[i]!.y) / 2 }, shape: 'side',
+          move: (to) => { const next = move(i)(to); if (!next) return e; const path = spaced(frameOf(on), next); return { ...e, section: { ...e.section!, path, through: path[Math.max(main, 0)]! } }; },
+          preview: (to) => { const next = move(i)(to); return next ? [{ type: 'polyline', closed: false, pts: next.map((z) => doc.views.map(on).toPaper(z)) }] : []; },
+        }))];
+      }
       if (doc && isProfile(e)) {
         const on = doc.views.parent(e);
         const own: Grip = { p: e.p, shape: 'point', move: (to) => slid(doc, e, to) };

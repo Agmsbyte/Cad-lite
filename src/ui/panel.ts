@@ -398,7 +398,7 @@ export class Panel {
     // Kład stojący na linii cięcia nie ma podpisu, więc litera nic by nie zmieniała.
     const shown = this.doc.views.tie(e) === 'letters';
     return [
-      ...this.choice('w-kind', 'Rodzaj', s.profile ?? '', [['', 'Przekrój'], ['beside', 'Kład obok rzutu'], ['on', 'Kład na rzucie']], kind),
+      ...(s.path ? [h('label', {}, 'Rodzaj'), h('output', {}, 'Przekrój łamany')] : this.choice('w-kind', 'Rodzaj', s.profile ?? '', [['', 'Przekrój'], ['beside', 'Kład obok rzutu'], ['on', 'Kład na rzucie']], kind)),
       ...(shown ? [h('label', { htmlFor: 'w-name' }, 'Oznaczenie'), name] : []),
       h('div', { class: 'buttons wide' }, h('button', { type: 'button', class: 'btn', onclick: () => { const next = flipSection(this.doc, e); if (next) put(next); else this.say('Rzut, przez który szedł przekrój, już nie istnieje'); } }, 'Odwróć kierunek')),
     ];

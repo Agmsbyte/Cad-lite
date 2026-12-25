@@ -14,12 +14,13 @@ import type { Drawing } from './document';
 import { curveToDraft, transformCurve } from './entity';
 import { dot3, frameOf, project } from './looks';
 import { lineOf } from './profile';
+import { cutLine, reachOf, stripAt, stripsOf } from './steps';
 import { box3 } from './solid';
 import { textWidth } from './strokeFont';
 import { type PlacedSolid, placedSolids } from './space';
 import type { Placed } from '../kernel/protocol';
 import { crosses, moveFeature, withIds } from './features';
-import { type Draft, type EntityId, type HalfLine, type HoleAt, type HoleTableEnt, type Projection, type Shape, UNIT_MM, type ViewBreak, type ViewEnt } from './types';
+import { type Draft, type EntityId, type HalfLine, type HoleAt, type HoleTableEnt, type Projection, type Shape, UNIT_MM, type ViewBreak, type ViewEnt, type Section } from './types';
 
 /** Linie rzutu na papierze, w milimetrach. */
 export interface ViewLines {
@@ -88,6 +89,12 @@ export class Projections {
   features(e: ViewEnt): HoleAt[] {
     const all = this.all(e).flatMap((s) => withIds(s.solid.shape.features ?? []).map((f) => ({ owner: s.owner, f: moveFeature(f, s.solid.m) })));
     // Na kładzie widać tylko to, przez co przechodzi cięcie.
+    const steps = e.section?.path && stripsOf(e.section);
+    if (steps) {
+      // Przekrój łamany pokazuje otwory tam, gdzie leżą po rozwinięciu płaszczyzn.
+      const f = frameOf(e);
+      return all.flatMap((h) => { const i = steps.strips.findIndex((x, k) => stripAt(steps, project(f, moveFeature(h.f, x.m).at)[steps.axis]) === k); return i < 0 ? [] : [{ owner: h.owner, f: moveFeature(h.f, steps.strips[i]!.m) }]; });
+    }
     const s = e.section?.profile ? e.section : null;
     return s ? all.filter((h) => crosses(h.f, s.back, dot3(s.through, s.back))) : all;
   }
@@ -98,7 +105,7 @@ export class Projections {
     let key = this.keys.get(e);
     if (key === undefined) {
       const id = (s: Shape) => { let n = this.shapes.get(s); if (!n) this.shapes.set(s, n = ++this.count); return n; };
-      key = `${e.section ? JSON.stringify([e.section.right, e.section.up, e.section.back, e.section.through, ...(e.section.profile ? [1] : [])]) : e.look}${e.half ? JSON.stringify(e.half) : ''}${e.cutouts ? JSON.stringify([e.cutouts, this.cutouts(e).map((c) => [c.depth, c.loop[0]])]) : ''}|${this.all(e).filter((s) => s.solid.shape.brep).map((s) => `${id(s.solid.shape)}:${s.solid.m.join()}`).join('|')}`;
+      key = `${e.section ? JSON.stringify([e.section.right, e.section.up, e.section.back, e.section.through, ...(e.section.profile ? [1] : []), ...(e.section.path ?? [])]) : e.look}${e.half ? JSON.stringify(e.half) : ''}${e.cutouts ? JSON.stringify([e.cutouts, this.cutouts(e).map((c) => [c.depth, c.loop[0]])]) : ''}|${this.all(e).filter((s) => s.solid.shape.brep).map((s) => `${id(s.solid.shape)}:${s.solid.m.join()}`).join('|')}`;
       this.keys.set(e, key);
     }
     return key;
@@ -323,7 +330,7 @@ function assemble(e: ViewEnt, from: Projection | null, mm: number, tag: string, 
       if (side) { const near = seg(line.a, add(q, mul(d, side > 0 ? Math.max(...reach) : Math.min(...reach)))); marks.push(near); box = union(box, curveBox(near)); }
       continue;
     }
-    const mark = c.detail ? detailMark(e, c, map, body) : sectionMark(e, c, map, body);
+    const mark = c.detail ? detailMark(e, c, map, body) : sectionMark(e, c, map, body, visible);
     if (!mark) continue;
     marks.push(...mark.curves);
     drafts.push(...mark.drafts);
@@ -367,8 +374,9 @@ function detailMark(on: ViewEnt, cut: ViewEnt, map: ViewMap, body: BBox): { curv
 }
 
 /** Linia przekroju na rzucie: cienka punktowa z grubymi końcami, strzałki w kierunku patrzenia i litery. */
-export function sectionMark(on: ViewEnt, cut: Pick<ViewEnt, 'section'>, map: ViewMap, body: BBox): { curves: Curve[]; drafts: Draft[] } | null {
+export function sectionMark(on: ViewEnt, cut: Pick<ViewEnt, 'section'>, map: ViewMap, body: BBox, lines: readonly Curve[] = []): { curves: Curve[]; drafts: Draft[] } | null {
   const s = cut.section!;
+  if (s.path) return brokenMark(on, s, map, body, lines);
   const f = frameOf(on);
   const toward = project(f, s.back);
   // Po zmianie kierunku rzutu płaszczyzna może nie być już widoczna jako linia.
@@ -383,18 +391,43 @@ export function sectionMark(on: ViewEnt, cut: Pick<ViewEnt, 'section'>, map: Vie
   const ends = [add(q, mul(d, Math.min(...reach) - MARK.over)), add(q, mul(d, Math.max(...reach) + MARK.over))] as const;
   const curves: Curve[] = [seg(ends[0], ends[1])];
   const drafts: Draft[] = [{ type: 'line', a: ends[0], b: ends[1], linetype: 'CENTER', weight: 0.18 }];
-  for (const [end, inward] of [[ends[0], 1], [ends[1], -1]] as const) {
-    const tail = add(end, mul(n, -MARK.shaft));
-    const back = add(end, mul(n, -MARK.head));
-    const side = mul(perp(n), MARK.head / 5);
-    curves.push(seg(tail, end));
-    drafts.push(
-      { type: 'line', a: end, b: add(end, mul(d, inward * MARK.thick)), weight: 0.7 },
-      { type: 'line', a: tail, b: back, weight: 0.25 },
-      { type: 'hatch', pattern: 'SOLID', scale: 1, angle: 0, weight: 0.18, loops: [{ closed: true, pts: [end, add(back, side), sub(back, side)] }] },
-      { type: 'text', p: add(tail, mul(n, -MARK.letter * 0.9)), text: s.name, h: MARK.letter, rot: 0, ha: 'center', va: 'middle', weight: 0.5 },
-    );
+  for (const [end, inward] of [[ends[0], 1], [ends[1], -1]] as const) arrow(curves, drafts, end, mul(d, inward), n, s.name);
+  return { curves, drafts };
+}
+
+/** Koniec linii cięcia: gruba kreska wzdłuż linii, strzałka w kierunku patrzenia n i litera. */
+function arrow(curves: Curve[], drafts: Draft[], end: Vec, inward: Vec, n: Vec, name: string): void {
+  const tail = add(end, mul(n, -MARK.shaft));
+  const back = add(end, mul(n, -MARK.head));
+  const side = mul(perp(n), MARK.head / 5);
+  curves.push(seg(tail, end));
+  drafts.push(
+    { type: 'line', a: end, b: add(end, mul(inward, MARK.thick)), weight: 0.7 },
+    { type: 'line', a: tail, b: back, weight: 0.25 },
+    { type: 'hatch', pattern: 'SOLID', scale: 1, angle: 0, weight: 0.18, loops: [{ closed: true, pts: [end, add(back, side), sub(back, side)] }] },
+    { type: 'text', p: add(tail, mul(n, -MARK.letter * 0.9)), text: name, h: MARK.letter, rot: 0, ha: 'center', va: 'middle', weight: 0.5 },
+  );
+}
+
+/** Linia przekroju łamanego: grube są także załamania, a strzałki i litery stoją tylko na końcach. */
+function brokenMark(on: ViewEnt, s: Section, map: ViewMap, body: BBox, lines: readonly Curve[]): { curves: Curve[]; drafts: Draft[] } | null {
+  const f = frameOf(on);
+  const line = cutLine(f, s, (p) => map.toPaper(p));
+  if (!line || s.path!.some((p) => hiddenOn(map, project(f, p)))) return null;
+  const { pts } = line;
+  const way = (a: Vec, b: Vec) => norm(sub(b, a));
+  const [u, w] = [way(pts[1]!, pts[0]!), way(pts.at(-2)!, pts.at(-1)!)];
+  // Końce wychodzą za rzut niezależnie od tego, gdzie ktoś kliknął pierwszy i ostatni punkt.
+  const ends = [add(pts[1]!, mul(u, reachOf(pts[1]!, u, lines, body) + MARK.over)), add(pts.at(-2)!, mul(w, reachOf(pts.at(-2)!, w, lines, body) + MARK.over))] as const;
+  const all = [ends[0], ...pts.slice(1, -1), ends[1]];
+  const curves: Curve[] = all.slice(1).map((p, i) => seg(all[i]!, p));
+  const drafts: Draft[] = [{ type: 'polyline', pts: all, closed: false, linetype: 'CENTER', weight: 0.18 }];
+  for (let i = 1; i < all.length - 1; i++) {
+    const arm = (q: Vec) => add(all[i]!, mul(way(all[i]!, q), Math.min(MARK.thick / 2, len(sub(q, all[i]!)) / 2)));
+    drafts.push({ type: 'polyline', closed: false, pts: [arm(all[i - 1]!), all[i]!, arm(all[i + 1]!)], weight: 0.7 });
   }
+  arrow(curves, drafts, ends[0], mul(u, -1), line.first, s.name);
+  arrow(curves, drafts, ends[1], mul(w, -1), line.last, s.name);
   return { curves, drafts };
 }
 

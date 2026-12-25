@@ -213,6 +213,8 @@ function* move(ctx: CommandContext): Script {
   const { seen } = p;
   if (seen.f.kind === 'stud') { ctx.print('Gwintu na wałku nie da się przesunąć osobno. Zmień jego długość komendą EDYTUJOTWOR'); return; }
   const view = doc.layout ? viewUnder(doc, [p.at]) : null;
+  // Na przekroju łamanym odległości między pasami nie są prawdziwe, więc nie ma jak zmierzyć przesunięcia.
+  if (view?.section?.path) { ctx.print('Na przekroju łamanym nie da się przesuwać otworów. Wskaż otwór na zwykłym rzucie'); return; }
   const [m, frame] = view ? [doc.views.map(view), frameOf(view)] : [FLAT, LOOKS.top];
   const { k } = m;
   const from = m.toPaper(project(frame, seen.f.at));

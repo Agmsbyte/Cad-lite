@@ -1,9 +1,10 @@
 import type { Vec3 } from '../geometry/mat3d';
-import { type Vec, dot, mul, sub, v } from '../geometry/vec';
+import { type Vec, add, dot, mul, norm, perp, sub, v } from '../geometry/vec';
 import type { Drawing, Transaction } from './document';
 import { type Rect, addLayout, paperArea, standardScale } from './layout';
 import { type Frame, LOOKS, type LookName, dot3, frameOf, project, sectionFrame, unproject } from './looks';
 import { turnBreaks } from './breaks';
+import { cuttingOf, mainOf, spaced } from './steps';
 import { lineOf, revolved, shownName } from './profile';
 import type { Box3 } from './solid';
 import { type Draft, type EntityId, type Layout, UNIT_MM, type ViewEnt } from './types';
@@ -81,7 +82,7 @@ export function sectionName(doc: Drawing, layout = doc.active): string {
  * Przekrój wzdłuż linii przechodzącej na papierze przez punkt q, prostopadle do kierunku patrzenia n.
  * Ustawia się w jednej linii z rzutem macierzystym, gdy ich osie są równoległe. null = linia omija bryłę.
  */
-export function sectionDraft(doc: Drawing, parent: ViewEnt, q: Vec, n: Vec, at: Vec, name: string): (Draft & { type: 'view' }) | null {
+export function sectionDraft(doc: Drawing, parent: ViewEnt, q: Vec, n: Vec, at: Vec, name: string, anyway = false): (Draft & { type: 'view' }) | null {
   const f = frameOf(parent);
   const own = sectionFrame(f, n);
   const through = unproject(f, doc.views.map(parent).toPlane(q));
@@ -90,12 +91,30 @@ export function sectionDraft(doc: Drawing, parent: ViewEnt, q: Vec, n: Vec, at: 
   const level = dot3(through, own.back);
   const depths = [box.minX, box.maxX].flatMap((x) => [box.minY, box.maxY].flatMap((y) => [box.minZ, box.maxZ].map((z) => dot3({ x, y, z }, own.back) - level)));
   const slack = Math.hypot(box.maxX - box.minX, box.maxY - box.minY, box.maxZ - box.minZ) * 1e-6;
-  if (!(Math.min(...depths) < -slack && Math.max(...depths) > slack)) return null;
+  if (!anyway && !(Math.min(...depths) < -slack && Math.max(...depths) > slack)) return null;
   const along = (a: Vec3, b: Vec3) => Math.abs(dot3(a, b)) > 1 - 1e-6;
   const p = along(own.right, f.right) ? v(parent.p.x, at.y) : along(own.up, f.up) ? v(at.x, parent.p.y) : at;
   // Przekrój wzdłuż przerwanego rzutu przerywa się w tych samych miejscach, więc stoi z nim w jednej linii.
   const breaks = turnBreaks(f, own, parent.breaks ?? []);
   return { ...viewDraft('front', p, parent.o, parent.scale, parent.sources), hidden: false, section: { ...own, name, through, parent: parent.id }, ...(breaks.length && { breaks, ...(parent.tear && { tear: parent.tear }) }) };
+}
+
+/**
+ * Przekrój łamany wzdłuż linii path na papierze, oglądany od strony, na którą wskazuje side dla jego głównego odcinka.
+ * null, gdy żadna z płaszczyzn nie przecina bryły.
+ */
+export function brokenDraft(doc: Drawing, parent: ViewEnt, path: readonly Vec[], n: Vec, at: Vec, name: string): (Draft & { type: 'view' }) | null {
+  const main = mainOf(path);
+  const flat = path.map((p) => doc.views.map(parent).toPlane(p));
+  const cuts = cuttingOf(flat.map((p) => ({ ...p, z: 0 })));
+  const middle = (i: number) => mul(add(path[i]!, path[i + 1]!), 0.5);
+  const d = sectionDraft(doc, parent, middle(main), n, at, name) ?? cuts.map((i) => { const w = norm(sub(path[i + 1]!, path[i]!)); return sectionDraft(doc, parent, middle(i), perp(w), at, name) && sectionDraft(doc, parent, middle(main), n, at, name, true); }).find(Boolean);
+  if (!d) return null;
+  // Przerwania rzutu macierzystego pasują tylko do płaszczyzn równoległych, bo obrócone zmieniają szerokość.
+  const straight = cuts.every((i) => Math.abs(dot(norm(sub(flat[i + 1]!, flat[i]!)), n)) < 1e-6);
+  const { breaks, tear, ...rest } = d;
+  const pts = spaced(frameOf(parent), flat);
+  return { ...rest, ...(straight && breaks && { breaks, ...(tear && { tear }) }), section: { ...d.section!, through: pts[main]!, path: pts } };
 }
 
 /** Ten sam przekrój oglądany z drugiej strony. */

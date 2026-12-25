@@ -1,6 +1,7 @@
 import { SPREAD, arrange, noRoom } from '../document/arrange';
 import type { Drawing } from '../document/document';
 import { frameOf } from '../document/looks';
+import { stripsOf } from '../document/steps';
 import type { ViewEnt } from '../document/types';
 import type { Job } from '../kernel/protocol';
 import type { Task } from './command';
@@ -59,9 +60,10 @@ export class ViewUpdater {
     const key = views.key(e);
     const a = views.sources(e);
     const holes = views.features(e);
+    const steps = e.section?.path ? stripsOf(e.section) : null;
     try {
       const empty = { visible: [], hidden: [], axes: [] };
-      const made = a.length ? (await this.solve({ op: 'project', a, frame: frameOf(e), ...(e.section && { cut: e.section.through, ...(e.section.profile && { only: true as const }) }), ...(e.half && { half: e.half }), ...(e.cutouts && { cutouts: { key: JSON.stringify(e.cutouts), list: views.cutouts(e) } }) }).done).projection ?? empty : empty;
+      const made = a.length ? (await this.solve({ op: 'project', a, frame: frameOf(e), ...(e.section && { cut: e.section.through, ...(e.section.profile && { only: true as const }), ...(steps && { unfold: steps }) }), ...(e.half && { half: e.half }), ...(e.cutouts && { cutouts: { key: JSON.stringify(e.cutouts), list: views.cutouts(e) } }) }).done).projection ?? empty : empty;
       views.set(key, holes.length ? { ...made, holes } : made);
     } catch (error) {
       // Bez zapamiętania błędu to samo zadanie wracałoby w kółko.

@@ -1,13 +1,14 @@
 import type { OpenCascadeInstance as OC, TopoDS_Edge, TopoDS_Face, TopoDS_Shape, TopoDS_Wire, BRepAdaptor_Surface } from 'replicad-opencascadejs';
 import { insertCutout } from '../document/cutout';
 import { joinHalves } from '../document/half';
+import { joinStrips } from '../document/steps';
 import { type Frame, dot3, project, unproject } from '../document/looks';
 import { joinFeatures, moveFeature, crosses } from '../document/features';
 import type { Feature, Half, HalfLine, Projection, Shape } from '../document/types';
 import { type Arc, type Curve, type Path, arc, flatten, isFull, pathCurves, pointAt, reversed, seg, signedArea } from '../geometry/curves';
 import { tidy } from '../geometry/tidy';
 import { fromBase64, toBase64 } from '../io/base64';
-import { type Mat3D, type Vec3, apply3, isSimilarity3 } from '../geometry/mat3d';
+import { type Mat3D, type Vec3, apply3, isSimilarity3, mul3 } from '../geometry/mat3d';
 import { allRegions } from '../geometry/region';
 import { type Vec, TAU, angleOf, cross, dist, normAngle, sub } from '../geometry/vec';
 import { coverOf } from './cover';
@@ -482,8 +483,9 @@ export class Runner {
   }
 
   /** Rzut z półprzekrojem i przekrojami cząstkowymi, jeśli je ma. */
-  private opened({ a, frame, cut, half, cutouts, only }: Extract<Job, { op: 'project' }>): Projection {
+  private opened({ a, frame, cut, half, cutouts, only, unfold }: Extract<Job, { op: 'project' }>): Projection {
     if (only && cut) return this.outline(a, frame, cut);
+    if (unfold && cut) return joinStrips(unfold.strips.map((x) => this.project(a.map((p) => ({ ...p, m: mul3(x.m, p.m) })), frame, cut)), unfold);
     const base = half ? this.halved(a, frame, half) : this.project(a, frame, cut);
     if (!cutouts?.list.length || !a.length) return base;
     const { back } = frame;

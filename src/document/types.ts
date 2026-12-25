@@ -309,6 +309,8 @@ export interface Section extends Frame {
   readonly parent: EntityId;
   /** Kład: sam obrys cięcia, bez tego, co jest za płaszczyzną. beside stoi obok rzutu, a on na nim, w miejscu cięcia. */
   readonly profile?: 'beside' | 'on';
+  /** Przekrój łamany: wierzchołki linii cięcia w kolejności. Płaszczyzna przez through zawiera jeden z odcinków, a pozostałe do niej dochodzą. */
+  readonly path?: readonly Vec3[];
 }
 
 /**

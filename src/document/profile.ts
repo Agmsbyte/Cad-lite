@@ -100,7 +100,7 @@ export function recut(doc: Drawing, e: ViewEnt, p: Vec): ViewEnt {
 /** Przekrój jako kład. Potrzebuje policzonych linii, bo z nich bierze środek obrysu. */
 export function asProfile(doc: Drawing, e: ViewEnt, profile: 'beside' | 'on'): ViewEnt | null {
   const on = doc.views.parent(e);
-  const l = on && e.section && lineOf(frameOf(on), e.section);
+  const l = on && e.section && !e.section.path && lineOf(frameOf(on), e.section);
   if (!on || !l) return null;
   if (e.section!.profile) return stood(doc, { ...e, section: { ...e.section!, profile } }, e.p);
   const old = doc.views.current(e);
