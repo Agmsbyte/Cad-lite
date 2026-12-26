@@ -2,7 +2,7 @@ import { dot3 } from './looks';
 import { type Mat3D, type Vec3, apply3, det3, invert3 } from '../geometry/mat3d';
 import type { Vec } from '../geometry/vec';
 import { type Loop, isOval } from '../kernel/protocol';
-import { acrossOf, describePocket, spanOf } from './pocket';
+import { acrossOf, describeBoss, describePocket, spanOf } from './pocket';
 import type { Feature, Slot } from './types';
 
 /** Otwór lub gwint razem z bryłą przesuniętą, obróconą albo przeskalowaną przez m. */
@@ -73,6 +73,7 @@ export function sameBore(f: Feature, s: Pick<Feature, 'd' | 'depth' | 'flat' | '
 export function describeHole(f: Feature, mm: number, separator: string): string {
   const n = (x: number) => String(Number((x * mm).toFixed(2))).replace('.', separator);
   if (f.kind === 'pocket') return describePocket(f, n);
+  if (f.kind === 'boss') return describeBoss(f, n);
   const deep = (x: number | null) => (x === null ? '' : `×${n(x)}`);
   const { thread: t, head: h } = f;
   if (f.kind === 'stud') return t ? `${t.name}${deep(t.length)}` : `Ø${n(f.d)}`;

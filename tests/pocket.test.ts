@@ -121,12 +121,23 @@ describe('frezowanie', () => {
     expect(() => mill(p, slot(30, 8, 5), [{ p: { x: 150, y: 30, z: 99 }, dir: DOWN, u: U }])).toThrow(/nie ma materiału/);
   });
 
+  it('rowek na brzegu krążka, także w miejscu szwu walca: zmiana, usunięcie i następne cięcia', () => {
+    const disc = runJob(oc, { op: 'subtract', a: [{ brep: runJob(oc, { op: 'cylinder', r: 45, h: 25 }).shapes![0]!.brep!, m: shift3(50, 30, 0) }], b: [{ brep: runJob(oc, { op: 'cylinder', r: 12, h: 80 }).shapes![0]!.brep!, m: shift3(50, 30, -20) }] }).shapes![0]!; const down = { x: 0, y: 0, z: -1 }; const v0 = disc.volume!;
+    for (const [x, y, d, length, r, u] of [[91.13, 31, 14, 37, 7, { x: 0, y: 1, z: 0 }], [93, 36.84, 5.8, 27.6, 0, { x: 0, y: 1, z: 0 }], [88, 30, 10, 40, 5, { x: 1, y: 0, z: 0 }], [12, 30, 10, 40, 5, { x: 1, y: 0, z: 0 }], [66.39, 38.34, 14.55, 22.55, 7.275, { x: 0, y: 1, z: 0 }]] as const) {
+      const spec = (depth: number) => ({ d, depth, slot: { length, r } }); const spot = [{ p: { x, y, z: 99 }, dir: down, u }]; const once = (depth: number) => mill(disc, spec(depth), spot); const s = once(6); const f = s.features![0]!; const per = (v0 - s.volume!) / 6;
+      for (const depth of [6.5, 8, 4]) { const next = mill(s, spec(depth), [{ id: f.id!, p: f.at, dir: f.dir, u: f.slot!.u }]); expect(next.volume!).toBeCloseTo(v0 - per * depth, 1); expect(next.features).toHaveLength(1); expect(next.edges!.length).toBeLessThanOrEqual(once(depth).edges!.length); }
+      // Po usunięciu bryła wygląda jak nowa i daje się dalej ciąć: rowkiem, inną bryłą i przekrojem.
+      const back = mill(s, undefined, [], [f.id!]); expect(back.volume!).toBeCloseTo(v0, 2); expect(back.edges).toHaveLength(disc.edges!.length); expect(mill(back, spec(9), spot).volume!).toBeCloseTo(v0 - per * 9, 1);
+      const block = { brep: runJob(oc, { op: 'box', w: 60, d: 20, h: 10 }).shapes![0]!.brep!, m: shift3(x - 30, 20, 18) }; const both = (q: Shape, op: string) => runJob(oc, { op, a: [at(q)], b: [block] } as never).shapes!.reduce((sum, z) => sum + z.volume!, 0); for (const op of ['subtract', 'union', 'intersect']) expect(both(back, op)).toBeCloseTo(both(disc, op), 1);
+      const section = (q: Shape) => runJob(oc, { op: 'project', a: [at(q)], frame: { right: { x: 1, y: 0, z: 0 }, up: { x: 0, y: 0, z: 1 }, back: { x: 0, y: -1, z: 0 } }, cut: { x: 0, y: 34, z: 0 } }).projection!; expect(section(back).cuts!.flatMap((c) => c.loops).length).toBe(section(disc).cuts!.flatMap((c) => c.loops).length); expect(section(back).visible.length).toBe(section(disc).visible.length);
+    }
+  });
   it('po usunięciu rowka na wylot przez wałek rzuty są takie jak przedtem', () => {
     const lying: Mat3D = [0, 0, -1, 0, 1, 0, 1, 0, 0, 0, 30, 0];
     const bar = runJob(oc, { op: 'intersect', a: [{ brep: runJob(oc, { op: 'cylinder', r: 15, h: 100 }).shapes![0]!.brep!, m: lying }], b: [{ brep: runJob(oc, { op: 'box', w: 90, d: 60, h: 40 }).shapes![0]!.brep!, m: shift3(0, 0, -20) }] }).shapes![0]!;
     const cut = mill(bar, { d: 12, depth: null, slot: { length: 37, r: 3 } }, [{ p: { x: 45, y: 30, z: 200 }, dir: { x: 0, y: 0, z: -1 }, u: { x: 1, y: 0, z: 0 } }]);
     const back = mill(cut, undefined, [], [cut.features![0]!.id!]);
-    const lines = (s: Shape, look: 'top' | 'front' | 'left') => { const p = runJob(oc, { op: 'project', a: [at(s)], frame: LOOKS[look] }).projection!; return [p.visible, p.hidden].map((l) => l.map((c) => (c.t === 'seg' ? [c.a, c.b].map((q) => `${(q.x + 0).toFixed(3)} ${(q.y + 0).toFixed(3)}`).sort().join('/') : `${c.c.x.toFixed(3)} ${c.c.y.toFixed(3)} ${c.r.toFixed(3)}`)).sort()); };
+    const lines = (s: Shape, look: 'top' | 'front' | 'left') => { const n = (v: number) => v.toFixed(3).replace(/^-(0\.000)$/, '$1'); const p = runJob(oc, { op: 'project', a: [at(s)], frame: LOOKS[look] }).projection!; return [p.visible, p.hidden].map((l) => l.map((c) => (c.t === 'seg' ? [c.a, c.b].map((q) => `${n(q.x)} ${n(q.y)}`).sort().join('/') : `${n(c.c.x)} ${n(c.c.y)} ${n(c.r)}`)).sort()); };
     for (const look of ['top', 'front', 'left'] as const) expect(lines(back, look)).toEqual(lines(bar, look));
   });
 

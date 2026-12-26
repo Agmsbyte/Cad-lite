@@ -369,10 +369,11 @@ const actions: Record<string, () => void | Promise<void>> = {
   // Okno otwiera się dopiero po zamknięciu transakcji komendy, bo samo zapisuje osobny krok.
   'hole-edit': () => queueMicrotask(() => { const now = targetHole(doc); if (now?.spec.slot) openPocket((spec, all) => {
     // Nowy obrys wskazuje się na rysunku, więc robi to komenda frezowania; zmiana wymiarów idzie zwykłą drogą.
-    if ('kind' in spec && spec.kind === 'shape') { const again = takePending(); if (again) { holdPocket({ ...spec, again }); run('POCKET'); } return; }
+    if ('kind' in spec && spec.kind === 'shape') { const again = takePending(); if (again) { holdPocket({ ...spec, again }); run(spec.boss ? 'BOSS' : 'POCKET'); } return; }
     holdChange(spec as HoleSpec, all); run('HOLEEDIT');
   }, now); else if (now) openHole((spec, all) => { holdChange(spec, all); run('HOLEEDIT'); }, now); }),
   pocket: () => queueMicrotask(() => openPocket((plan) => { holdPocket(plan as PocketPlan); run('POCKET'); }, undefined, profilesOf(selection.entities, { doc }).length > 0)),
+  boss: () => queueMicrotask(() => openPocket((plan) => { holdPocket(plan as PocketPlan); run('BOSS'); }, undefined, profilesOf(selection.entities, { doc }).length > 0, true)),
   hole: () => queueMicrotask(() => openHole((spec) => { holdHole(spec); run('HOLE'); })),
   // Miejsca otworów wskazuje się na rysunku płaskim, bo tam działa przyciąganie i współrzędne.
   flat: () => { if (space.visible) toggleSpace(); },
@@ -530,7 +531,7 @@ const GROUPS: [string, string[]][] = [
   ['Wymiaruj', ['DIMLINEAR', 'DIMALIGNED', 'DIMRADIUS', 'DIMDIAMETER', 'DIMHALF', 'DIMANGULAR', 'DIMTOL', 'GTOL', 'DATUM']],
   ['Opisz', ['LEADER', 'LEADERADD', 'SURFACE', 'HOLENOTE', 'HOLETABLE', 'BALLOON', 'PARTSLIST']],
   ['Zmień', ['MOVE', 'COPY', 'ROTATE', 'SCALE', 'MIRROR', 'TRIM', 'EXTEND', 'OFFSET', 'FILLET', 'CHAMFER', 'ARRAY', 'JOIN', 'EXPLODE', 'ERASE']],
-  ['Bryły', ['EXTRUDE', 'REVOLVE', 'BOX', 'CYLINDER', 'SPHERE', 'UNION', 'SUBTRACT', 'INTERSECT', 'FILLETEDGE', 'CHAMFEREDGE', 'HOLE', 'POCKET', 'THREAD', 'HOLEEDIT', 'HOLEPATTERN', 'HOLEMOVE', 'HOLEERASE', 'HOLEFIND', 'MOVEZ', 'ROTATE3D']],
+  ['Bryły', ['EXTRUDE', 'REVOLVE', 'BOX', 'CYLINDER', 'SPHERE', 'UNION', 'SUBTRACT', 'INTERSECT', 'FILLETEDGE', 'CHAMFEREDGE', 'HOLE', 'POCKET', 'BOSS', 'THREAD', 'HOLEEDIT', 'HOLEPATTERN', 'HOLEMOVE', 'HOLEERASE', 'HOLEFIND', 'MOVEZ', 'ROTATE3D']],
   ['Bloki', ['BLOCK', 'INSERT', 'BEDIT']],
   ['Podkład', ['IMAGE', 'PDFATTACH', 'IMAGESCALE']],
   ['Arkusz', ['MVIEW', 'VIEWBASE', 'SECTIONVIEW', 'STEPSECTION', 'PROFILEVIEW', 'HALFVIEW', 'CUTOUT', 'DETAILVIEW', 'BREAKVIEW', 'ARRANGEVIEWS']],

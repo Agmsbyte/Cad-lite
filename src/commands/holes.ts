@@ -23,7 +23,7 @@ export const holdHole = (s: HoleSpec | null): void => { held = s; };
 
 export const inUnits = (s: HoleSpec, k: number): HoleSpec => specOfFeature(moveFeature(asFeature(s), scale3(k)));
 /** Same wymiary otworu, bez miejsca. */
-export const specOfFeature = (f: Feature): HoleSpec => ({ d: f.d, depth: f.depth, ...(f.flat && f.depth !== null && { flat: true as const }), ...(f.thread && { thread: f.thread }), ...(f.head && { head: f.head }), ...(f.slot && { slot: slotOf(f.slot) }) });
+export const specOfFeature = (f: Feature): HoleSpec => ({ ...(f.kind === 'boss' && { boss: true as const }), d: f.d, depth: f.depth, ...(f.flat && f.depth !== null && { flat: true as const }), ...(f.thread && { thread: f.thread }), ...(f.head && { head: f.head }), ...(f.slot && { slot: slotOf(f.slot) }) });
 export const slotOf = ({ u: _, ...rest }: Slot): Omit<Slot, 'u'> => rest;
 
 /** Otwór w miejscu p. Gdy na widoku leży kład, który nie pokazuje tu otworu, liczy się widok pod nim. */

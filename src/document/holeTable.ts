@@ -28,7 +28,7 @@ export interface SeenHole { readonly x: number; readonly y: number; /** Najwięk
 
 export function seenHoles(list: readonly HoleAt[], frame: Frame, mm: number, separator: string): SeenHole[] {
   return list.flatMap(({ owner, f }): SeenHole[] => {
-    if (f.kind === 'stud') return [];
+    if (f.kind === 'stud' || f.kind === 'boss') return [];
     // Otwór na wylot widać z obu stron, a nieprzelotowy tylko od strony wejścia.
     const toward = -dot3(f.dir, frame.back);
     if ((f.depth === null ? Math.abs(toward) : toward) < 1 - 1e-6) return [];

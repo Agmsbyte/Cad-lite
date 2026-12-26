@@ -60,7 +60,7 @@ function* mill(ctx: CommandContext): Script {
   if (!held) { ctx.ui('pocket'); return; }
   const plan = held;
   held = null;
-  if (plan.kind === 'shape') { yield* millShape(ctx, plan); return; }
+  if (plan.kind === 'shape') { const { boss: _, ...pocket } = plan; yield* millShape(ctx, pocket); return; }
   const mm = UNIT_MM[doc.modelSettings.units];
   if (doc.layout) { if (!viewsOf(doc, doc.active).length) { ctx.print('Na tym arkuszu nie ma rzutów brył. Frezuj w modelu albo wstaw rzuty'); return; } } else ctx.ui('flat');
   const all = yield* barrels(ctx);
@@ -158,6 +158,15 @@ function* mill(ctx: CommandContext): Script {
   ctx.print(`Wyfrezowano: ${[...names].map(([t, n]) => (n > 1 ? `${n}× ${t}` : t)).join('; ')}`);
 }
 
+/** Nadlew bierze kształt zawsze z narysowanego obrysu. */
+function* raise(ctx: CommandContext): Script {
+  const plan = held;
+  held = null;
+  if (plan?.kind !== 'shape') { ctx.ui('boss'); return; }
+  yield* millShape(ctx, { ...plan, boss: true });
+}
+
 export const POCKETS: readonly CommandDef[] = [
+  { name: 'BOSS', label: 'Nadlew', aliases: ['NADLEW'], run: raise },
   { name: 'POCKET', label: 'Kieszeń', aliases: ['KIESZEN', 'KIESZEŃ', 'ROWEK', 'WPUST'], run: mill },
 ];

@@ -16,7 +16,8 @@ import type { Feature, Slot } from './types';
 
 const cross3 = (a: Vec3, b: Vec3): Vec3 => ({ x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x });
 
-export const isPocket = (f: Feature): f is Feature & { slot: NonNullable<Feature['slot']> } => f.kind === 'pocket' && !!f.slot;
+/** Kieszeń albo nadlew: cecha, której kształt opisuje obrys, a nie średnica. */
+export const isPocket = (f: Feature): f is Feature & { slot: NonNullable<Feature['slot']> } => !!f.slot;
 /** Kierunek w poprzek długości kieszeni. */
 export const acrossOf = (f: Feature): Vec3 => cross3(f.dir, f.slot!.u);
 
@@ -134,6 +135,19 @@ export function hubAt(axis: Vec3, u: Vec3, r: number, b: number, t: number): { a
   return { at: { x: axis.x + u.x * d, y: axis.y + u.y * d, z: axis.z + u.z * d }, slot: { u, length: t + lap, r: 0, use: 'hub', bore: r } };
 }
 
+/** Średnica, gdy cały obrys to jeden okrąg; inaczej null. */
+function roundOf(loop: Loop): number | null {
+  if (isOval(loop)) return null;
+  const l = pathCurves({ ...loop, closed: true });
+  const [a] = l;
+  return a?.t === 'arc' && l.every((c) => c.t === 'arc' && Math.hypot(c.c.x - a.c.x, c.c.y - a.c.y) < a.r * 1e-6 && Math.abs(c.r - a.r) < a.r * 1e-6) ? a.r * 2 : null;
+}
+export function describeBoss(f: Feature, n: (x: number) => string): string {
+  const { length, loops } = f.slot!;
+  const d = loops?.[0] ? roundOf(loops[0]) : null;
+  return `Nadlew ${d === null ? `z obrysu ${n(length)}×${n(f.d)}` : `Ø${n(d)}`}, wys. ${n(f.depth!)}`;
+}
+
 export function describePocket(f: Feature, n: (x: number) => string): string {
   const { length, r, use, loops } = f.slot!;
   const round = Math.abs(r - f.d / 2) < f.d * 1e-6;
@@ -146,7 +160,7 @@ export function describePocket(f: Feature, n: (x: number) => string): string {
 }
 
 /** Otwór albo kieszeń o podanych wymiarach w początku układu, do opisu i przeliczania jednostek. */
-export function asFeature({ slot, ...spec }: HoleSpec): Feature {
+export function asFeature({ slot, boss, ...spec }: HoleSpec): Feature {
   const base = { at: { x: 0, y: 0, z: 0 }, dir: { x: 0, y: 0, z: -1 }, ...spec };
-  return slot ? { ...base, kind: 'pocket', slot: { ...slot, u: { x: 1, y: 0, z: 0 } } } : { ...base, kind: 'hole' };
+  return slot ? { ...base, kind: boss ? 'boss' : 'pocket', slot: { ...slot, u: { x: 1, y: 0, z: 0 } } } : { ...base, kind: 'hole' };
 }

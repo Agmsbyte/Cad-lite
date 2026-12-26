@@ -2,7 +2,7 @@ import type { OpenCascadeInstance as OC, TopoDS_Edge, TopoDS_Face, TopoDS_Shape,
 import { insertCutout } from '../document/cutout';
 import { joinHalves } from '../document/half';
 import { joinStrips } from '../document/steps';
-import { type Frame, dot3, project, unproject } from '../document/looks';
+import { type Frame, cross3, dot3, project, unproject } from '../document/looks';
 import { joinFeatures, moveFeature, crosses } from '../document/features';
 import type { Feature, Half, HalfLine, Projection, Shape } from '../document/types';
 import { type Arc, type Curve, type Path, arc, flatten, isFull, pathCurves, pointAt, reversed, seg, signedArea } from '../geometry/curves';
@@ -23,6 +23,8 @@ class Scope {
   use<T>(x: T): T { if (x && typeof (x as { delete?: unknown }).delete === 'function') this.list.push(x as unknown as { delete(): void }); return x; }
   end(): void { for (const x of this.list.reverse()) { try { x.delete(); } catch { /* zwolniony razem z właścicielem */ } } }
 }
+
+type Boolean3D = 'Fuse' | 'Cut' | 'Common';
 
 /** Wykonuje jedno zadanie. Niczego nie pamięta między wywołaniami. */
 export function runJob(oc: OC, job: Job): JobResult {
@@ -153,24 +155,100 @@ export class Runner {
     return l;
   }
 
-  private combine(op: 'union' | 'subtract' | 'intersect', a: readonly Placed[], b: readonly Placed[]): Shape {
+  /** Suma, różnica albo część wspólna. */
+  combined(kind: Boolean3D, args: readonly TopoDS_Shape[], tools: readonly TopoDS_Shape[], failure: string): TopoDS_Shape {
     const { oc, s } = this;
-    const [first, second] = [a.map((p) => this.placed(p)), b.map((p) => this.placed(p))];
-    const apply = (Op: typeof oc.BRepAlgoAPI_Fuse | typeof oc.BRepAlgoAPI_Cut | typeof oc.BRepAlgoAPI_Common, args: TopoDS_Shape[], tools: TopoDS_Shape[]): TopoDS_Shape => {
-      const x = s.use(new Op());
-      x.SetArguments(this.list(args));
-      x.SetTools(this.list(tools));
-      x.Build(this.progress());
-      if (!x.IsDone()) throw new KernelError('Nie udało się połączyć tych brył. Przesuń jedną z nich odrobinę i spróbuj ponownie');
-      return s.use(x.Shape());
-    };
+    const x = s.use(new oc[`BRepAlgoAPI_${kind}`]());
+    x.SetArguments(this.list(args));
+    x.SetTools(this.list(tools));
+    x.Build(this.progress());
+    if (!x.IsDone()) throw new KernelError(failure);
+    return s.use(x.Shape());
+  }
+
+  /**
+   * Bryła, w której szew każdego walca jest prostą. Na ścianie z krzywym szwem silnik potrafi po cichu niczego nie wyciąć.
+   * Naprawa to rozcięcie bryły z dala od szwu, oczyszczenie obu połówek i złożenie ich z powrotem.
+   */
+  uncrooked(shape: TopoDS_Shape): TopoDS_Shape {
+    let out = shape;
+    for (let i = 0; i < 4; i++) {
+      const c = this.crooked(out);
+      if (!c) break;
+      const next = [0, 0.3, 0.8].reduce<TopoDS_Shape | null>((found, turn) => found ?? this.resewn(out, c, turn), null);
+      if (!next) break;
+      out = next;
+    }
+    return out;
+  }
+  /** turn obraca płaszczyznę cięcia wokół osi walca. null, gdy silnik sobie nie poradził albo zmieniła się objętość. */
+  private resewn(shape: TopoDS_Shape, { o, d, u: to }: { o: Vec3; d: Vec3; u: Vec3 }, turn: number): TopoDS_Shape | null {
+    const { oc, s } = this;
+    const box = s.use(new oc.Bnd_Box());
+    oc.BRepBndLib.Add(shape, box, false);
+    const [lo, hi] = [s.use(box.CornerMin()), s.use(box.CornerMax())];
+    const l = Math.hypot(hi.X() - lo.X(), hi.Y() - lo.Y(), hi.Z() - lo.Z()) * 4;
+    const t = ((lo.X() + hi.X()) / 2 - o.x) * d.x + ((lo.Y() + hi.Y()) / 2 - o.y) * d.y + ((lo.Z() + hi.Z()) / 2 - o.z) * d.z;
+    const v = cross3(d, to);
+    const [cos, sin] = [Math.cos(turn), Math.sin(turn)];
+    const u = { x: to.x * cos + v.x * sin, y: to.y * cos + v.y * sin, z: to.z * cos + v.z * sin };
+    const w = cross3(d, u);
+    const size = this.volume(shape);
+    const same = (x: TopoDS_Shape) => this.isValid(x) && Math.abs(this.volume(x) - size) < size * 1e-5;
+    try {
+      const halves = [1, -1].flatMap((side) => {
+        // Prostopadłościan leży po jednej stronie płaszczyzny przez oś, w poprzek kierunku do szwu.
+        const at = (k: 'x' | 'y' | 'z') => o[k] + d[k] * (t - l / 2) + w[k] * side * (l / 2);
+        const axes = s.use(new oc.gp_Ax2(this.point(at('x'), at('y'), at('z')), s.use(new oc.gp_Dir(u.x * side, u.y * side, u.z * side)), s.use(new oc.gp_Dir(d.x, d.y, d.z))));
+        const half = s.use(s.use(new oc.BRepPrimAPI_MakeBox(axes, l, l, l)).Shape());
+        return [...this.each(this.combined('Common', [shape], [half], ''), 'SOLID')].map((x) => this.simplified(x));
+      });
+      if (halves.length < 2) return null;
+      const joined = this.combined('Fuse', halves.slice(0, 1), halves.slice(1), '');
+      const out = this.simplified(joined);
+      return same(out) ? out : null;
+    } catch { return null; }
+  }
+  /**
+   * Walec, którego szew nie jest prostą. Powstaje po zasypaniu kieszeni przechodzącej przez szew: ściany się sklejają,
+   * a szew obiega ślad po kieszeni. u to średni kierunek od osi do szwu.
+   */
+  private crooked(shape: TopoDS_Shape): { o: Vec3; d: Vec3; u: Vec3 } | null {
+    const { oc, s } = this;
+    for (const x of this.each(shape, 'FACE')) {
+      const surface = s.use(new oc.BRepAdaptor_Surface(s.use(oc.TopoDS.Face(x)), true));
+      if (surface.GetType() !== oc.GeomAbs_SurfaceType.GeomAbs_Cylinder) continue;
+      const edges = [...this.each(x, 'EDGE')];
+      // Krawędź szwu występuje w swojej ścianie dwa razy.
+      const seam = edges.filter((e, i) => edges.some((q, j) => j < i && q.IsSame(e)));
+      if (seam.length < 2) continue;
+      const axis = s.use(s.use(surface.Cylinder()).Axis());
+      const xyz = (p: { X(): number; Y(): number; Z(): number }): Vec3 => ({ x: p.X(), y: p.Y(), z: p.Z() });
+      const [o, d] = [xyz(s.use(axis.Location())), xyz(s.use(axis.Direction()))];
+      const lines = seam.map((e) => this.holes.sample(s.use(oc.TopoDS.Edge(e))));
+      const bent = lines.some((l) => { const [a, b] = [l[0]!, l.at(-1)!]; const w = { x: b.x - a.x, y: b.y - a.y, z: b.z - a.z }; return Math.abs(dot3(w, d)) < Math.hypot(w.x, w.y, w.z) * (1 - 1e-9); });
+      if (!bent) continue;
+      const sum = { x: 0, y: 0, z: 0 };
+      for (const p of lines.flat()) {
+        const t = (p.x - o.x) * d.x + (p.y - o.y) * d.y + (p.z - o.z) * d.z;
+        sum.x += p.x - o.x - d.x * t; sum.y += p.y - o.y - d.y * t; sum.z += p.z - o.z - d.z * t;
+      }
+      const len = Math.hypot(sum.x, sum.y, sum.z);
+      if (len > 1e-6) return { o, d, u: { x: sum.x / len, y: sum.y / len, z: sum.z / len } };
+    }
+    return null;
+  }
+
+  private combine(op: 'union' | 'subtract' | 'intersect', a: readonly Placed[], b: readonly Placed[]): Shape {
+    const [first, second] = [a, b].map((l) => l.map((p) => this.uncrooked(this.placed(p)))) as [TopoDS_Shape[], TopoDS_Shape[]];
+    const apply = (kind: Boolean3D, args: readonly TopoDS_Shape[], tools: readonly TopoDS_Shape[]) => this.combined(kind, args, tools, 'Nie udało się połączyć tych brył. Przesuń jedną z nich odrobinę i spróbuj ponownie');
     const all = [...first, ...second];
     if (all.length < 2 || !first.length) throw new KernelError('Potrzebne są co najmniej dwie bryły');
     if (op === 'subtract' && !second.length) throw new KernelError('Wskaż bryły do odjęcia');
     let out: TopoDS_Shape;
-    if (op === 'subtract') out = apply(oc.BRepAlgoAPI_Cut, first, second);
-    else if (op === 'union') out = apply(oc.BRepAlgoAPI_Fuse, [all[0]!], all.slice(1));
-    else out = all.slice(1).reduce((x, y) => apply(oc.BRepAlgoAPI_Common, [x], [y]), all[0]!);
+    if (op === 'subtract') out = apply('Cut', first, second);
+    else if (op === 'union') out = apply('Fuse', [all[0]!], all.slice(1));
+    else out = all.slice(1).reduce((x, y) => apply('Common', [x], [y]), all[0]!);
     if (!this.each(out, 'SOLID').next().value) throw new KernelError(op === 'subtract' ? 'Po odjęciu nic nie zostało' : 'Bryły nie mają części wspólnej');
     const shape = this.unified(out);
     // Odejmowana bryła zabiera materiał, ale swoich otworów nie zostawia.
@@ -179,7 +257,8 @@ export class Runner {
   }
 
   /** Bez zbędnych krawędzi: ściany leżące na tej samej powierzchni stają się jedną. */
-  unified(shape: TopoDS_Shape): TopoDS_Shape {
+  unified(shape: TopoDS_Shape): TopoDS_Shape { return this.uncrooked(this.simplified(shape)); }
+  private simplified(shape: TopoDS_Shape): TopoDS_Shape {
     const unify = this.s.use(new this.oc.ShapeUpgrade_UnifySameDomain(shape, true, true, false));
     unify.Build();
     return this.s.use(unify.Shape());
@@ -614,9 +693,7 @@ export class Runner {
     const corner = (k: 'x' | 'y' | 'z') => mid[k] - back[k] * drop - (right[k] + up[k]) * (l / 2);
     const axes = s.use(new oc.gp_Ax2(this.point(corner('x'), corner('y'), corner('z')), s.use(new oc.gp_Dir(back.x, back.y, back.z)), s.use(new oc.gp_Dir(right.x, right.y, right.z))));
     const front = s.use(s.use(new oc.BRepPrimAPI_MakeBox(axes, l, l, l)).Shape());
-    const op = s.use(new oc.BRepAlgoAPI_Cut(shape, front, this.progress()));
-    if (!op.IsDone()) throw new KernelError('Nie udało się przeciąć bryły. Przesuń odrobinę linię przekroju');
-    const rest = s.use(op.Shape());
+    const rest = this.combined('Cut', [shape], [front], 'Nie udało się przeciąć bryły. Przesuń odrobinę linię przekroju');
     if (rest.IsNull() || !this.each(rest, 'SOLID').next().value) return null;
 
     const area = (p: Path) => Math.abs(signedArea(pathCurves({ ...p, closed: true })));

@@ -80,7 +80,7 @@ export function holeIn(loop: readonly Vec[], frame: Frame, holes: readonly HoleA
   const b = boxOf(loop);
   const c = v((b.minX + b.maxX) / 2, (b.minY + b.maxY) / 2);
   const found = holes.flatMap((h) => {
-    if (h.f.kind === 'stud' || Math.abs(dot3(h.f.dir, frame.back)) > 1e-6) return [];
+    if (h.f.kind === 'stud' || h.f.kind === 'boss' || Math.abs(dot3(h.f.dir, frame.back)) > 1e-6) return [];
     const long = h.f.depth ?? Math.max(h.f.reach ?? 0, ...(h.f.walls ?? []).map((w) => w[1]));
     const pts = Array.from({ length: 13 }, (_, i) => project(frame, along(h.f, (long * i) / 12))).filter((p) => insideLoops(p, [loop]));
     return pts.length ? [{ h, level: dot3(h.f.at, frame.back), away: Math.min(...pts.map((p) => dist(p, c))) }] : [];

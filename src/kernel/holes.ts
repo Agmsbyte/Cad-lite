@@ -7,6 +7,7 @@ import { type Vec3, isSimilarity3 } from '../geometry/mat3d';
 import { type Vec, TAU } from '../geometry/vec';
 import { type Mesh, materialOf } from './cover';
 import type { Runner } from './ops';
+import { Bosses, isVoid } from './bosses';
 import { Pockets } from './pockets';
 import { type Cylinder, type HoleSpec, type HoleSpot, KernelError, type Placed } from './protocol';
 
@@ -139,6 +140,7 @@ class Measured {
 /** Wiercenie, zasypywanie i rozpoznawanie otworów. */
 export class Holes {
   private readonly pockets = new Pockets(this);
+  private readonly bosses = new Bosses(this);
   constructor(readonly k: Runner) {}
   /** Pomiar kształtu do wielokrotnego użycia. */
   measured(shape: TopoDS_Shape): Measured { return new Measured(this, shape); }
@@ -233,7 +235,7 @@ export class Holes {
   }
 
   /** Kawałki każdego z odcinków leżące w materiale, jako odległości od jego początku. Jedna operacja na wszystkie. */
-  private inside(shape: TopoDS_Shape, lines: readonly { p: Vec3; q: Vec3 }[]): [number, number][][] {
+  inside(shape: TopoDS_Shape, lines: readonly { p: Vec3; q: Vec3 }[]): [number, number][][] {
     const { k } = this;
     const { oc, s } = k;
     const out = lines.map((): [number, number][] => []);
@@ -262,9 +264,16 @@ export class Holes {
   drill(a: Placed, spec: HoleSpec | undefined, spots: readonly HoleSpot[], drop: readonly number[] = []): Shape {
     const { k } = this;
     if (!isSimilarity3(a.m)) throw new KernelError('Ta bryła jest rozciągnięta nierówno i nie nadaje się do tej operacji');
-    const shape = k.load(a.brep);
+    const shape = k.uncrooked(k.load(a.brep));
     const known = withIds(a.features ?? []);
-    const old = (id: number): Feature => { const f = known.find((x) => x.id === id && x.kind !== 'stud'); if (!f) throw new KernelError('Tego otworu nie ma już w bryle. Wskaż go jeszcze raz'); return f; };
+    const isBoss = (id: number | undefined) => known.some((f) => f.id === id && f.kind === 'boss');
+    if (spec?.boss || drop.some(isBoss)) {
+      // Otwory zasypuje się przed nadlewami, żeby nadlew zszedł w całości.
+      const [bosses, voids] = [drop.filter(isBoss), drop.filter((id) => !isBoss(id))];
+      const first = voids.length || !spec?.boss ? (voids.length || spec ? this.drill(a, spec?.boss ? undefined : spec, spec?.boss ? [] : spots, voids) : null) : null;
+      return this.bosses.raise(first ? { brep: first.brep!, m: a.m, ...(first.features && { features: first.features }) } : a, spec?.boss ? spec : undefined, spec?.boss ? spots : [], bosses);
+    }
+    const old = (id: number): Feature => { const f = known.find((x) => x.id === id && isVoid(x)); if (!f) throw new KernelError('Tego otworu nie ma już w bryle. Wskaż go jeszcze raz'); return f; };
     // Kształt zostaje w swoim układzie, więc przeliczamy do niego i miejsca, i wielkości.
     const next = spots.map(({ p, dir, id, u, tie }) => ({ f: localFeature({ ...spec!, at: p, dir, ...shapeOf(spec!, dir, u), ...tie } as Feature, a.m), was: id === undefined ? null : old(id) }));
     if (spec?.slot) for (const { f } of next) Pockets.check(f);
@@ -329,7 +338,7 @@ export class Holes {
     return this.finish(out, [...rest, ...added].sort((x, y) => (place(x) === place(y) ? 0 : place(x) - place(y))));
   }
 
-  private middle(shape: TopoDS_Shape): [Vec3, number] {
+  middle(shape: TopoDS_Shape): [Vec3, number] {
     const { oc, s } = this.k;
     const box = s.use(new oc.Bnd_Box());
     oc.BRepBndLib.Add(shape, box, false);
@@ -339,13 +348,7 @@ export class Holes {
 
   cut(shape: TopoDS_Shape, tools: readonly TopoDS_Shape[], op: 'BRepAlgoAPI_Cut' | 'BRepAlgoAPI_Common' | 'BRepAlgoAPI_Fuse' = 'BRepAlgoAPI_Cut'): TopoDS_Shape {
     if (!tools.length) return shape;
-    const { k } = this;
-    const x = k.s.use(new k.oc[op]());
-    x.SetArguments(k.list([shape]));
-    x.SetTools(k.list(tools));
-    x.Build(k.progress());
-    if (!x.IsDone()) throw new KernelError('Nie udało się wywiercić otworu. Zmień jego miejsce albo wymiary');
-    return k.s.use(x.Shape());
+    return this.k.combined(op.slice('BRepAlgoAPI_'.length) as 'Cut' | 'Common' | 'Fuse', [shape], tools, 'Nie udało się wywiercić otworu. Zmień jego miejsce albo wymiary');
   }
 
   /** Bryła obrotowa wokół osi otworu. pts to połowa przekroju: x to promień, y odległość od wejścia w głąb. */
@@ -385,7 +388,7 @@ export class Holes {
    * Kształt bez podanych otworów. again to otwory, które się z nimi krzyżowały: zniknęły razem z nimi i trzeba je wywiercić od nowa.
    * spare mówi, że otwór, którego nie da się zasypać, może zostać.
    */
-  private fill(shape: TopoDS_Shape, holes: readonly Feature[], rest: readonly Feature[], spare: (f: Feature) => boolean): { body: TopoDS_Shape; again: Feature[] } {
+  fill(shape: TopoDS_Shape, holes: readonly Feature[], rest: readonly Feature[], spare: (f: Feature) => boolean): { body: TopoDS_Shape; again: Feature[] } {
     const sides = this.sides(shape);
     const m = new Measured(this, shape);
     const own = holes.map((f) => this.voidOf(sides, m, f).faces);
@@ -396,7 +399,7 @@ export class Holes {
       // Krzyżujące się otwory nie mają osobnych brzegów, za to razem już tak.
       const group = own.flat();
       const again: Feature[] = [];
-      const free = rest.filter((f) => f.kind !== 'stud').map((f) => ({ f, ...this.voidOf(sides, m, f) }));
+      const free = rest.filter(isVoid).map((f) => ({ f, ...this.voidOf(sides, m, f) }));
       for (let found = true; found;) {
         found = false;
         for (const x of free) if (!again.includes(x.f) && x.faces.some((a) => group.some((b) => touching(a, b)))) { again.push(x.f); group.push(...x.faces.filter((a) => !group.includes(a))); found = true; }
@@ -415,7 +418,7 @@ export class Holes {
     holes.forEach((f, i) => {
       const [now, on] = i ? [this.sides(body), new Measured(this, body)] : [sides, m];
       const hole = this.voidOf(now, on, f);
-      const others = [...holes.slice(i + 1), ...rest].filter((x) => x.kind !== 'stud');
+      const others = [...holes.slice(i + 1), ...rest].filter(isVoid);
       const next = !hole.faces.length ? null
         : f.kind === 'pocket' ? this.unwrap(body, hole.faces) ?? attempt(() => this.pockets.wedge(body, now, f, hole.faces, others.filter((o) => this.meets(f, o)), others.flatMap((o) => this.voidOf(now, on, o).faces), this.middle(body)[1], on.tol))
           : this.unwrap(body, hole.faces, { lids: true }) ?? attempt(() => this.plug(body, now, on, f, hole, others));
@@ -431,6 +434,15 @@ export class Holes {
     return apart(f.at, end(f), o.at, end(o)) < (girth(f) + girth(o)) * 0.55;
   }
   touching(a: Side, b: Side): boolean { return touching(a, b); }
+  /** Graniastosłup i ściany cechy opisanej obrysem: kieszeń i nadlew różnią się tylko stroną, po której jest materiał. */
+  pocketTool(f: Feature, up: number, end: number): TopoDS_Shape { return this.pockets.tool(f, up, end); }
+  pocketFaces(sides: readonly Side[], f: Feature, tol: number): Side[] { return this.pockets.faces(sides, f, tol); }
+  /** Ściany podanych otworów i kieszeni. */
+  facesOf(shape: TopoDS_Shape, sides: readonly Side[], voids: readonly Feature[]): Side[] {
+    if (!voids.length) return [];
+    const m = new Measured(this, shape);
+    return voids.flatMap((o) => this.voidOf(sides, m, o).faces);
+  }
   /** Czy materiał ściany leży w bryle, którą daje beyond: przed płaszczyzną albo wewnątrz walca? */
   holds(x: TopoDS_Shape): boolean {
     const { oc, s } = this.k;
@@ -498,7 +510,7 @@ export class Holes {
   }
 
   /** Zdejmuje ściany razem z całymi pętlami, które zostawiły na sąsiadach; null, gdy ich brzeg nie jest osobną pętlą. patch: ściany to łatki, więc materiału nie przybywa. lids: okrągłe brzegi na walcach i stożkach wolno zaślepić. */
-  private unwrap(shape: TopoDS_Shape, faces: readonly Side[], how: { patch?: boolean; lids?: boolean } = {}): TopoDS_Shape | null {
+  unwrap(shape: TopoDS_Shape, faces: readonly Side[], how: { patch?: boolean; lids?: boolean } = {}): TopoDS_Shape | null {
     const { k } = this;
     const { oc, s } = k;
     const rims = faces.flatMap((f) => f.edges.map((e) => e.edge));
@@ -759,8 +771,8 @@ export class Holes {
     const some = (f: Feature, t: number) => { const [u, c] = [across(f.dir), walk(f.at, f.dir, t)]; const w = cross3(f.dir, u); return [0.3, 0.75].some((k) => Array.from({ length: 12 }, (_, i) => ((i + 0.31) / 12) * TAU).some((a) => full(walk(walk(c, u, Math.cos(a) * k * (f.d / 2)), w, Math.sin(a) * k * (f.d / 2))))); };
     const coreOf = (f: Feature) => m.find(f, f.d / 2, 0, Measured.limit(f));
     // Walec, od którego zaczyna się inny otwór, nie jest dalszą ścianą tego.
-    const taken = new Set(list.filter((f) => f.kind !== 'pocket').map((f) => coreOf(f)?.i));
-    const sides = list.some((f) => f.kind === 'pocket') ? this.sides(shape) : [];
+    const taken = new Set(list.filter((f) => !f.slot).map((f) => coreOf(f)?.i));
+    const sides = list.some((f) => f.slot) ? this.sides(shape) : [];
     const one = (f: Feature, turned = false): { f: Feature; i: number } | null => {
       const r = f.d / 2;
       const hole = f.kind === 'hole';
@@ -777,7 +789,7 @@ export class Holes {
       const top = flared || (edge0.a < -tol && m.kept(f, edge0)) ? 0 : mouth.end;
       const beyond = last.b + f.d * 0.32;
       // Otwór nieprzelotowy, który kończy się w innym otworze, nadal jest nieprzelotowy i ma swoją głębokość.
-      const joined = hole && f.depth !== null && f.depth > last.b - tol && list.some((o) => o !== f && o.kind !== 'stud' && within(o, walk(f.at, f.dir, beyond)));
+      const joined = hole && f.depth !== null && f.depth > last.b - tol && list.some((o) => o !== f && isVoid(o) && within(o, walk(f.at, f.dir, beyond)));
       const open = hole && !joined && !solid(f, beyond) && (f.depth === null || (!m.tip(f, last.b) && !some(f, beyond)));
       // Wejście zasłonięte, a drugi koniec wolny: to otwór wiercony od drugiej strony.
       if (open && !turned && !head && (!thread || thread.length === null) && solid(f, top - f.d * 0.05)) {
@@ -806,6 +818,7 @@ export class Holes {
     const out: Feature[] = [];
     for (const x of list) {
       if (x.kind === 'pocket') { const f = this.pockets.kept(sides, x, mesh, tol); if (f) out.push(f); continue; }
+      if (x.kind === 'boss') { const f = this.bosses.kept(sides, x, mesh, tol); if (f) out.push(f); continue; }
       const found = one(x);
       if (!found) continue;
       // Ten sam walec opisany dwa razy, na przykład po ponownym wierceniu: zostaje opis z gwintem.

@@ -70,7 +70,9 @@ export function holeUnder(doc: Drawing, at: Vec, view: ViewEnt | null, reach: nu
   for (const h of list) {
     if (h.f.kind === 'stud' && !h.f.thread) continue;
     const place = placeOf(h.f, frame, p, reach / m.k);
-    if (place?.on && (!best || place.score < best.place.score)) best = { h, place };
+    // Otwór w nadlewie leży na nim, więc wskazanie otworu nie może trafić w nadlew.
+    const over = (x: HoleAt) => (x.f.kind === 'boss' ? 1 : 0);
+    if (place?.on && (!best || over(h) < over(best.h) || (over(h) === over(best.h) && place.score < best.place.score))) best = { h, place };
   }
   if (!best) return null;
   const { h: { owner, f }, place: { tip, outline } } = best;

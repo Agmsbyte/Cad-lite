@@ -124,8 +124,8 @@ export interface Shape {
 export interface Thread { readonly name: string; readonly d: number; readonly core: number; readonly length: number | null }
 /** Otwór albo nagwintowany czop, w układzie i jednostkach kształtu. Bryła jest dokładna, a to mówi, czym są jej walce. */
 export interface Feature {
-  /** pocket to kieszeń albo rowek; jego kształt opisuje slot, a d to szerokość. */
-  readonly kind: 'hole' | 'stud' | 'pocket';
+  /** pocket to kieszeń albo rowek, a boss nadlew; ich kształt opisuje slot, a d to szerokość. Nadlew rośnie w kierunku dir na wysokość depth. */
+  readonly kind: 'hole' | 'stud' | 'pocket' | 'boss';
   /** Numer w obrębie bryły. Zostaje przy otworze, gdy zmienia się jego miejsce albo rozmiar. */
   readonly id?: number;
   /** Środek wejścia i kierunek w głąb. */
@@ -144,6 +144,8 @@ export interface Feature {
   /** Pogłębienie walcowe albo stożkowe 90°. */
   readonly head?: { readonly kind: 'bore' | 'sink'; readonly d: number; readonly depth: number };
   readonly slot?: Slot;
+  /** Nadlew, który przy powstaniu wszedł w gotowy materiał, więc nie da się go po prostu odciąć. */
+  readonly merged?: true;
   /** Szyk, który zaczyna się od tego otworu. */
   readonly pattern?: HolePattern;
   /** Kopia otworu o numerze of na miejscu (i, j) jego szyku. */

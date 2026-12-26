@@ -26,7 +26,7 @@ export const project = (f: Frame, p: Vec3): Vec => ({ x: dot3(p, f.right), y: do
 export const unproject = (f: Frame, p: Vec): Vec3 => ({ x: f.right.x * p.x + f.up.x * p.y + 0, y: f.right.y * p.x + f.up.y * p.y + 0, z: f.right.z * p.x + f.up.z * p.y + 0 });
 /** Dodanie zera zamienia -0 na 0, którego plik i tak nie rozróżnia. */
 const vec = (x: number, y: number, z: number): Vec3 => ({ x: x + 0, y: y + 0, z: z + 0 });
-const cross3 = (a: Vec3, b: Vec3): Vec3 => vec(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x);
+export const cross3 = (a: Vec3, b: Vec3): Vec3 => vec(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x);
 const minus = (a: Vec3): Vec3 => vec(-a.x, -a.y, -a.z);
 
 /** Przekrój ma własne osie, zwykły rzut bierze je z nazwy widoku. */

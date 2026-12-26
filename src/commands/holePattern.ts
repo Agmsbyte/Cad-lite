@@ -114,7 +114,8 @@ function* pattern(ctx: CommandContext): Script {
     return { ...loose(source), ...(next && { pattern: { ...next, ...(kept && { skip: kept }) } }) };
   };
 
-  const others = all.filter((f) => f.kind !== 'stud' && !members.includes(f) && Math.abs(dot3(f.dir, source.dir)) > 1 - 1e-6);
+  // Otwory i nadlewy sobie nie przeszkadzają: otwór wierci się w nadlewie, a nadlew przepuszcza otwór, na którym staje.
+  const others = all.filter((f) => f.kind !== 'stud' && (f.kind === 'boss') === (source.kind === 'boss') && !members.includes(f) && Math.abs(dot3(f.dir, source.dir)) > 1 - 1e-6);
   const box = box3(e);
   const far = Math.hypot(box.maxX - box.minX, box.maxY - box.minY, box.maxZ - box.minZ) * 2 + dist(base, v(0, 0));
   /** Czy w tym miejscu da się wywiercić otwór. Tam, gdzie stoi otwór tego szyku, materiał zaraz wróci. */
@@ -123,8 +124,11 @@ function* pattern(ctx: CommandContext): Script {
     if (others.some((f) => clash(mine, footOf(f, frame)))) return 'taken';
     const speck: Foot = { c: mine.c, r: 1e-9, poly: null };
     if (members.some((f) => (f.slot ? clash(speck, footOf(f, frame)) : dist(mine.c, project(frame, f.at)) < wide(f) / 2 + 1e-9))) return 'ok';
-    const { dir } = source;
-    return firstHit(e, { x: p.x - dir.x * far, y: p.y - dir.y * far, z: p.z - dir.z * far }, dir) === null ? 'off' : 'ok';
+    // Nadlew rośnie na zewnątrz, więc powierzchni szuka się w przeciwną stronę; w jego środku może być otwór, dlatego próbujemy też obok.
+    const k = source.kind === 'boss' ? -1 : 1;
+    const dir = { x: source.dir.x * k, y: source.dir.y * k, z: source.dir.z * k };
+    const near = source.kind === 'boss' && mine.poly ? mine.poly.filter((_, i, l) => i % Math.max(1, Math.floor(l.length / 8)) === 0).map((q) => { const w = unproject(frame, mul(sub(q, mine.c), 0.95)); return { x: p.x + w.x, y: p.y + w.y, z: p.z + w.z }; }) : [];
+    return [p, ...near].every((q) => firstHit(e, { x: q.x - dir.x * far, y: q.y - dir.y * far, z: q.z - dir.z * far }, dir) === null) ? 'off' : 'ok';
   };
   const spotsOf = (s: State) => places(goalOf(s)).map((q) => ({ ...q, state: q.i || q.j ? check(q.p, q.u) : 'ok' as const }));
   const ghost = (s: State): Draft[] => spotsOf(s).flatMap(({ p, u, state }): Draft[] => {
