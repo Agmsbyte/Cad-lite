@@ -243,7 +243,7 @@ export interface ViewMap { readonly k: number; toPaper(q: Vec): Vec; toPlane(p: 
 export const FLAT: ViewMap = { k: 1, toPaper: (q) => q, toPlane: (p) => p, torn: null, breaks: [] };
 
 const extents = new WeakMap<Projection, BBox>();
-const extentOf = (from: Projection): BBox => { let b = extents.get(from); if (!b) extents.set(from, b = from.visible.reduce((x, c) => union(x, curveBox(c)), emptyBox())); return b; };
+export const extentOf = (from: Projection): BBox => { let b = extents.get(from); if (!b) extents.set(from, b = from.visible.reduce((x, c) => union(x, curveBox(c)), emptyBox())); return b; };
 
 export function viewMap(e: ViewEnt, mm: number, from: Projection | null): ViewMap {
   const m = viewMatrix(e, mm);

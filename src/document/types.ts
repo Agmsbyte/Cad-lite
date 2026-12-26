@@ -313,6 +313,8 @@ export interface Section extends Frame {
   readonly profile?: 'beside' | 'on';
   /** Przekrój łamany: wierzchołki linii cięcia w kolejności. Płaszczyzna przez through zawiera jeden z odcinków, a pozostałe do niej dochodzą. */
   readonly path?: readonly Vec3[];
+  /** Linia cięcia stoi w miejscu. Bez tego idzie za otworami, przez których środki przechodzi. */
+  readonly fixed?: true;
 }
 
 /**

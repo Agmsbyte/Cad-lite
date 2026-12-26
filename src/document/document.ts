@@ -1,5 +1,6 @@
 import RBush from 'rbush';
 import type { BBox } from '../geometry/bbox';
+import type { Mat3D } from '../geometry/mat3d';
 import type { BlockSession } from './blockEdit';
 import { type Context, boundsOf } from './entity';
 import { refreshHatches } from './hatch';
@@ -8,9 +9,11 @@ import { type NoteKind, followLeader, noteKind, refreshLeaders } from './leaderL
 import { refreshDatums } from './datums';
 import { followDetail, refreshDetails } from './detail';
 import { refreshProfiles } from './profile';
+import { followSection } from './cutFollow';
+import { moveFeature } from './features';
 import { holeMoves } from './holeMoves';
 import { holeUnder, nextHole } from './holeNotes';
-import { frameOf } from './looks';
+import { type Frame, frameOf, sameFrame } from './looks';
 import { refreshDocked } from './finishDock';
 import { followTable, refreshHoleTables } from './holeTable';
 import { refreshParts } from './parts';
@@ -306,6 +309,9 @@ export class Drawing {
     for (const s of this.layouts.keys()) for (const e of [...this.at(s).entities.values()]) {
       if (e.type !== 'view') continue;
       alive.add(e.id);
+      // Przekrój z przesuniętą linią czeka na swoje nowe kreski; do tego czasu wymiary stoją przy starych.
+      if (this.recut.has(e.id) && !settled.has(e.id) && !this.views.current(e)) continue;
+      this.recut.delete(e.id);
       const now = this.views.state(e);
       const old = this.seen.get(e.id);
       this.seen.set(e.id, now);
@@ -315,13 +321,13 @@ export class Drawing {
         if (!was.lines.has(e.id)) was.lines.set(e.id, old.lines);
         this.grown.set(s, was);
       }
-      const holes = old.from !== now.from ? holeMoves(old.from.holes, now.from.holes, frameOf(e), old.map, now.map) : null;
+      const holes = old.from !== now.from ? holeMoves(old.from.holes, facingAs(now.from.holes, frameOf(e), frameOf(old.e)), frameOf(old.e), old.map, now.map) : null;
       for (const id of [...(this.at(s).links.get(e.id) ?? [])]) {
         const d = this.at(s).entities.get(id);
         if (d?.type !== 'dim' && d?.type !== 'leader') continue;
-        // Powrót do linii, z których wymiar wyszedł, oddaje go co do bajta.
         const past = this.trail.get(d);
-        const { dim: next, lost } = past && past.from === now.from && past.mm === now.mm && past.view === e ? { dim: past.dim as DimEnt | LeaderEnt, lost: false } : d.type === 'leader' ? followLeader(d, e.id, old, now, holes, () => nextHole(this, d, e)) : followView(d, e.id, old, now, holes);
+        const back = this.backTo(d, old, now) as DimEnt | LeaderEnt | null;
+        const { dim: next, lost } = back ? { dim: back, lost: false } : d.type === 'leader' ? followLeader(d, e.id, old, now, holes, () => nextHole(this, d, e)) : followView(d, e.id, old, now, holes);
         // Opis otworu liczy się z bryły, więc zmienia się razem z rzutem.
         const text = next.type === 'leader' && next.hole && !lost ? holeUnder(this, next.tips[0]!, e, 1)?.text : undefined;
         const dim = next.type === 'leader' && text !== undefined && text !== next.text ? { ...next, text } : next;
@@ -335,32 +341,45 @@ export class Drawing {
         if (s === this.space) moved.add(id);
       }
     }
-    for (const id of this.seen.keys()) if (!alive.has(id)) this.seen.delete(id);
+    for (const id of this.seen.keys()) if (!alive.has(id)) { this.seen.delete(id); this.recut.delete(id); }
     if (stuck.length) { const one = stuck.length === 1; this.notice(`${named(stuck)} ${one ? 'został' : 'zostały'} na miejscu, bo punktu, na którym ${one ? 'stał' : 'stały'}, nie ma już na rzucie`); }
     return moved;
   }
-  /** Kółka szczegółów idą za miejscem, które powiększają, a tabele za swoimi otworami; tak jak wymiary, poza historią i z powrotem co do bajta. */
+  /**
+   * Linie przekrojów idą za otworami, kółka szczegółów za miejscem, które powiększają, a tabele za swoimi otworami;
+   * tak jak wymiary, poza historią i z powrotem co do bajta.
+   */
   private moveDetails(settled: ReadonlySet<EntityId>): EntityId[] {
     const moved: EntityId[] = [];
-    for (const s of this.layouts.keys()) for (const d of [...this.at(s).entities.values()]) {
-      if ((d.type !== 'view' && d.type !== 'holes') || settled.has(d.id)) continue;
-      const parent = d.type === 'view' ? d.detail?.parent : d.view;
+    const isCut = (d: Entity) => d.type === 'view' && !!d.section && !d.detail;
+    // Najpierw przekroje, bo szczegół może być wycięty z przekroju.
+    for (const cuts of [true, false]) for (const s of this.layouts.keys()) for (const d of [...this.at(s).entities.values()]) {
+      if ((d.type !== 'view' && d.type !== 'holes') || isCut(d) !== cuts || settled.has(d.id)) continue;
+      const parent = d.type === 'view' ? (d.detail ?? d.section)?.parent : d.view;
       if (parent === undefined) continue;
       const on = this.at(s).entities.get(parent);
       const old = on && this.seen.get(on.id);
       // Tabela nie zależy od miejsca i skali rzutu, tylko od tego, z której strony i na co patrzy.
       if (on?.type !== 'view' || !old?.from || (settled.has(on.id) && (d.type === 'view' || old.e.look !== on.look || old.e.sources !== on.sources))) continue;
+      if (this.recut.has(on.id) && !this.views.current(on)) continue;
       const now = this.views.state(on);
       if (!now.from || old.from === now.from) continue;
       const past = this.trail.get(d);
-      const next = past && past.from === now.from && past.mm === now.mm && past.view === on ? (past.dim as ViewEnt | HoleTableEnt) : d.type === 'holes' ? this.follow(d, old, now) : followDetail(d, old, now);
+      const back = this.backTo(d, old, now) as ViewEnt | HoleTableEnt | null;
+      const next = back ?? (d.type === 'holes' ? this.follow(d, old, now) : cuts ? this.guide(d, old, now) : withSection(followDetail(d, old, now), on));
       if (next === d) continue;
       if (!past || past.dim !== next) this.trail.set(next, { from: old.from, mm: old.mm, view: old.e, dim: d });
       this.at(s).put(d.id, next, this.contextOf(s));
+      if (cuts) { this.recut.add(d.id); this.views.touchSheets(); }
       moved.push(d.id, on.id);
     }
     if (moved.length) { this.views.touchSheets(); this.reindexViews(); }
     return moved;
+  }
+  private guide(e: ViewEnt, old: ViewState, now: ViewState): ViewEnt {
+    const { view, note } = followSection(this, e, old, now);
+    if (note) this.notice(note);
+    return view;
   }
   private follow(t: HoleTableEnt, old: ViewState, now: ViewState): HoleTableEnt {
     const { table, lost } = followTable(this, t, old, now);
@@ -372,6 +391,23 @@ export class Drawing {
   grownViews(layout: number): { readonly lines: ReadonlyMap<EntityId, ViewLines>; readonly entities: ReadonlyMap<EntityId, Entity | undefined> } | undefined { return this.grown.get(layout); }
   settleGrown(layout: number): void { this.grown.delete(layout); }
 
+  /** Przekroje, których linia właśnie się przesunęła, a nowych kresek jeszcze nie ma. */
+  private readonly recut = new Set<EntityId>();
+  /** Stany rzutu, przy których obiekt stał tak jak teraz. */
+  private readonly stood = new WeakMap<Entity, WeakMap<Projection, { mm: number; view: ViewEnt }>>();
+  /**
+   * Powrót do stanu rzutu, w którym obiekt już był, oddaje go co do bajta: tego, z którego wyszedł, albo jego samego, gdy przy
+   * tamtej zmianie nie drgnął. Bez tego otwór, który dopiero potem trafił na linię przekroju, zabierałby ją ze sobą przy cofaniu.
+   */
+  private backTo(d: DimEnt | LeaderEnt | ViewEnt | HoleTableEnt, old: ViewState, now: ViewState): Entity | null {
+    const past = this.trail.get(d);
+    if (past && past.from === now.from && past.mm === now.mm && past.view === now.e) return past.dim;
+    let stood = this.stood.get(d);
+    if (!stood) this.stood.set(d, (stood = new WeakMap()));
+    if (old.from) stood.set(old.from, { mm: old.mm, view: old.e });
+    const was = now.from && stood.get(now.from);
+    return was && was.mm === now.mm && was.view === now.e ? d : null;
+  }
   /** Stan rzutów, do którego dopasowane są wymiary, oraz skąd wymiar przyszedł. */
   private readonly seen = new Map<EntityId, ViewState>();
   private readonly trail = new WeakMap<Entity, { from: Projection; mm: number; view: ViewEnt; dim: DimEnt | LeaderEnt | ViewEnt | HoleTableEnt }>();
@@ -390,6 +426,7 @@ export class Drawing {
     this.undoStack = []; this.redoStack = []; this.session = null;
     this.views.clear();
     this.seen.clear();
+    this.recut.clear();
     this.grown.clear();
     const projections = new Map([...(data.projections ?? [])].map(([id, p, old]) => [id, { p, old }]));
     for (const l of data.layers) this.layers.set(l.name, l);
@@ -458,6 +495,16 @@ export class Drawing {
   }
 
   layerOf(e: { layer: string }): Layer { return this.layers.get(e.layer) ?? DEFAULT_LAYER; }
+}
+
+/** Szczegół wycięty z przekroju tnie bryłę w tym samym miejscu co on. */
+const withSection = (d: ViewEnt, on: ViewEnt): ViewEnt => (on.section && JSON.stringify(d.section) !== JSON.stringify(on.section) ? { ...d, section: on.section } : d);
+/** Otwory widziane w osiach to tak, jak w osiach from; potrzebne, gdy linia przekroju się obróciła. */
+function facingAs(holes: Projection['holes'], from: Frame, to: Frame): Projection['holes'] {
+  if (!holes || sameFrame(from, to)) return holes;
+  const cell = (a: 'x' | 'y' | 'z', b: 'x' | 'y' | 'z') => to.right[a] * from.right[b] + to.up[a] * from.up[b] + to.back[a] * from.back[b];
+  const m: Mat3D = [cell('x', 'x'), cell('y', 'x'), cell('z', 'x'), cell('x', 'y'), cell('y', 'y'), cell('z', 'y'), cell('x', 'z'), cell('y', 'z'), cell('z', 'z'), 0, 0, 0];
+  return holes.map((h) => ({ ...h, f: moveFeature(h.f, m) }));
 }
 
 const resized = (a: BBox, b: BBox): boolean => (['minX', 'minY', 'maxX', 'maxY'] as const).some((k) => Math.abs(a[k] - b[k]) > 1e-6);

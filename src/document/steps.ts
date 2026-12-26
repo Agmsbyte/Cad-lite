@@ -37,15 +37,21 @@ const ways = (path: readonly Vec3[]): Vec3[] => path.slice(1).map((p, i) => unit
 /** Odcinki linii cięcia, które tną bryłę. */
 export const cuttingOf = (path: readonly Vec3[]): number[] => stepsIn(ways(path)).flatMap((step, i) => (step ? [] : [i]));
 
+/** Odcinek, który leży w płaszczyźnie przekroju; pozostałe równoległe do niej są od niej odsunięte. */
+export function mainIn({ path = [], through, back }: Pick<Section, 'path' | 'through' | 'back'>): number {
+  const d = ways(path);
+  const step = stepsIn(d);
+  const near = Math.max(...path.map((p) => length(minus(p, path[0]!)))) * 1e-6;
+  return d.findIndex((x, i) => !step[i] && Math.abs(dot3(x, back)) < 1e-6 && Math.abs(dot3(minus(path[i]!, through), back)) < near);
+}
+
 /** Płaszczyzny przekroju jako pasy na wspólnej płaszczyźnie; null, gdy linia jest prosta albo nie pasuje do przekroju. */
 export function stripsOf(s: Pick<Section, 'path' | 'through' | 'right' | 'up' | 'back'>): Unfold | null {
-  const { path, back, through } = s;
+  const { path, back } = s;
   if (!path || path.length < 3) return null;
   const d = ways(path);
   const step = stepsIn(d);
-  // Główny odcinek leży w płaszczyźnie przekroju; pozostałe równoległe do niej są od niej odsunięte.
-  const near = Math.max(...path.map((p) => length(minus(p, path[0]!)))) * 1e-6;
-  const main = d.findIndex((x, i) => !step[i] && Math.abs(dot3(x, back)) < 1e-6 && Math.abs(dot3(minus(path[i]!, through), back)) < near);
+  const main = mainIn(s);
   if (main < 0) return null;
   const along = d[main]!;
   const over = unit(cross3(along, back));

@@ -400,6 +400,7 @@ export class Panel {
     return [
       ...(s.path ? [h('label', {}, 'Rodzaj'), h('output', {}, 'Przekrój łamany')] : this.choice('w-kind', 'Rodzaj', s.profile ?? '', [['', 'Przekrój'], ['beside', 'Kład obok rzutu'], ['on', 'Kład na rzucie']], kind)),
       ...(shown ? [h('label', { htmlFor: 'w-name' }, 'Oznaczenie'), name] : []),
+      ...this.check('w-follow', s.profile ? 'Kład za otworami' : 'Linia za otworami', !s.fixed, (on) => { const { fixed: _, ...rest } = s; put({ ...e, section: on ? rest : { ...rest, fixed: true } }); }),
       h('div', { class: 'buttons wide' }, h('button', { type: 'button', class: 'btn', onclick: () => { const next = flipSection(this.doc, e); if (next) put(next); else this.say('Rzut, przez który szedł przekrój, już nie istnieje'); } }, 'Odwróć kierunek')),
     ];
   }

@@ -97,6 +97,15 @@ export function recut(doc: Drawing, e: ViewEnt, p: Vec): ViewEnt {
   return joined ? { ...next, p: onLine(doc, on, next, e.p) } : next;
 }
 
+/** Kład, którego cięcie przeszło na rzucie o wektor by; stojący na linii cięcia idzie za nią. */
+export function carried(doc: Drawing, e: ViewEnt, by: Vec): ViewEnt {
+  const on = doc.views.parent(e)!;
+  const joined = doc.views.tie(e) === 'line';
+  const step = unproject(frameOf(on), by);
+  const next: ViewEnt = { ...e, o: mix(e.o, 1, step, 1), section: { ...e.section!, through: mix(e.section!.through, 1, step, 1) } };
+  return joined ? { ...next, p: onLine(doc, on, next, e.p) } : e.section!.profile === 'on' ? stood(doc, next, e.p) : next;
+}
+
 /** Przekrój jako kład. Potrzebuje policzonych linii, bo z nich bierze środek obrysu. */
 export function asProfile(doc: Drawing, e: ViewEnt, profile: 'beside' | 'on'): ViewEnt | null {
   const on = doc.views.parent(e);

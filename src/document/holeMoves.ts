@@ -21,7 +21,20 @@ const radius = (f: Feature, k: Which): number | null => {
   if (k === 'head') return f.head ? f.head.d / 2 : null;
   return f.thread ? (k === 'major' ? f.thread.d : f.thread.core) / 2 : null;
 };
-const lengthOf = (f: Feature): number => f.depth ?? Math.max(f.reach ?? 0, ...(f.walls ?? []).map((w) => w[1]));
+export const lengthOf = (f: Feature): number => f.depth ?? Math.max(f.reach ?? 0, ...(f.walls ?? []).map((w) => w[1]));
+
+const key = (h: HoleAt) => `${h.owner}/${h.f.id}`;
+/** Otwory, które da się rozpoznać po numerze. Kilka brył w jednym bloku może mieć te same numery; takich otworów nie da się rozróżnić. */
+function numbered(list: readonly HoleAt[]): HoleAt[] {
+  const count = new Map<string, number>();
+  for (const h of list) count.set(key(h), (count.get(key(h)) ?? 0) + 1);
+  return list.filter((h) => h.f.id !== undefined && count.get(key(h)) === 1);
+}
+/** Otwory sprzed zmiany razem z tymi, którymi są teraz; null = tego otworu już nie ma. */
+export function heirsOf(old: readonly HoleAt[] = [], now: readonly HoleAt[] = []): { f: Feature; now: Feature | null }[] {
+  const next = new Map(now.map((h) => [key(h), h.f]));
+  return numbered(old).map((h) => ({ f: h.f, now: next.get(key(h)) ?? null }));
+}
 
 /**
  * Otwory mają numery, więc wiadomo dokładnie, dokąd przeszedł każdy z nich, i nie trzeba zgadywać po położeniu.
@@ -30,11 +43,7 @@ const lengthOf = (f: Feature): number => f.depth ?? Math.max(f.reach ?? 0, ...(f
 export function holeMoves(old: readonly HoleAt[] | undefined, now: readonly HoleAt[] = [], frame: Frame, from: Pick<ViewMap, 'k' | 'toPlane'>, to: Pick<ViewMap, 'k' | 'toPaper'>): HoleMoves | null {
   if (!old?.length) return null;
   const owners = new Set(now.map((h) => h.owner));
-  const key = (h: HoleAt) => `${h.owner}/${h.f.id}`;
-  const count = new Map<string, number>();
-  for (const h of old) count.set(key(h), (count.get(key(h)) ?? 0) + 1);
-  // Kilka brył w jednym bloku może mieć te same numery; takich otworów nie da się rozróżnić.
-  const known = old.filter((h) => h.f.id !== undefined && count.get(key(h)) === 1);
+  const known = numbered(old);
   const next = new Map(now.map((h) => [key(h), h.f]));
   const unit = from.k;
   const facing = (f: Feature) => Math.abs(dot3(f.dir, frame.back)) > 1 - 1e-6;

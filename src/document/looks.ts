@@ -31,6 +31,8 @@ const minus = (a: Vec3): Vec3 => vec(-a.x, -a.y, -a.z);
 
 /** Przekrój ma własne osie, zwykły rzut bierze je z nazwy widoku. */
 export const frameOf = (e: { readonly look: LookName; readonly section?: Frame }): Frame => e.section ?? LOOKS[e.look];
+/** Czy oba rzuty patrzą z tej samej strony? Przekroje mogą przy tym ciąć w różnych miejscach. */
+export const sameFrame = (a: Frame, b: Frame): boolean => a === b || (['right', 'up', 'back'] as const).every((k) => a[k].x === b[k].x && a[k].y === b[k].y && a[k].z === b[k].z);
 
 /**
  * Osie przekroju, na który patrzymy w kierunku n (wektor jednostkowy na płaszczyźnie rzutu macierzystego).

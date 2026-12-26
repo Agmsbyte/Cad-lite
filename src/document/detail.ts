@@ -4,7 +4,7 @@ import { type Vec, angleOf, dist, mul, normAngle, sub } from '../geometry/vec';
 import type { Drawing, EntityChange, Transaction } from './document';
 import { openKey } from './half';
 import { SCALES } from './layout';
-import { frameOf, project, unproject } from './looks';
+import { frameOf, project, sameFrame, unproject } from './looks';
 import { type ViewLines, type ViewState, viewMatrix } from './projection';
 import type { Entity, ViewEnt } from './types';
 
@@ -54,7 +54,7 @@ function features(curves: readonly Curve[]): { p: Vec; key: string }[] {
  */
 export function followDetail(e: ViewEnt, old: ViewState, now: ViewState): ViewEnt {
   const f = frameOf(now.e);
-  if (!e.detail || JSON.stringify(frameOf(old.e)) !== JSON.stringify(f) || (old.from && now.from && openKey(old.from) !== openKey(now.from))) return e;
+  if (!e.detail || !sameFrame(frameOf(old.e), f) || (old.from && now.from && openKey(old.from) !== openKey(now.from))) return e;
   const { r } = e.detail;
   const flat = (s: ViewState) => { const back = inverse(viewMatrix(s.e, s.mm)); return features(wholeLines(s.lines)).map((x) => ({ ...x, p: apply(back, x.p) })); };
   const c = project(f, e.o);
