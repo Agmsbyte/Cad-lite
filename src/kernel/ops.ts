@@ -5,6 +5,7 @@ import { joinStrips } from '../document/steps';
 import { type Frame, cross3, dot3, project, unproject } from '../document/looks';
 import { joinFeatures, moveFeature, crosses, withIds } from '../document/features';
 import { acrossOf } from '../document/pocket';
+import { Shells } from './shells';
 import { Tilts } from './tilts';
 import type { Feature, Half, HalfLine, Projection, Shape } from '../document/types';
 import { type Arc, type Curve, type Path, arc, flatten, isFull, pathCurves, pointAt, reversed, seg, signedArea } from '../geometry/curves';
@@ -85,6 +86,7 @@ export class Runner {
       case 'intersect': return { shapes: [this.combine('intersect', job.a, job.b)] };
       case 'fillet': case 'chamfer': return { shapes: [this.soften(job.op, job.a, job.edges, job.size)] };
       case 'draft': return { shapes: [new Tilts(this.holes).tilt(job.a, job.faces, job.angle, job.base)] };
+      case 'shell': return { shapes: [new Shells(this.holes).hollow(job.a, job.faces, job.t)] };
       case 'walls': return { faces: new Tilts(this.holes).walls(job.a, job.base) };
       case 'hole': return { shapes: [this.holes.drill(job.a, job.spec, job.spots, job.drop)] };
       case 'survey': return { features: this.surveyed(job.a) };
@@ -319,6 +321,8 @@ export class Runner {
     unify.Build();
     return this.s.use(unify.Shape());
   }
+  /** Osobna kopia bryły. Nieudane scalanie ścian zmienia bryłę, którą dostało. */
+  copied(shape: TopoDS_Shape): TopoDS_Shape { return this.s.use(this.s.use(new this.oc.BRepBuilderAPI_Transform(shape, this.s.use(new this.oc.gp_Trsf()), true, false)).Shape()); }
   volume(shape: TopoDS_Shape): number {
     const g = this.s.use(new this.oc.GProp_GProps());
     this.oc.BRepGProp.VolumeProperties(shape, g, false, false, false);

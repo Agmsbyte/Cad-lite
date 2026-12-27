@@ -147,6 +147,15 @@ export function shapeAt(f: Feature, t: number): Pick<Feature, 'd' | 'slot'> | nu
   const [[x0, x1], [y0, y1]] = [spanOf(next, 1, 0), spanOf(next, 0, 1)];
   return { d: y1 - y0, slot: { ...next.slot, length: x1 - x0 } };
 }
+/** Kieszeń powiększona dookoła o t, licząc prostopadle do jej ścian; null, gdy obrysu nie da się tak odsunąć. */
+export function widened(f: Feature, t: number): Pick<Feature, 'd' | 'slot'> | null {
+  const by = t / Math.cos(f.slot!.draft ?? 0);
+  // Odsunięcie na zewnątrz to zwężenie o ujemną odległość, a do niego potrzebny jest jakiś kąt.
+  const next = shapeAt({ ...f, slot: { ...f.slot!, draft: Math.PI / 4 } }, -by);
+  if (!next) return null;
+  const { draft: _, ...slot } = next.slot!;
+  return { d: next.d, slot: { ...slot, ...(f.slot!.draft && { draft: f.slot!.draft }) } };
+}
 const tilt = (f: Feature): string => (f.slot!.draft ? `, poch. ${String(Number(((f.slot!.draft * 180) / Math.PI).toFixed(2))).replace('.', ',')}°` : '');
 
 /** Zasięg kieszeni w kierunku a·u + b·w, licząc od jej punktu at. */

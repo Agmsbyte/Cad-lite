@@ -1,37 +1,20 @@
 import type { TopoDS_Shape } from 'replicad-opencascadejs';
 import { withIds } from '../document/features';
-import { cross3, dot3 } from '../document/looks';
+import { dot3 } from '../document/looks';
 import { inSlot, ribLoop, ribSpec, shapeAt } from '../document/pocket';
 import type { Feature, Shape } from '../document/types';
 import { I3, type Vec3, isSimilarity3 } from '../geometry/mat3d';
 import { isVoid } from './bosses';
+import { Skins } from './facets';
 import type { Holes, Side } from './holes';
 import { KernelError, type Placed } from './protocol';
 
 /** Od której płaszczyzny liczy się kąt: punkt na niej i kierunek w głąb bryły, w którym ściany się zwężają. */
 interface Base { readonly o: Vec3; readonly up: Vec3 }
 const FAILED = 'Tych ścian nie da się pochylić o taki kąt. Zmniejsz go albo pochyl ściany przed zaokrągleniem krawędzi, które się z nimi stykają';
+const fail = (): never => { throw new KernelError(FAILED); };
 const walk = (p: Vec3, d: Vec3, t: number): Vec3 => ({ x: p.x + d.x * t, y: p.y + d.y * t, z: p.z + d.z * t });
 const minus = (a: Vec3, b: Vec3): Vec3 => ({ x: a.x - b.x, y: a.y - b.y, z: a.z - b.z });
-
-interface Triangle { readonly p: readonly [Vec3, Vec3, Vec3]; readonly mid: Vec3; readonly size: number }
-const triangles = ({ pos, idx }: Pick<Shape, 'pos' | 'idx'>): Triangle[] => Array.from({ length: idx.length / 3 }, (_, t) => {
-  const p = [0, 1, 2].map((k) => { const i = idx[t * 3 + k]! * 3; return { x: pos[i]!, y: pos[i + 1]!, z: pos[i + 2]! }; }) as [Vec3, Vec3, Vec3];
-  const n = cross3(minus(p[1], p[0]), minus(p[2], p[0]));
-  return { p, mid: { x: (p[0].x + p[1].x + p[2].x) / 3, y: (p[0].y + p[1].y + p[2].y) / 3, z: (p[0].z + p[1].z + p[2].z) / 3 }, size: Math.hypot(n.x, n.y, n.z) };
-});
-/** Odległość punktu od trójkąta. */
-function awayFrom(q: Vec3, { p, size }: Triangle): number {
-  const n = cross3(minus(p[1], p[0]), minus(p[2], p[0]));
-  const sides = [0, 1, 2].map((i) => [p[i]!, p[(i + 1) % 3]!] as const);
-  if (size > 0 && sides.every(([a, b]) => dot3(cross3(minus(b, a), minus(q, a)), n) >= 0)) return Math.abs(dot3(minus(q, p[0]), n)) / size;
-  return Math.min(...sides.map(([a, b]) => {
-    const [u, w] = [minus(b, a), minus(q, a)];
-    const t = Math.max(0, Math.min(1, dot3(u, w) / (dot3(u, u) || 1)));
-    const d = minus(q, walk(a, u, t));
-    return Math.hypot(d.x, d.y, d.z);
-  }));
-}
 
 /** Pochylanie ścian gotowej bryły. Na podstawie wymiary zostają, a dalej od niej bryła się zwęża, tak żeby dała się wyjąć z formy. */
 export class Tilts {
@@ -82,7 +65,10 @@ export class Tilts {
       if (rest.length) {
         const bare = h.k.load(plain.brep!);
         const free = h.sides(bare);
-        now = this.lean(bare, free, this.matched(shape, rest, bare, free), withIds(plain.features ?? []), plane, angle);
+        const skins = new Skins(h.k);
+        skins.add(shape, sides);
+        skins.add(bare, free);
+        now = this.lean(bare, free, skins.same(rest, free, h.k.detail(shape).sag * 4) ?? fail(), withIds(plain.features ?? []), plane, angle);
       }
       const order = new Map(known.map((f, i) => [f.id, i]));
       next.forEach((f) => {
@@ -110,22 +96,6 @@ export class Tilts {
     const d = f.d - 2 * dot3(minus(f.at, o), up) * (Math.tan(angle) - Math.tan(f.slot!.draft ?? 0));
     if (!(d > f.d * 1e-3)) throw new KernelError('Pochylenie jest za duże na taką wysokość żebra, bo ściany się schodzą. Zmniejsz kąt albo wysokość');
     return { ...f, d, slot: { ...f.slot!, draft: angle, loops: ribLoop(f.slot!.length, d) } };
-  }
-
-  /** Te same ściany na bryle bez żeber: ściana, na której leży środek największego trójkąta. */
-  private matched(from: TopoDS_Shape, picked: readonly Side[], to: TopoDS_Shape, sides: readonly Side[]): Side[] {
-    const { k } = this.h;
-    const slack = k.detail(from).sag * 4;
-    k.triangles(from);
-    k.triangles(to);
-    const mesh = sides.map((x) => triangles(k.triangles(x.face)));
-    return [...new Set(picked.map((x) => {
-      const p = triangles(k.triangles(x.face)).reduce((best, t) => (t.size > best.size ? t : best)).mid;
-      const near = mesh.map((l) => l.reduce((d, t) => Math.min(d, awayFrom(p, t)), Infinity));
-      const i = near.indexOf(Math.min(...near));
-      if (!(near[i]! < slack)) throw new KernelError(FAILED);
-      return sides[i]!;
-    }))];
   }
 
   /** Pochyla ściany naraz, bo sąsiednie muszą się przeciąć w nowym miejscu. */

@@ -33,6 +33,8 @@ export type Job =
   | { op: 'fillet' | 'chamfer'; a: Placed; edges: readonly (readonly number[])[]; size: number }
   /** Pochylenie ścian o kąt w radianach. Ściany mają numery z siatki kształtu; bez base kąt liczy się od spodu bryły w rysunku. */
   | { op: 'draft'; a: Placed; faces: readonly number[]; angle: number; base?: number }
+  /** Wydrążenie do ścianek grubości t. faces to numery ścian, które mają zostać otwarte. */
+  | { op: 'shell'; a: Placed; faces: readonly number[]; t: number }
   /** Numery ścian prostopadłych do podstawy, które da się pochylić razem. */
   | { op: 'walls'; a: Placed; base?: number }
   /** Miejsca są w układzie rysunku; wynik zostaje w układzie bryły. */

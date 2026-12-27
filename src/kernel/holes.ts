@@ -721,10 +721,10 @@ export class Holes {
   }
 
   /**
-   * Stożek zbudowany z tej samej powierzchni co ściana, zamknięty dwoma kołami. Scalanie ścian w silniku myli się, gdy dwie części
-   * jednego stożka mają inny początek parametrów, więc nowa ściana musi mieć go dokładnie tam, gdzie stara.
+   * Stożek albo walec zbudowany z tej samej powierzchni co ściana, zamknięty dwoma kołami. Scalanie ścian w silniku myli się, gdy dwie
+   * części jednej powierzchni mają inny początek parametrów, więc nowa ściana musi mieć go dokładnie tam, gdzie stara.
    */
-  private funnel(x: TopoDS_Shape, a: number, b: number): TopoDS_Shape {
+  funnel(x: TopoDS_Shape, a: number, b: number): TopoDS_Shape {
     const { oc, s } = this.k;
     const surface = s.use(oc.BRep_Tool.Surface(s.use(oc.TopoDS.Face(x))));
     const shell = s.use(s.use(new oc.BRepBuilderAPI_MakeShell(surface, 0, TAU, Math.min(a, b), Math.max(a, b), false)).Shape());
@@ -744,16 +744,23 @@ export class Holes {
     return solid;
   }
 
+  /** Wierzchołek, kierunek i połowa kąta ściany stożkowej; null dla każdej innej. */
+  funnelOf(x: TopoDS_Shape): { at: Vec3; dir: Vec3; half: number } | null {
+    const { oc, s } = this.k;
+    const f = s.use(new oc.BRepAdaptor_Surface(s.use(oc.TopoDS.Face(x)), true));
+    return f.GetType() === oc.GeomAbs_SurfaceType.GeomAbs_Cone ? this.coneOf(f) : null;
+  }
+
   /** Bryła ograniczona przedłużoną ścianą: prostopadłościan na płaszczyźnie, cały walec, a na życzenie stożek. Innych powierzchni nie przedłużamy. */
-  beyond(x: TopoDS_Shape, f: Feature, size: number, cones = false): { key: string; body: TopoDS_Shape } | null {
+  beyond(x: TopoDS_Shape, f: Feature, size: number, cones = false): { key: string; body: TopoDS_Shape; /** Czy punkt leży w tej bryle? */ has: (p: Vec3) => boolean } | null {
     const { k } = this;
     const { oc, s } = k;
     const surface = s.use(new oc.BRepAdaptor_Surface(s.use(oc.TopoDS.Face(x)), true));
     const flat = surface.GetType() === oc.GeomAbs_SurfaceType.GeomAbs_Plane;
     const ball = surface.GetType() === oc.GeomAbs_SurfaceType.GeomAbs_Sphere ? this.ballOf(surface) : null;
-    if (ball) return { key: `s${[ball.c.x, ball.c.y, ball.c.z, ball.r].map((v) => Math.round((v / size) * 1e6)).join()}`, body: s.use(s.use(new oc.BRepPrimAPI_MakeSphere(k.point(ball.c.x, ball.c.y, ball.c.z), ball.r)).Shape()) };
+    if (ball) return { key: `s${[ball.c.x, ball.c.y, ball.c.z, ball.r].map((v) => Math.round((v / size) * 1e6)).join()}`, body: s.use(s.use(new oc.BRepPrimAPI_MakeSphere(k.point(ball.c.x, ball.c.y, ball.c.z), ball.r)).Shape()), has: (p) => Math.hypot(p.x - ball.c.x, p.y - ball.c.y, p.z - ball.c.z) < ball.r };
     const cone = cones && surface.GetType() === oc.GeomAbs_SurfaceType.GeomAbs_Cone ? this.coneOf(surface) : null;
-    if (cone) return { key: `k${[...[cone.at.x, cone.at.y, cone.at.z].map((v) => v / size), cone.dir.x, cone.dir.y, cone.dir.z].map((v) => Math.round(v * 1e6)).join()}`, body: this.funnel(x, cone.v + cone.way * size * 1e-3, cone.v + cone.way * size * 8) };
+    if (cone) return { key: `k${[...[cone.at.x, cone.at.y, cone.at.z].map((v) => v / size), cone.dir.x, cone.dir.y, cone.dir.z].map((v) => Math.round(v * 1e6)).join()}`, body: this.funnel(x, cone.v + cone.way * size * 1e-3, cone.v + cone.way * size * 8), has: (p) => { const q = minus(p, cone.at); const l = dot3(q, cone.dir); return l > 0 && offAxis(cone.at, cone.dir, p) < l * Math.tan(cone.half); } };
     const cylinder = flat ? null : this.roundOf(x, size * 1e-6);
     if (!flat && !cylinder) return null;
     const { o, d: n } = cylinder ?? this.planeOf(surface);
@@ -764,13 +771,13 @@ export class Holes {
       const u = across(n);
       const foot = walk(walk(walk(f.at, n, along), u, -size * 2), cross3(n, u), -size * 2);
       const sign = n.x + n.y * 1.1 + n.z * 1.3 < 0 ? -1 : 1;
-      return { key: `p${key(n.x * sign * size, n.y * sign * size, n.z * sign * size, dot3(o, n) * sign)}`, body: s.use(s.use(new oc.BRepPrimAPI_MakeBox(make(foot, u), size * 4, size * 4, size * 4)).Shape()) };
+      return { key: `p${key(n.x * sign * size, n.y * sign * size, n.z * sign * size, dot3(o, n) * sign)}`, body: s.use(s.use(new oc.BRepPrimAPI_MakeBox(make(foot, u), size * 4, size * 4, size * 4)).Shape()), has: (p) => dot3(minus(p, o), n) > 0 };
     }
     // Szew pomocniczego walca z dala od otworu, bo przeciąłby czoło korka.
     const w = cross3(n, f.dir);
     const foot = walk(o, n, -along - size * 2);
     const on = walk(o, n, -dot3(o, n));
-    return { key: `c${key(on.x, on.y, on.z, cylinder.r)}`, body: s.use(s.use(new oc.BRepPrimAPI_MakeCylinder(make(foot, Math.hypot(w.x, w.y, w.z) > 1e-6 ? w : across(n)), cylinder.r, size * 4)).Shape()) };
+    return { key: `c${key(on.x, on.y, on.z, cylinder.r)}`, body: s.use(s.use(new oc.BRepPrimAPI_MakeCylinder(make(foot, Math.hypot(w.x, w.y, w.z) > 1e-6 ? w : across(n)), cylinder.r, size * 4)).Shape()), has: (p) => offAxis(o, n, p) < cylinder.r };
   }
 
   /** Jaka część bocznej ściany kawałka korka opiera się o materiał? null, gdy kawałek nie dotyka ściany otworu. */
