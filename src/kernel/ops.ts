@@ -3,7 +3,9 @@ import { insertCutout } from '../document/cutout';
 import { joinHalves } from '../document/half';
 import { joinStrips } from '../document/steps';
 import { type Frame, cross3, dot3, project, unproject } from '../document/looks';
-import { joinFeatures, moveFeature, crosses } from '../document/features';
+import { joinFeatures, moveFeature, crosses, withIds } from '../document/features';
+import { acrossOf } from '../document/pocket';
+import { Tilts } from './tilts';
 import type { Feature, Half, HalfLine, Projection, Shape } from '../document/types';
 import { type Arc, type Curve, type Path, arc, flatten, isFull, pathCurves, pointAt, reversed, seg, signedArea } from '../geometry/curves';
 import { tidy } from '../geometry/tidy';
@@ -82,6 +84,8 @@ export class Runner {
       case 'subtract': return { shapes: [this.combine('subtract', job.a, job.b)] };
       case 'intersect': return { shapes: [this.combine('intersect', job.a, job.b)] };
       case 'fillet': case 'chamfer': return { shapes: [this.soften(job.op, job.a, job.edges, job.size)] };
+      case 'draft': return { shapes: [new Tilts(this.holes).tilt(job.a, job.faces, job.angle, job.base)] };
+      case 'walls': return { faces: new Tilts(this.holes).walls(job.a, job.base) };
       case 'hole': return { shapes: [this.holes.drill(job.a, job.spec, job.spots, job.drop)] };
       case 'survey': return { features: this.surveyed(job.a) };
       case 'recognize': { const shape = this.load(job.a.brep); return { features: this.holes.recognize(shape, job.a.features ?? [], job.a.mesh ?? this.triangles(shape)) }; }
@@ -181,6 +185,58 @@ export class Runner {
     }
     return out;
   }
+  /**
+   * Bryła bez zbędnych punktów na okrągłych krawędziach. Po zdjęciu żebra okrąg u podstawy nadlewu bywa pocięty na łuki, których silnik
+   * nie skleja, gdy jeden z nich obejmuje większość okręgu. Rozcięcie bryły w środku łuku i złożenie jej z powrotem to usuwa.
+   */
+  roundedUp(shape: TopoDS_Shape): TopoDS_Shape {
+    const count = (x: TopoDS_Shape) => [...this.each(x, 'EDGE')].length;
+    let out = shape;
+    for (let i = 0; i < 6; i++) {
+      const edges = count(out);
+      let better: TopoDS_Shape | null = null;
+      for (const { o, d, cuts } of this.cutRings(out)) {
+        // Gdy środki łuków nie pomogą, zostaje obejść okrąg dookoła; przeciwne kierunki to to samo cięcie.
+        const [a, b] = [cuts[0]!, cross3(d, cuts[0]!)];
+        const round = Array.from({ length: 12 }, (_, n): Vec3 => { const t = ((n + 0.4) * Math.PI) / 12; const [c, q] = [Math.cos(t), Math.sin(t)]; return { x: a.x * c + b.x * q, y: a.y * c + b.y * q, z: a.z * c + b.z * q }; });
+        for (const u of [...cuts, ...round]) {
+          const next = this.resewn(out, { o, d, u }, 0);
+          if (next && count(next) < edges) { better = next; break; }
+        }
+        if (better) break;
+      }
+      if (!better) break;
+      out = better;
+    }
+    return out;
+  }
+  /** Pełne okręgi złożone z kilku łuków; cuts to kierunki, w poprzek których warto bryłę rozciąć. */
+  private cutRings(shape: TopoDS_Shape): { o: Vec3; d: Vec3; cuts: Vec3[] }[] {
+    const { oc, s } = this;
+    const cell = this.detail(shape).size * 1e-5;
+    const seen: TopoDS_Shape[] = [];
+    const rings = new Map<string, { o: Vec3; d: Vec3; arcs: { from: Vec3; mid: Vec3; turn: number }[] }>();
+    for (const x of this.each(shape, 'EDGE')) {
+      const edge = s.use(oc.TopoDS.Edge(x));
+      if (oc.BRep_Tool.Degenerated(edge)) continue;
+      const curve = s.use(new oc.BRepAdaptor_Curve(edge));
+      if (curve.GetType() !== oc.GeomAbs_CurveType.GeomAbs_Circle || seen.some((e) => e.IsSame(x))) continue;
+      seen.push(x);
+      const circle = s.use(curve.Circle());
+      const [c, a] = [s.use(circle.Location()), s.use(s.use(circle.Axis()).Direction())];
+      const sign = a.X() + a.Y() * 1.1 + a.Z() * 1.3 < 0 ? -1 : 1;
+      const [o, d] = [{ x: c.X(), y: c.Y(), z: c.Z() }, { x: a.X() * sign, y: a.Y() * sign, z: a.Z() * sign }];
+      const key = [o.x, o.y, o.z, circle.Radius()].map((n) => Math.round(n / cell)).concat([d.x, d.y, d.z].map((n) => Math.round(n * 1e5))).join();
+      const [t0, t1] = [curve.FirstParameter(), curve.LastParameter()];
+      const at = (t: number): Vec3 => { const p = s.use(curve.Value(t)); return { x: p.X() - o.x, y: p.Y() - o.y, z: p.Z() - o.z }; };
+      const ring = rings.get(key) ?? { o, d, arcs: [] };
+      ring.arcs.push({ from: at(t0), mid: at((t0 + t1) / 2), turn: Math.abs(t1 - t0) });
+      rings.set(key, ring);
+    }
+    return [...rings.values()].filter((r) => r.arcs.length > 1 && Math.abs(r.arcs.reduce((sum, a) => sum + a.turn, 0) - 2 * Math.PI) < 1e-6)
+      .map(({ o, d, arcs }) => ({ o, d, cuts: [...arcs].sort((a, b) => a.turn - b.turn).map(({ mid }) => { const l = Math.hypot(mid.x, mid.y, mid.z); const u = cross3(d, mid); return { x: u.x / l, y: u.y / l, z: u.z / l }; }) }));
+  }
+
   /** turn obraca płaszczyznę cięcia wokół osi walca. null, gdy silnik sobie nie poradził albo zmieniła się objętość. */
   private resewn(shape: TopoDS_Shape, { o, d, u: to }: { o: Vec3; d: Vec3; u: Vec3 }, turn: number): TopoDS_Shape | null {
     const { oc, s } = this;
@@ -420,9 +476,12 @@ export class Runner {
     const { back, right } = frame;
     const whole = solids.map((p) => this.placed(p));
     const cuts: { part: number; loops: Path[] }[] = [];
+    const borders: Curve[] = [];
     const shapes = !cut ? whole : whole.flatMap((x, part) => {
       const half = this.slice(x, frame, cut);
-      cuts.push(...(half?.faces ?? []).map((loops) => ({ part, loops })));
+      const bare = half && this.withoutRibs(solids[part]!, frame, cut);
+      if (bare) borders.push(...bare.flat().flatMap((l) => pathCurves({ ...l, closed: true })));
+      cuts.push(...(bare ?? half?.faces ?? []).map((loops) => ({ part, loops })));
       return half ? [half.shape] : [];
     });
     const extra = cut ? { cuts } : {};
@@ -439,7 +498,7 @@ export class Runner {
     const rounds = whole.flatMap((x) => this.roundsOf(x, frame));
     // Ostre krawędzie i zarysy. Linie styczności (przejście ściany w zaokrąglenie) na rysunku technicznym się pomija.
     const sharp = withoutGhosts(this.flat(out.VCompound(), rounds), shapes.flatMap((x) => this.edgesOf(x).map((e) => e.line)), cover, frame, Math.max(...whole.map((x) => this.detail(x).sag)));
-    const visible = [...sharp.visible, ...this.flat(out.OutLineVCompound())];
+    const visible = [...sharp.visible, ...this.flat(out.OutLineVCompound()), ...borders];
     const hidden = [...sharp.hidden, ...[out.HCompound(), out.OutLineHCompound()].flatMap((c) => this.flat(c, rounds))];
     const known = solids.flatMap((p) => (p.features ?? []).filter((f) => f.thread).map((f) => moveFeature(f, p.m)));
     const lines = known.length ? threadLines(known, frame, cover, Math.max(...whole.map((x) => this.detail(x).sag)), cut) : null;
@@ -464,14 +523,31 @@ export class Runner {
       const shy = this.flush(shape, back, level) ? -Math.max(this.detail(shape).size * 1e-5, 1e-5) : 0;
       const half = this.slice(shape, frame, shy ? { x: cut.x + back.x * shy, y: cut.y + back.y * shy, z: cut.z + back.z * shy } : cut);
       if (!half?.faces.length) return;
-      cuts.push(...half.faces.map((loops) => ({ part, loops })));
-      lines.push(...half.faces.flat().flatMap((l) => pathCurves({ ...l, closed: true })), ...this.rims(shape, half.shape, frame, level));
+      const bare = this.withoutRibs(solids[part]!, frame, cut);
+      cuts.push(...(bare ?? half.faces).map((loops) => ({ part, loops })));
+      lines.push(...[...half.faces, ...(bare ?? [])].flat().flatMap((l) => pathCurves({ ...l, closed: true })), ...this.rims(shape, half.shape, frame, level));
       axes.push(...this.axes(shape, frame, cut, true));
       threads.push(...(solids[part]!.features ?? []).filter((f) => f.thread).map((f) => moveFeature(f, solids[part]!.m)).filter((f) => crosses(f, back, level)));
     });
     const sag = Math.max(0, ...whole.map((x) => this.detail(x).sag));
     const extra = threads.length ? threadLines(threads, frame, coverOf(this.meshes(solids, whole), frame, level), sag, cut) : null;
     return { ...tidy([...lines, ...(extra?.ends.visible ?? [])]), axes: tidy(axes).visible, cuts, ...(extra && { threads: { visible: extra.visible, hidden: [] } }) };
+  }
+
+  /**
+   * Przecięte ściany bez żeber, przez które płaszczyzna przechodzi wzdłuż. Według normy takiego żebra się nie kreskuje, tylko
+   * oddziela linią od reszty. null, gdy żadnego takiego nie ma albo nie da się go oddzielić.
+   */
+  private withoutRibs(p: Placed, frame: Frame, cut: Vec3): Path[][] | null {
+    const list = withIds(p.features ?? []);
+    const along = list.filter((g) => {
+      if (!g.slot?.rib) return false;
+      const f = moveFeature(g, p.m);
+      return Math.abs(dot3(acrossOf(f), frame.back)) > 1 - 1e-6 && Math.abs(dot3(f.at, frame.back) - dot3(cut, frame.back)) < (f.d / 2) * (1 - 1e-6);
+    });
+    if (!along.length) return null;
+    const body = this.holes.withoutRibs(this.load(p.brep), list, along);
+    return body && (this.slice(this.moved(body, p.m), frame, cut)?.faces ?? []);
   }
 
   /** Czy bryła ma płaską ścianę dokładnie w tej płaszczyźnie? */

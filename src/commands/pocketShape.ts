@@ -18,7 +18,7 @@ import { type Aim, aim } from './holes';
 import { askProfiles, compute, placed, profilesOf } from './solids';
 
 /** Głębokość w milimetrach albo null, gdy na wylot. again to kieszeń, która dostaje nowy obrys. */
-export interface ShapePlan { readonly kind: 'shape'; readonly depth: number | null; readonly again?: HoleTarget; /** Nadlew: materiał rośnie nad obrysem na wysokość depth. */ readonly boss?: true }
+export interface ShapePlan { readonly kind: 'shape'; readonly depth: number | null; readonly again?: HoleTarget; /** Nadlew: materiał rośnie nad obrysem na wysokość depth. */ readonly boss?: true; /** Pochylenie ścian w radianach. */ readonly draft?: number }
 
 /** Kieszeń gotowa do frezowania: bryła, miejsce i kształt w jej układzie. */
 interface Cut { readonly aim: Aim; readonly u: Vec3; readonly spec: HoleSpec }
@@ -48,7 +48,7 @@ const overHole = (e: SolidEnt, frame: Frame, q: Vec): boolean => (e.shape.featur
 });
 
 /** Obrys z rysunku jako kieszeń w bryle pod nim. Napis = dlaczego się nie da. */
-function cutOf(ctx: CommandContext, profile: Profile, depth: number | null, boss = false): Cut | string {
+function cutOf(ctx: CommandContext, profile: Profile, depth: number | null, boss = false, draft?: number): Cut | string {
   const { doc } = ctx;
   const own = [profile.outer, ...profile.holes];
   const loops = own.map(pathOf);
@@ -85,7 +85,7 @@ function cutOf(ctx: CommandContext, profile: Profile, depth: number | null, boss
       return { c: put(map.toPlane(l.c)), major: { x: l.major.x / map.k, y: (l.major.y * k) / map.k + 0 }, ratio: l.ratio };
     });
     const box = shapeOf(local).curves.reduce((s: BBox, c) => union(s, curveBox(c)), emptyBox());
-    return { aim: grow, u: frame.right, spec: { ...(boss && { boss: true as const }), d: box.maxY - box.minY, depth, slot: { length: box.maxX - box.minX, r: 0, loops: local } } };
+    return { aim: grow, u: frame.right, spec: { ...(boss && { boss: true as const }), d: box.maxY - box.minY, depth, slot: { length: box.maxX - box.minX, r: 0, loops: local, ...(draft && { draft }) } } };
   }
   return /nie ma bryły/.test(why) ? 'Pod obrysem nie ma bryły' : why;
 }
@@ -100,7 +100,7 @@ export function* millShape(ctx: CommandContext, plan: ShapePlan): Script {
   if (!profiles) return;
   if (plan.again && profiles.length > 1) { ctx.print(`${plan.boss ? 'Nadlew' : 'Kieszeń'} może dostać tylko jeden obrys. Wskaż jeden, najwyżej z wyspami w środku`); return; }
   const cuts: Cut[] = [];
-  for (const p of profiles) { const c = cutOf(ctx, p, plan.depth === null ? null : plan.depth / mm, plan.boss); if (typeof c === 'string') { ctx.print(c); return; } cuts.push(c); }
+  for (const p of profiles) { const c = cutOf(ctx, p, plan.depth === null ? null : plan.depth / mm, plan.boss, plan.draft); if (typeof c === 'string') { ctx.print(c); return; } cuts.push(c); }
   ctx.selection.clear();
   const say = (s: HoleSpec) => describeHole(asFeature(s), mm, doc.modelSettings.comma ? ',' : '.');
   if (plan.again) { yield* replace(ctx, plan.again, cuts[0]!, say); return; }

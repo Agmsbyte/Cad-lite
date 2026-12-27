@@ -14,6 +14,7 @@ import { curveToDraft } from '../document/entity';
 import type { Cylinder, HoleSpec } from '../kernel/protocol';
 import { aim, inUnits, offsetFrom, slotOf } from './holes';
 import { type ShapePlan, millShape } from './pocketShape';
+import type { RibPlan } from './ribs';
 import { compute, placed } from './solids';
 
 /**
@@ -24,9 +25,11 @@ export type PocketPlan =
   | { readonly kind: 'free'; readonly spec: HoleSpec }
   | { readonly kind: 'key'; readonly b: number | null; readonly t: number | null; readonly length: number }
   | { readonly kind: 'hub'; readonly b: number | null; readonly t: number | null }
-  | ShapePlan;
+  | ShapePlan
+  | RibPlan;
 let held: PocketPlan | null = null;
 export const holdPocket = (p: PocketPlan | null): void => { held = p; };
+export const takePocket = (): PocketPlan | null => { const p = held; held = null; return p; };
 
 /** Walec bryły w układzie rysunku; d to kierunek osi. */
 export interface Barrel { readonly solid: SolidEnt; readonly a: Vec3; readonly d: Vec3; readonly long: number; readonly r: number; readonly inner: boolean }

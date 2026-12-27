@@ -1,3 +1,4 @@
+import { faceOf } from '../document/faces';
 import { type Box3, box3 } from '../document/solid';
 import type { SolidEnt } from '../document/types';
 import { type Mat3D, type Vec3, apply3 } from '../geometry/mat3d';
@@ -92,7 +93,7 @@ export function riseAt(cam: Camera, base: Vec, screen: Vec): number | null {
   return (cam.toScreen({ ...base, z: 0 }).y - screen.y) / (up.z * cam.scale);
 }
 
-export interface Hit { e: SolidEnt; p: Vec3; t: number }
+export interface Hit { e: SolidEnt; p: Vec3; t: number; /** Numer trójkąta siatki. */ triangle: number }
 
 /** Najbliższa bryła na drodze promienia. */
 export function hitSolid(ray: Ray, solids: Iterable<SolidEnt>): Hit | null {
@@ -101,10 +102,17 @@ export function hitSolid(ray: Ray, solids: Iterable<SolidEnt>): Hit | null {
     if (!crosses(ray, box3(e))) continue;
     const local = intoShape(ray, e.m);
     if (!local) continue;
-    const t = hitMesh(local, e.shape.pos, e.shape.idx);
-    if (t !== null && (!best || t < best.t)) best = { e, t, p: { x: ray.o.x + ray.d.x * t, y: ray.o.y + ray.d.y * t, z: ray.o.z + ray.d.z * t } };
+    const near = hitMesh(local, e.shape.pos, e.shape.idx);
+    const t = near?.t ?? Infinity;
+    if (near && (!best || t < best.t)) best = { e, t, triangle: near.triangle, p: { x: ray.o.x + ray.d.x * t, y: ray.o.y + ray.d.y * t, z: ray.o.z + ray.d.z * t } };
   }
   return best;
+}
+
+/** Ściana bliżej patrzącego niż wszystkie inne; numer jak w faces.ts. blockers to wszystko, co może ją zasłaniać. */
+export function hitFace(ray: Ray, solids: readonly SolidEnt[], blockers: readonly SolidEnt[] = solids): { e: SolidEnt; i: number } | null {
+  const hit = hitSolid(ray, blockers);
+  return hit && hit.e.shape.brep && solids.includes(hit.e) ? { e: hit.e, i: faceOf(hit.e.shape, hit.triangle) } : null;
 }
 
 /** Krawędź bryły: numer w e.shape.edges. */
@@ -173,8 +181,8 @@ export function invert3(m: Mat3D): Mat3D | null {
   return [...r, -(r[0] * x + r[3] * y + r[6] * z), -(r[1] * x + r[4] * y + r[7] * z), -(r[2] * x + r[5] * y + r[8] * z)];
 }
 
-function hitMesh({ o, d }: Ray, pos: readonly number[], idx: readonly number[]): number | null {
-  let best: number | null = null;
+function hitMesh({ o, d }: Ray, pos: readonly number[], idx: readonly number[]): { t: number; triangle: number } | null {
+  let best: { t: number; triangle: number } | null = null;
   for (let i = 0; i < idx.length; i += 3) {
     const [a, b, c] = [idx[i]! * 3, idx[i + 1]! * 3, idx[i + 2]! * 3];
     const [ax, ay, az] = [pos[a]!, pos[a + 1]!, pos[a + 2]!];
@@ -189,7 +197,7 @@ function hitMesh({ o, d }: Ray, pos: readonly number[], idx: readonly number[]):
     const v = (d.x * qx + d.y * qy + d.z * qz) / det;
     if (v < 0 || u + v > 1) continue;
     const t = (wx * qx + wy * qy + wz * qz) / det;
-    if (best === null || t < best) best = t;
+    if (!best || t < best.t) best = { t, triangle: i / 3 };
   }
   return best;
 }

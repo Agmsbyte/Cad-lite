@@ -1,6 +1,6 @@
 import type { TopoDS_Shape } from 'replicad-opencascadejs';
 import { dot3 } from '../document/looks';
-import { hubAt, hubDepth, hubReach, inSlot, outlineAt, shapeOf, spanOf, toOutline } from '../document/pocket';
+import { crosswise, hubAt, hubDepth, hubReach, inSlot, insetAt, onWall, outlineAt, shapeAt, shapeOf, spanOf, toOutline } from '../document/pocket';
 import type { Feature } from '../document/types';
 import { curvesToPath } from '../geometry/curves';
 import type { Vec3 } from '../geometry/mat3d';
@@ -12,20 +12,62 @@ import { KernelError } from './protocol';
 const cross3 = (a: Vec3, b: Vec3): Vec3 => ({ x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x });
 const walk = (p: Vec3, d: Vec3, t: number): Vec3 => ({ x: p.x + d.x * t, y: p.y + d.y * t, z: p.z + d.z * t });
 
+const TOO_STEEP = 'Pochylenie jest za duże na taką głębokość, bo ściany się schodzą. Zmniejsz kąt, głębokość albo promień naroży zrób większy';
+
 /** Frezowanie i zasypywanie kieszeni. Miejsce, kolejność i numery obsługuje ta sama droga co przy otworach. */
 export class Pockets {
   constructor(private readonly h: Holes) {}
 
   static check(f: Feature): void {
     const { length, r, loops } = f.slot!;
+    Pockets.angle(f);
     if (loops) { if (!loops[0] || !(length > 1e-9 && f.d > 1e-9)) throw new KernelError('Obrys kieszeni jest pusty'); return; }
     if (!(length > 1e-9 && f.d > 1e-9)) throw new KernelError('Wymiary muszą być większe od zera');
     if (r > f.d / 2 - 1e-9 && r < f.d / 2 + 1e-9 && length < f.d - 1e-9) throw new KernelError('Rowek musi być dłuższy niż szerszy');
     if (r < 0 || r > Math.min(length, f.d) / 2 + 1e-9) throw new KernelError('Promień naroża nie może być większy niż połowa krótszego boku');
   }
 
-  /** Graniastosłup kieszeni od wysokości up nad wejściem do głębokości end. */
+  /** Pochylenie musi mieć sens; kieszeń na wylot nie ma dna, więc nie wiadomo, gdzie skończyć ją zwężać. */
+  static angle(f: Feature): void {
+    const { draft, loops, use } = f.slot!;
+    if (draft === undefined) return;
+    if (!(draft > 0 && draft < Math.PI / 3 + 1e-9)) throw new KernelError('Kąt pochylenia musi być większy od zera i najwyżej 60°');
+    if (f.depth === null) throw new KernelError('Kieszeń na wylot nie może mieć pochylonych ścian. Podaj głębokość albo usuń pochylenie');
+    if (use) throw new KernelError('Rowek pod wpust ma proste ściany, bez pochylenia');
+    if (loops?.some((l) => 'ratio' in l)) throw new KernelError('Pochylenia nie da się nadać ścianie eliptycznej. Narysuj obrys z odcinków i łuków');
+  }
+
+  /** Bryła kieszeni od wysokości up nad wejściem do głębokości end. Pochylona zwęża się od wejścia, a nad nim jest prosta. */
   tool(f: Feature, up: number, end: number): TopoDS_Shape {
+    const { k } = this.h;
+    if (!f.slot!.draft) return this.prism(f, up, end);
+    if (f.kind === 'boss' || up <= 0) return this.leaning(f, up, end);
+    return k.combined('Fuse', [this.prism(f, up, 0)], [this.leaning(f, 0, end)], TOO_STEEP);
+  }
+  /** Graniastosłup z bokami pochylonymi do środka; pełny obrys ma na wysokości wejścia. */
+  private leaning(f: Feature, up: number, end: number): TopoDS_Shape {
+    const { k } = this.h;
+    const { oc, s } = k;
+    const body = this.prism(f, up, end);
+    const dir = s.use(new oc.gp_Dir(f.dir.x, f.dir.y, f.dir.z));
+    const base = s.use(new oc.gp_Pln(k.point(f.at.x, f.at.y, f.at.z), dir));
+    const plain = k.volume(body);
+    let out: TopoDS_Shape | null = null;
+    try {
+      const make = s.use(new oc.BRepOffsetAPI_DraftAngle(body));
+      const caps = [f.at, walk(f.at, f.dir, end)];
+      for (const x of this.h.sides(body)) {
+        const t = x.edges.flatMap((e) => e.pts.map((p) => dot3({ x: p.x - f.at.x, y: p.y - f.at.y, z: p.z - f.at.z }, f.dir)));
+        if (caps.length && Math.max(...t) - Math.min(...t) > (up + end) * 1e-3) make.Add(s.use(oc.TopoDS.Face(x.face)), dir, f.slot!.draft!, base, true);
+      }
+      make.Build(k.progress());
+      if (make.IsDone()) out = s.use(make.Shape());
+    } catch { /* silnik zgłasza zbyt duży kąt wyjątkiem */ }
+    // Ściany, które się minęły, dają bryłę wywróconą albo większą, niż być powinna.
+    if (!out || !k.isValid(out) || !(k.volume(out) > 0) || !shapeAt(f, end) || (up <= 0 && k.volume(out) >= plain)) throw new KernelError(TOO_STEEP);
+    return out;
+  }
+  private prism(f: Feature, up: number, end: number): TopoDS_Shape {
     const { k } = this.h;
     const { oc, s } = k;
     const { u } = f.slot!;
@@ -47,7 +89,7 @@ export class Pockets {
       if (f.depth !== null && at.some((q) => q.t > f.depth! + loose)) return false;
       // Bok ma wysokość; płaska ściana z krawędziami na samym obrysie to dno albo zwykła ściana bryły.
       const tall = Math.max(...at.map((q) => q.t)) - Math.min(...at.map((q) => q.t)) > loose;
-      if (tall && at.every((q) => Math.abs(toOutline(f, q.x, q.y)) < loose)) return true;
+      if (tall && onWall(f, at, loose)) return true;
       return f.depth !== null && at.every((q) => Math.abs(q.t - f.depth!) < loose && toOutline(f, q.x, q.y) < loose);
     });
   }
@@ -91,11 +133,13 @@ export class Pockets {
     const [top, low] = [Math.min(...t), Math.max(...t)];
     // Brzeg wejścia: krawędzie w poprzek, poza dnem. Na uskoku leżą na różnych wysokościach i wtedy wejście zostaje tam, gdzie było.
     const under = (l: readonly { t: number }[]) => (f.depth === null ? l.reduce((sum, q) => sum + q.t, 0) / l.length > (top + low) / 2 : l.every((q) => Math.abs(q.t - f.depth!) < Math.max(tol, f.d * 1e-3)));
-    const rim = lines.filter((l) => l.some((q) => Math.hypot(q.x - l[0]!.x, q.y - l[0]!.y) > tol * 3) && !under(l)).flat();
+    const rim = lines.filter((l) => crosswise(f, l, tol) && !under(l)).flat();
     const flat = rim.length > 0 && rim.every((q) => Math.abs(q.t - top) < tol * 3);
-    const next: Feature = flat && Math.abs(top) > tol * 3 ? { ...f, at: walk(f.at, f.dir, top), depth: f.depth === null ? null : f.depth - top } : f;
+    // Pochylona kieszeń ma na nowym wejściu mniejszy obrys.
+    const moved = flat && Math.abs(top) > tol * 3 ? shapeAt(f, top) : null;
+    const next: Feature = moved ? { ...f, ...moved, at: walk(f.at, f.dir, top), depth: f.depth === null ? null : f.depth - top } : f;
     const deep = next.depth ?? low - (next === f ? 0 : top);
-    const slot = this.hub(sides, mine, f, tol);
+    const slot = this.hub(sides, mine, next, tol);
     if (!(deep > tol)) return null;
     // W środku musi być pusto; kieszeń wypełniona wpustem albo zalana inną bryłą przestaje nią być.
     const full = materialOf(mesh);
@@ -103,7 +147,7 @@ export class Pockets {
     const [y0, y1] = spanOf(f, 0, 1);
     for (const i of [0.2, 0.5, 0.8]) for (const j of [0.2, 0.5, 0.8]) {
       const [x, y] = [x0 + (x1 - x0) * i, y0 + (y1 - y0) * j];
-      if (toOutline(f, x, y) < -f.d * 1e-3 && full(walk(walk(walk(next.at, u, x), w, y), f.dir, deep * 0.55))) return null;
+      if (toOutline(f, x, y) < -f.d * 1e-3 - insetAt(f, top + deep * 0.55) && full(walk(walk(walk(next.at, u, x), w, y), f.dir, deep * 0.55))) return null;
     }
     // Kieszeń na wylot pamięta, dokąd sięga, żeby było ją widać z boku.
     const { reach: _, ...rest } = { ...next, ...slot };

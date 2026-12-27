@@ -10,11 +10,11 @@ import type { Drawing } from '../document/document';
 export const MAGIC = 'cad-lite';
 /** Program nazywał się wcześniej Kreska; jego pliki mają tę samą budowę i nadal się otwierają. */
 const OLD_MAGIC = 'kreska';
-export const VERSION = 22;
+export const VERSION = 23;
 /** Wydanie obliczeń rzutu. Linie zapisane przez starsze widać do czasu przeliczenia; 1: krawędzie sprawdzane na siatce. */
 const DRAWN = 1;
 /** Rysunek bez nowszych obiektów zapisuje się w starszej wersji, żeby otwierał się też w starszym programie. */
-const [FLAT_VERSION, SOLID_VERSION, VIEW_VERSION, PICTURE_VERSION, NOTE_VERSION, PARTS_VERSION, FINISH_VERSION, FRAME_VERSION, DETAIL_VERSION, HOLE_VERSION, BREAK_VERSION, TABLE_VERSION, HALF_VERSION, PATTERN_VERSION, CUTOUT_VERSION, POCKET_VERSION, PROFILE_VERSION, SHAPE_VERSION, STEPS_VERSION, BOSS_VERSION] = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21];
+const [FLAT_VERSION, SOLID_VERSION, VIEW_VERSION, PICTURE_VERSION, NOTE_VERSION, PARTS_VERSION, FINISH_VERSION, FRAME_VERSION, DETAIL_VERSION, HOLE_VERSION, BREAK_VERSION, TABLE_VERSION, HALF_VERSION, PATTERN_VERSION, CUTOUT_VERSION, POCKET_VERSION, PROFILE_VERSION, SHAPE_VERSION, STEPS_VERSION, BOSS_VERSION, STILL_VERSION] = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22];
 export const EXTENSION = '.cadlite';
 
 export interface DrawingData { settings: Settings; layers: Layer[]; blocks: BlockDef[]; entities: Entity[]; layouts: Sheet[]; linetypes: Linetype[]; projections?: [EntityId, Projection, true?][] }
@@ -64,6 +64,8 @@ const migrations: Record<number, (raw: Raw) => Raw> = {
   20: (raw) => raw,
   // Wersja 22 dodała linie przekroju, które nie idą za otworami.
   21: (raw) => raw,
+  // Wersja 23 dodała żebra i pochylone ściany.
+  22: (raw) => raw,
 };
 
 export function snapshot(doc: Drawing): DrawingData {
@@ -102,7 +104,7 @@ export function save(doc: Drawing): string {
   };
   const any = (test: (e: Entity) => boolean) => [data.entities, ...data.blocks.map((b) => b.entities), ...(data.layouts ?? []).map((l) => l.entities)].some((l) => l.some(test));
   const has = (type: Entity['type']) => any((e) => e.type === type);
-  const version = any((e) => e.type === 'view' && !!e.section?.fixed) ? VERSION : [...shapes.keys()].some((s) => s.features?.some((f) => f.kind === 'boss')) ? BOSS_VERSION : any((e) => e.type === 'view' && !!e.section?.path) ? STEPS_VERSION : [...shapes.keys()].some((s) => s.features?.some((f) => f.slot?.loops)) ? SHAPE_VERSION : any((e) => e.type === 'view' && !!e.section?.profile) ? PROFILE_VERSION : [...shapes.keys()].some((s) => s.features?.some((f) => f.kind === 'pocket')) ? POCKET_VERSION : any((e) => e.type === 'view' && !!e.cutouts) ? CUTOUT_VERSION : [...shapes.keys()].some((s) => s.features?.some((f) => f.pattern || f.copy)) ? PATTERN_VERSION : any((e) => (e.type === 'view' || e.type === 'dim') && !!e.half) ? HALF_VERSION : has('holes') ? TABLE_VERSION : any((e) => (e.type === 'view' && !!e.breaks) || (e.type === 'dim' && !!e.skip)) ? BREAK_VERSION : [...shapes.keys()].some((s) => s.features) || any((e) => e.type === 'leader' && !!e.hole) ? HOLE_VERSION : any((e) => e.type === 'view' && !!e.detail) ? DETAIL_VERSION : any((e) => e.type === 'leader' && (e.look === 'frame' || e.look === 'datum')) ? FRAME_VERSION : any((e) => (e.type === 'dim' && !!e.tol) || (e.type === 'leader' && e.look === 'finish')) ? FINISH_VERSION : has('parts') ? PARTS_VERSION : has('leader') ? NOTE_VERSION : pictures.size ? PICTURE_VERSION : data.projections ? VIEW_VERSION : shapes.size ? SOLID_VERSION : FLAT_VERSION;
+  const version = [...shapes.keys()].some((s) => s.features?.some((f) => f.slot?.draft || f.slot?.rib)) ? VERSION : any((e) => e.type === 'view' && !!e.section?.fixed) ? STILL_VERSION : [...shapes.keys()].some((s) => s.features?.some((f) => f.kind === 'boss')) ? BOSS_VERSION : any((e) => e.type === 'view' && !!e.section?.path) ? STEPS_VERSION : [...shapes.keys()].some((s) => s.features?.some((f) => f.slot?.loops)) ? SHAPE_VERSION : any((e) => e.type === 'view' && !!e.section?.profile) ? PROFILE_VERSION : [...shapes.keys()].some((s) => s.features?.some((f) => f.kind === 'pocket')) ? POCKET_VERSION : any((e) => e.type === 'view' && !!e.cutouts) ? CUTOUT_VERSION : [...shapes.keys()].some((s) => s.features?.some((f) => f.pattern || f.copy)) ? PATTERN_VERSION : any((e) => (e.type === 'view' || e.type === 'dim') && !!e.half) ? HALF_VERSION : has('holes') ? TABLE_VERSION : any((e) => (e.type === 'view' && !!e.breaks) || (e.type === 'dim' && !!e.skip)) ? BREAK_VERSION : [...shapes.keys()].some((s) => s.features) || any((e) => e.type === 'leader' && !!e.hole) ? HOLE_VERSION : any((e) => e.type === 'view' && !!e.detail) ? DETAIL_VERSION : any((e) => e.type === 'leader' && (e.look === 'frame' || e.look === 'datum')) ? FRAME_VERSION : any((e) => (e.type === 'dim' && !!e.tol) || (e.type === 'leader' && e.look === 'finish')) ? FINISH_VERSION : has('parts') ? PARTS_VERSION : has('leader') ? NOTE_VERSION : pictures.size ? PICTURE_VERSION : data.projections ? VIEW_VERSION : shapes.size ? SOLID_VERSION : FLAT_VERSION;
   return JSON.stringify({
     format: MAGIC, version, ...(data.projections && { drawn: DRAWN }), ...(shapes.size || pictures.size ? packed : data),
     ...(shapes.size && { shapes: [...shapes.keys()] }), ...(pictures.size && { pictures: [...pictures.keys()] }),
@@ -184,7 +186,14 @@ const isFeature = (x: unknown): boolean => {
 const isLoop = (x: unknown): boolean => { const o = x as Raw | null; if (o && 'ratio' in o) return isVec(o['c']) && isVec(o['major']) && above(o['ratio']) && (o['ratio'] as number) <= 1; const pts = o?.['pts']; return Array.isArray(pts) && pts.length > 1 && pts.every((p) => isVec(p) && ((p as unknown as Raw)['bulge'] === undefined || num((p as unknown as Raw)['bulge']))); };
 const isSlot = (x: unknown): boolean => {
   const s = x as Raw;
-  return !!s && isVec3(s['u']) && above(s['length']) && num(s['r']) && (s['r'] as number) >= 0 && (s['use'] === undefined || ['key', 'hub'].includes(s['use'] as string)) && (s['bore'] === undefined || above(s['bore'])) && (s['use'] !== 'hub' || above(s['bore'])) && (s['loops'] === undefined || (Array.isArray(s['loops']) && s['loops'].length > 0 && s['loops'].every(isLoop)));
+  return !!s && isVec3(s['u']) && above(s['length']) && num(s['r']) && (s['r'] as number) >= 0 && (s['use'] === undefined || ['key', 'hub'].includes(s['use'] as string)) && (s['bore'] === undefined || above(s['bore'])) && (s['use'] !== 'hub' || above(s['bore'])) && (s['loops'] === undefined || (Array.isArray(s['loops']) && s['loops'].length > 0 && s['loops'].every(isLoop)))
+    && (s['draft'] === undefined || (above(s['draft']) && (s['draft'] as number) < 1.1)) && (s['rib'] === undefined || (!!s['loops'] && isRib(s['rib'])));
+};
+const isRib = (x: unknown): boolean => {
+  const s = x as Raw;
+  const two = (l: unknown, test: (n: unknown) => boolean) => Array.isArray(l) && l.length === 2 && l.every(test);
+  const positive = (n: unknown) => num(n) && (n as number) >= 0;
+  return !!s && two(s['h'], positive) && (s['h'] as number[]).some((n) => n > 0) && (s['joined'] === undefined || two(s['joined'], (b) => typeof b === 'boolean')) && (s['lap'] === undefined || two(s['lap'], positive));
 };
 const isPattern = (x: unknown): boolean => {
   const s = x as Raw;

@@ -1,13 +1,15 @@
 import type { TopoDS_Shape } from 'replicad-opencascadejs';
 import { localFeature, withIds } from '../document/features';
 import { dot3 } from '../document/looks';
-import { acrossOf, girth, inSlot, shapeOf, spanOf, toOutline } from '../document/pocket';
+import { acrossOf, crosswise, girth, inSlot, insetAt, shapeAt, shapeOf, spanOf, toOutline } from '../document/pocket';
 import type { Feature, Shape } from '../document/types';
 import { pointAt, tangentAt } from '../geometry/curves';
 import type { Vec3 } from '../geometry/mat3d';
 import { type Vec, add, mul, norm, perp, v } from '../geometry/vec';
 import { type Mesh, materialOf } from './cover';
 import type { Holes, Side } from './holes';
+import { Pockets } from './pockets';
+import { Ribs, isRib } from './ribs';
 import { type HoleSpec, type HoleSpot, KernelError, type Placed } from './protocol';
 
 const walk = (p: Vec3, d: Vec3, t: number): Vec3 => ({ x: p.x + d.x * t, y: p.y + d.y * t, z: p.z + d.z * t });
@@ -19,7 +21,8 @@ export const isVoid = (f: Feature): boolean => f.kind === 'hole' || f.kind === '
  * Otwory należące do nadlewu idą z nim: zasypuje się je przed zmianą i wierci od nowa, gdy nadlew stoi już na miejscu.
  */
 export class Bosses {
-  constructor(private readonly h: Holes) {}
+  private readonly ribs: Ribs;
+  constructor(private readonly h: Holes) { this.ribs = new Ribs(h); }
 
   /** Stawia, zmienia i zdejmuje nadlewy. Miejsce z numerem zastępuje nadlew, który już jest. */
   raise(a: Placed, spec: HoleSpec | undefined, spots: readonly HoleSpot[], drop: readonly number[]): Shape {
@@ -29,14 +32,16 @@ export class Bosses {
     const known = withIds(a.features ?? []);
     const old = (id: number): Feature => { const f = known.find((x) => x.id === id && x.kind === 'boss'); if (!f) throw new KernelError('Tego nadlewu nie ma już w bryle. Wskaż go jeszcze raz'); return f; };
     const next = spots.map(({ p, dir, id, u, tie }) => ({ f: localFeature({ d: spec!.d, depth: spec!.depth, kind: 'boss', at: p, dir, slot: { ...spec!.slot!, u: u! }, ...tie } as Feature, a.m), was: id === undefined ? null : old(id) }));
+    for (const { f } of next) Ribs.check(f);
     if (spec && !(spec.depth !== null && spec.depth > 1e-9 && spec.slot?.loops?.length)) throw new KernelError('Nadlew potrzebuje obrysu i wysokości większej od zera');
+    for (const { f } of next) Pockets.angle(f);
     const gone = [...drop.map(old), ...next.flatMap((n) => (n.was ? [n.was] : []))];
     const voids = known.filter(isVoid);
     const tol = Math.max(k.detail(shape).size * 1e-6, 1e-7) * 10;
 
     // Otwór wywiercony w czole nadlewu należy do niego. Otwór pod nowym nadlewem ma przejść przez niego dalej.
     const carried = next.flatMap(({ f, was }) => (was ? voids.filter((g) => this.on(was, g, tol)).map((g) => ({ g, f, was })) : []));
-    const under = next.flatMap(({ f }) => voids.filter((g) => !carried.some((c) => c.g === g) && this.below(f, g)).map((g) => ({ g, f })));
+    const under = next.flatMap(({ f }) => (isRib(f) ? [] : voids).filter((g) => !carried.some((c) => c.g === g) && this.below(f, g)).map((g) => ({ g, f })));
     // Po zdjęciu nadlewu zostaje z otworu tylko to, co było pod nim.
     const cutoff = drop.map(old).flatMap((f) => voids.filter((g) => this.on(f, g, tol)).map((g) => ({ g, f })));
     let body = shape;
@@ -50,15 +55,21 @@ export class Bosses {
         else throw new KernelError('Pod nadlewem jest otwór, którego nie da się przez niego przeprowadzić. Narysuj w obrysie okrąg nad otworem, żeby został odkryty');
       }
     }
-    for (const f of gone) body = this.strip(body, f, known.filter((x) => isVoid(x) && !closed.includes(x)));
+    gone.forEach((f, i) => { body = this.strip(body, f, known.filter((x) => isVoid(x) && !closed.includes(x)), known.filter((x) => x.kind === 'boss' && !gone.slice(0, i + 1).includes(x))); });
 
-    const seats = next.map(({ f, was }) => this.seat(body, f, was, tol));
+    const seats = next.map(({ f, was }): { f: Feature; deep: number; merged: boolean } => (isRib(f) ? { ...this.ribs.seat(body, f, was, tol, known.filter((x) => !gone.includes(x))), merged: false } : this.seat(body, f, was, tol)));
+    for (const { f } of seats) {
+      const shut = isRib(f) && known.find((g) => isVoid(g) && !closed.includes(g) && this.ribs.blocks(f, g, tol));
+      if (shut) throw new KernelError('Żebro zakryłoby otwór, który jest na jego drodze. Skróć je albo przesuń');
+    }
     let out = body;
     if (seats.length) {
-      const fused = h.cut(body, seats.map(({ f, deep }) => h.pocketTool(f, deep, f.depth!)), 'BRepAlgoAPI_Fuse');
+      const open = known.filter((g) => isVoid(g) && !closed.includes(g));
+      const fused = h.cut(body, seats.flatMap(({ f, deep }) => (isRib(f) ? this.ribs.carved(f, deep, open) : [h.pocketTool(f, deep, f.depth!)])), 'BRepAlgoAPI_Fuse');
       const merged = k.unified(fused);
       out = k.isValid(merged) ? merged : fused;
-      if (!k.isValid(out) || h.solids(out).length > h.solids(body).length) throw new KernelError('Nadlew nie łączy się z bryłą. Sprawdź, czy obrys leży na jej ścianie');
+      if (seats.some((x) => isRib(x.f))) out = k.roundedUp(out);
+      if (!k.isValid(out) || h.solids(out).length > h.solids(body).length) throw new KernelError(seats.some((x) => isRib(x.f)) ? 'Żebra nie da się połączyć z bryłą w tym miejscu. Przesuń je odrobinę albo zmień wymiary' : 'Nadlew nie łączy się z bryłą. Sprawdź, czy obrys leży na jej ścianie');
       if (!(k.volume(out) > k.volume(body))) throw new KernelError('W tym miejscu jest już materiał, więc nadlew niczego by nie zmienił');
     }
 
@@ -96,7 +107,14 @@ export class Bosses {
       ...known.filter((f) => !gone.includes(f) && !lost.has(f)).map((f) => (holes.has(f) ? fresh(holes.get(f)!.f) : f)),
       ...seats.map(({ f, merged }, i) => ({ ...f, ...(next[i]!.was && { id: next[i]!.was!.id! }), ...(merged && { merged: true as const }) })),
     ];
-    return h.finish(out, list.sort((x, y) => (place(x) === place(y) ? 0 : place(x) - place(y))));
+    const done = h.finish(out, list.sort((x, y) => (place(x) === place(y) ? 0 : place(x) - place(y))));
+    const ribs = (l: readonly Feature[] = []) => l.filter(isRib).length;
+    if (seats.some((x) => isRib(x.f)) && ribs(done.features) < ribs(list)) throw new KernelError('Żebro zlewa się w tym miejscu z inną ścianą albo z drugim żebrem. Przesuń je albo zmień kierunek');
+    return done;
+  }
+
+  without(shape: TopoDS_Shape, known: readonly Feature[], gone: readonly Feature[]): TopoDS_Shape {
+    return gone.reduce((body, f, i) => this.strip(body, f, known.filter(isVoid), known.filter((x) => x.kind === 'boss' && !gone.slice(0, i + 1).includes(x))), shape);
   }
 
   /** Otwór po zdjęciu nadlewu: zaczyna się na ścianie pod nim, a dno zostaje tam, gdzie było. null, gdy cały mieścił się w nadlewie. */
@@ -115,7 +133,7 @@ export class Bosses {
   /** Otwór z wejściem na czole nadlewu, w całości w jego obrysie. */
   private on(f: Feature, g: Feature, tol: number): boolean {
     const q = inSlot(f, g.at);
-    return dot3(g.dir, f.dir) < -1 + 1e-6 && Math.abs(q.t - f.depth!) < tol * 10 && toOutline(f, q.x, q.y) < -girth(g) * 0.499;
+    return dot3(g.dir, f.dir) < -1 + 1e-6 && Math.abs(q.t - f.depth!) < tol * 10 && toOutline(f, q.x, q.y) < -girth(g) * 0.499 - insetAt(f, f.depth!);
   }
   /** Otwór, który nadlew by zakrył: wchodzi od jego strony albo wychodzi w niej na wylot, w całości w jego obrysie. */
   private below(f: Feature, g: Feature): boolean {
@@ -172,9 +190,14 @@ export class Bosses {
   }
 
   /** Bryła bez nadlewu. Najpierw dokładnie, przez zdjęcie jego ścian, a przy brzegu ściany przez odcięcie tego, co wystaje. */
-  private strip(body: TopoDS_Shape, f: Feature, voids: readonly Feature[]): TopoDS_Shape {
+  private strip(body: TopoDS_Shape, f: Feature, voids: readonly Feature[], others: readonly Feature[]): TopoDS_Shape {
     const { h } = this;
     const { k } = h;
+    if (isRib(f)) {
+      const out = this.ribs.strip(body, f, others, voids);
+      if (!out) throw new KernelError('Tego żebra nie da się zdjąć, bo jego krawędzie zlały się z inną ścianą, na przykład zaokrągleniem. Odetnij je bryłą i komendą ROZNICA');
+      return out;
+    }
     const sides = h.sides(body);
     const tol = Math.max(k.detail(body).size * 1e-6, 1e-7) * 10;
     const mine = h.pocketFaces(sides, f, tol);
@@ -211,7 +234,7 @@ export class Bosses {
     let cells: TopoDS_Shape[] = [tool];
     for (const x of sides) {
       if (mine.includes(x) || foreign.includes(x) || !mine.some((y) => h.touching(x, y))) continue;
-      const wall = h.beyond(x.face, f, size);
+      const wall = h.beyond(x.face, f, size, true);
       if (!wall) return null;
       if (seen.has(wall.key)) continue;
       seen.add(wall.key);
@@ -220,15 +243,18 @@ export class Bosses {
     return cells;
   }
 
+  faces(sides: readonly Side[], f: Feature, tol: number): Side[] { return isRib(f) ? this.ribs.faces(sides, f, tol) : this.h.pocketFaces(sides, f, tol); }
+
   /** Nadlew po innej operacji: null, gdy go już nie ma. Ścięty albo z podniesioną podstawą jest niższy. */
   kept(sides: readonly Side[], f: Feature, mesh: Mesh, tol: number): Feature | null {
+    if (isRib(f)) return this.ribs.kept(sides, f, mesh, tol);
     const loose = Math.max(tol, f.d * 1e-3);
     const walls = this.h.pocketFaces(sides, f, tol).map((x) => x.edges.map((e) => e.pts.map((p) => inSlot(f, p)))).filter((x) => { const t = x.flat().map((q) => q.t); return Math.max(...t) - Math.min(...t) > loose; });
     if (!walls.length) return null;
     const lines = walls.flat();
     const all = lines.flat().map((q) => q.t);
     const [low, top] = [Math.min(...all), Math.max(...all)];
-    const wide = lines.filter((l) => l.some((q) => Math.hypot(q.x - l[0]!.x, q.y - l[0]!.y) > tol * 3));
+    const wide = lines.filter((l) => crosswise(f, l, tol));
     const level = (at: number) => wide.filter((l) => l.every((q) => Math.abs(q.t - at) < tol * 3));
     const [caps, feet] = [level(top), level(low)];
     const height = caps.length ? top : f.depth!;
@@ -241,6 +267,8 @@ export class Bosses {
     const inside = [0.1, 0.3, 0.5, 0.7, 0.9].flatMap((i) => [0.1, 0.3, 0.5, 0.7, 0.9].map((j) => v(x0 + (x1 - x0) * i, y0 + (y1 - y0) * j))).filter((p) => toOutline(f, p.x, p.y) < -loose);
     const across = acrossOf(f);
     if (inside.length && !inside.some((p) => full(walk(walk(walk(f.at, f.slot!.u, p.x), across, p.y), f.dir, (height + base) / 2)))) return null;
-    return Math.abs(height - f.depth!) < tol * 3 && !base ? f : { ...f, at: walk(f.at, f.dir, base), depth: height - base };
+    if (Math.abs(height - f.depth!) < tol * 3 && !base) return f;
+    // Pochylony nadlew na podniesionej podstawie ma mniejszy obrys.
+    return { ...f, ...(base && shapeAt(f, base)), at: walk(f.at, f.dir, base), depth: height - base };
   }
 }

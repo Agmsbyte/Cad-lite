@@ -1,9 +1,10 @@
 import { type BBox, emptyBox, union } from '../geometry/bbox';
 import { ovalPath } from '../geometry/biarc';
 import { insideLoops } from '../geometry/clip';
-import { type Curve, type Path, arc, curveBox, distanceTo, endOf, flatten, flattenPath, pathCurves, seg, startOf } from '../geometry/curves';
+import { type Curve, type Path, arc, curveBox, distanceTo, endOf, flatten, flattenPath, pathCurves, seg, signedArea, startOf } from '../geometry/curves';
 import type { Vec3 } from '../geometry/mat3d';
-import { type Vec, add, dot, mul, perp, polar, v } from '../geometry/vec';
+import { offsetCurve } from '../geometry/offset';
+import { type Vec, add, cross, dist, dot, mul, norm, perp, polar, sub, v } from '../geometry/vec';
 import { hubLap } from './keys';
 import { type Frame, dot3, project } from './looks';
 import { type HoleSpec, type Loop, isOval } from '../kernel/protocol';
@@ -59,7 +60,94 @@ export function toOutline(f: Feature, x: number, y: number): number {
   const [a, b] = [Math.abs(x) - (length / 2 - r), Math.abs(y) - (f.d / 2 - r)];
   return Math.hypot(Math.max(a, 0), Math.max(b, 0)) + Math.min(Math.max(a, b), 0) - r;
 }
-export const inPocket = (f: Feature, p: Vec3): boolean => { const { x, y, t } = inSlot(f, p); return t > 0 && t < (f.depth ?? Infinity) && toOutline(f, x, y) < 0; };
+export const inPocket = (f: Feature, p: Vec3): boolean => { const { x, y, t } = inSlot(f, p); return t > 0 && t < (f.depth ?? Infinity) && toOutline(f, x, y) < -insetAt(f, t); };
+
+// ── Pochylone ściany ────────────────────────────────────────────────────────
+
+/** O ile obrys jest węższy w odległości t od podstawy. Kieszeń nad wejściem ma ściany proste, a nadlew pod podstawą się rozszerza. */
+export const insetAt = (f: Feature, t: number): number => (f.slot?.draft ? (f.kind === 'boss' ? t : Math.max(t, 0)) * Math.tan(f.slot.draft) : 0);
+
+/** Krawędź w poprzek kieszeni, a nie wzdłuż jej ściany. Na pochylonej ścianie krawędź idąca w głąb też trochę przesuwa się na boki. */
+export function crosswise(f: Feature, line: readonly { x: number; y: number; t: number }[], tol: number): boolean {
+  const slope = f.slot!.draft ? Math.tan(f.slot!.draft) * 4 : 0;
+  return line.some((q) => Math.hypot(q.x - line[0]!.x, q.y - line[0]!.y) > tol * 3 + Math.abs(q.t - line[0]!.t) * slope);
+}
+
+interface Wall { readonly c: Curve; /** Czy środek obrysu leży po lewej stronie krzywej? */ readonly left: boolean }
+const walled = new WeakMap<Slot, Wall[]>();
+function wallsOf(f: Feature): Wall[] {
+  let l = walled.get(f.slot!);
+  if (!l) {
+    const { loops } = f.slot!;
+    // O tym, gdzie jest materiał, mówi kierunek obiegu: obrys ma go w środku, a wyspa na zewnątrz. Zaokrąglony prostokąt biegnie zawsze w lewo.
+    const lists = loops ? loops.map((x, i) => { const list = pathCurves(pathOf(x)); return { list, left: signedArea(list) > 0 === (i === 0) }; }) : [{ list: roundedAt(f, v(0, 0), v(1, 0)), left: true }];
+    walled.set(f.slot!, (l = lists.flatMap(({ list, left }) => list.map((c) => ({ c, left })))));
+  }
+  return l;
+}
+/**
+ * Czy wszystkie punkty (wzdłuż, w poprzek i w głąb) leżą na jednej ścianie obrysu? Pochylona ściana to przedłużony odcinek albo łuk
+ * odsunięty do środka tym bardziej, im dalej od podstawy.
+ */
+export function onWall(f: Feature, at: readonly { x: number; y: number; t: number }[], loose: number): boolean {
+  if (!f.slot!.draft) return at.every((q) => Math.abs(toOutline(f, q.x, q.y)) < loose);
+  return wallsOf(f).some(({ c, left }) => at.every((q) => {
+    const by = insetAt(f, q.t);
+    const p = v(q.x, q.y);
+    const into = (c.t === 'seg' ? cross(norm(sub(c.b, c.a)), sub(p, c.a)) : (c.r - dist(p, c.c)) * Math.sign(c.sweep)) * (left ? 1 : -1);
+    // Przedłużenie boku ciągnie się bez końca, więc liczy się tylko okolica obrysu.
+    return Math.abs(into - by) < loose && Math.abs(toOutline(f, q.x, q.y)) < Math.abs(by) * 4 + loose;
+  }));
+}
+/** Przecięcie przedłużonych krzywych najbliżej punktu p; styczne spotykają się tam, gdzie się stykają. */
+function meet(a: Curve, b: Curve, p: Vec): Vec {
+  if (a.t === 'seg' && b.t === 'seg') {
+    const [u, w] = [norm(sub(a.b, a.a)), norm(sub(b.b, b.a))];
+    const k = cross(u, w);
+    return Math.abs(k) < 1e-9 ? add(a.a, mul(u, dot(sub(p, a.a), u))) : add(a.a, mul(u, cross(sub(b.a, a.a), w) / k));
+  }
+  const [o, x] = a.t === 'arc' ? [a, b] : [b as Extract<Curve, { t: 'arc' }>, a];
+  // Środek cięciwy leży na prostej albo na osi obu okręgów, a jej połowa dopełnia promień.
+  const w = x.t === 'seg' ? norm(sub(x.b, x.a)) : perp(norm(sub(x.c, o.c)));
+  const gap = x.t === 'seg' ? 0 : dist(x.c, o.c);
+  const mid = x.t === 'seg' ? add(x.a, mul(w, dot(sub(o.c, x.a), w))) : gap < 1e-12 ? null : add(o.c, mul(norm(sub(x.c, o.c)), (gap * gap + o.r * o.r - x.r * x.r) / (2 * gap)));
+  if (!mid) return add(o.c, mul(norm(sub(p, o.c)), o.r));
+  const half = Math.sqrt(Math.max(0, o.r * o.r - dist(mid, o.c) ** 2));
+  const [q1, q2] = [add(mid, mul(w, half)), add(mid, mul(w, -half))];
+  return dist(q1, p) < dist(q2, p) ? q1 : q2;
+}
+/** Zamknięta pętla z każdą ścianą odsuniętą o by do środka obrysu; null, gdy któraś ściana by się skurczyła do zera. */
+function shrunk(walls: readonly Wall[], by: number): Path | null {
+  const moved = walls.map(({ c, left }): Curve | null => offsetCurve(c, left ? by : -by));
+  if (moved.some((c) => !c)) return null;
+  const n = walls.length;
+  const ends = walls.map((w, i) => meet(moved[i]!, moved[(i + 1) % n]!, endOf(w.c)));
+  const pts: { x: number; y: number; bulge?: number }[] = [];
+  for (let i = 0; i < n; i++) {
+    const [c, a, b] = [walls[i]!.c, ends[(i + n - 1) % n]!, ends[i]!];
+    if (c.t === 'seg') { if (!(dot(sub(b, a), sub(c.b, c.a)) > 0)) return null; pts.push({ ...a }); continue; }
+    const turn = Math.sign(c.sweep) * ((((Math.atan2(b.y - c.c.y, b.x - c.c.x) - Math.atan2(a.y - c.c.y, a.x - c.c.x)) * Math.sign(c.sweep)) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI));
+    // Łuk, który zaczyna obiegać okrąg w drugą stronę, już się zamknął.
+    if (!(Math.abs(turn) > 1e-9) || Math.abs(turn) > Math.abs(c.sweep) + Math.PI) return null;
+    pts.push({ ...a, bulge: Math.tan(turn / 4) });
+  }
+  return { closed: true, pts };
+}
+/** Ten sam kształt mierzony od miejsca odległego o t w głąb: z pochylonymi ścianami ma tam mniejszy obrys. null, gdy obrys się tam zamknął. */
+export function shapeAt(f: Feature, t: number): Pick<Feature, 'd' | 'slot'> | null {
+  const by = insetAt({ ...f, kind: 'boss' }, t);
+  const slot = f.slot!;
+  if (Math.abs(by) < 1e-12) return { d: f.d, slot };
+  if (!slot.loops) { const [length, d] = [slot.length - 2 * by, f.d - 2 * by]; return length > 0 && d > 0 && (slot.r === 0 || slot.r > by) ? { d, slot: { ...slot, length, r: slot.r && slot.r - by } } : null; }
+  const walls = wallsOf(f);
+  let from = 0;
+  const loops = shapeOf(slot.loops).counts.map((n, i): Loop | null => (isOval(slot.loops![i]!) ? null : shrunk(walls.slice(from, (from += n)), by)));
+  if (loops.some((l) => !l)) return null;
+  const next = { ...f, slot: { ...slot, loops: loops as Loop[] } };
+  const [[x0, x1], [y0, y1]] = [spanOf(next, 1, 0), spanOf(next, 0, 1)];
+  return { d: y1 - y0, slot: { ...next.slot, length: x1 - x0 } };
+}
+const tilt = (f: Feature): string => (f.slot!.draft ? `, poch. ${String(Number(((f.slot!.draft * 180) / Math.PI).toFixed(2))).replace('.', ',')}°` : '');
 
 /** Zasięg kieszeni w kierunku a·u + b·w, licząc od jej punktu at. */
 export function spanOf(f: Feature, a: number, b: number): [number, number] {
@@ -142,16 +230,26 @@ function roundOf(loop: Loop): number | null {
   const [a] = l;
   return a?.t === 'arc' && l.every((c) => c.t === 'arc' && Math.hypot(c.c.x - a.c.x, c.c.y - a.c.y) < a.r * 1e-6 && Math.abs(c.r - a.r) < a.r * 1e-6) ? a.r * 2 : null;
 }
+// ── Żebra ───────────────────────────────────────────────────────────────────
+
+/** Prostokąt żebra na podstawie. */
+export const ribLoop = (length: number, d: number): Loop[] => [{ closed: true, pts: [v(-length / 2, -d / 2), v(length / 2, -d / 2), v(length / 2, d / 2), v(-length / 2, d / 2)] }];
+/** Żebro grubości d i długości length; h to wysokości na początku i na końcu, draft pochylenie w radianach. */
+export const ribSpec = (length: number, d: number, h: readonly [number, number], draft?: number): HoleSpec => ({ boss: true, d, depth: Math.max(...h), slot: { length, r: 0, loops: ribLoop(length, d), rib: { h }, ...(draft && { draft }) } });
+/** Wysokość grzbietu żebra w odległości x od środka. */
+export const ribHeight = (f: Feature, x: number): number => { const { h } = f.slot!.rib!; return h[0] + ((h[1] - h[0]) * (x + f.slot!.length / 2)) / f.slot!.length; };
+
 export function describeBoss(f: Feature, n: (x: number) => string): string {
-  const { length, loops } = f.slot!;
+  const { length, loops, rib } = f.slot!;
+  if (rib) return `Żebro ${n(f.d)}×${n(length)}, wys. ${n(rib.h[0]) === n(rib.h[1]) ? n(rib.h[0]) : rib.h.map(n).join('/')}${tilt(f)}`;
   const d = loops?.[0] ? roundOf(loops[0]) : null;
-  return `Nadlew ${d === null ? `z obrysu ${n(length)}×${n(f.d)}` : `Ø${n(d)}`}, wys. ${n(f.depth!)}`;
+  return `Nadlew ${d === null ? `z obrysu ${n(length)}×${n(f.d)}` : `Ø${n(d)}`}, wys. ${n(f.depth!)}${tilt(f)}`;
 }
 
 export function describePocket(f: Feature, n: (x: number) => string): string {
   const { length, r, use, loops } = f.slot!;
   const round = Math.abs(r - f.d / 2) < f.d * 1e-6;
-  const deep = f.depth === null ? '' : `, gł. ${n(f.depth)}`;
+  const deep = f.depth === null ? '' : `, gł. ${n(f.depth)}${tilt(f)}`;
   if (loops) return `${f.depth === null ? 'Okno' : 'Kieszeń'} z obrysu ${n(length)}×${n(f.d)}${deep}`;
   if (use === 'hub') return `Rowek w piaście ${n(f.d)}×${n(hubDepth(f))}`;
   if (use === 'key') return `Rowek pod wpust ${n(f.d)}×${n(length)}${deep}`;

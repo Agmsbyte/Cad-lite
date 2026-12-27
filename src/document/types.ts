@@ -161,7 +161,16 @@ export type HolePattern = { readonly skip?: readonly (readonly [number, number])
 /** Kieszeń: kierunek długości, długość i promień naroży. use mówi, do czego służy; bore to promień otworu piasty, w którym jest rowek. */
 export interface Slot { readonly u: Vec3; readonly length: number; readonly r: number; readonly use?: 'key' | 'hub'; readonly bore?: number;
   /** Dowolny kształt: obrys i wyspy w układzie kieszeni (x wzdłuż u, y wzdłuż dir × u). length i szerokość to wtedy jego gabaryt, a at leży w środku kieszeni. */
-  readonly loops?: readonly Loop[] }
+  readonly loops?: readonly Loop[];
+  /** Pochylenie ścian w radianach: obrys na wejściu albo na podstawie nadlewu jest pełny, a dalej wzdłuż dir się zwęża. */
+  readonly draft?: number;
+  /** Z tym polem nadlew jest żebrem: loops to jego prostokąt na podstawie, a grzbiet biegnie prosto między końcami. */
+  readonly rib?: Rib }
+/**
+ * Wysokości na początku (x = -length/2) i na końcu żebra. joined: ten koniec dochodzi do innej ściany; lap: o ile wchodzi za swój koniec,
+ * żeby przylegać do niej całą grubością.
+ */
+export interface Rib { readonly h: readonly [number, number]; readonly joined?: readonly [boolean, boolean]; readonly lap?: readonly [number, number] }
 /** Otwór w układzie rysunku i obiekt, do którego należy. */
 export interface HoleAt { readonly owner: EntityId; readonly f: Feature }
 export interface SolidEnt extends Common { readonly type: 'solid'; readonly shape: Shape; readonly m: Mat3D }

@@ -89,7 +89,7 @@ function place(ctx: CommandContext, shapes: readonly Shape[], m: Mat3D = I3): vo
 }
 
 /** Bryły powstają w modelu; arkusz pokazuje je przez rzuty. */
-const inModel = (run: (ctx: CommandContext) => Script) => function* (ctx: CommandContext): Script {
+export const inModel = (run: (ctx: CommandContext) => Script) => function* (ctx: CommandContext): Script {
   if (ctx.doc.layout) { ctx.print('Bryły tworzy się w zakładce Model'); return; }
   yield* run(ctx);
 };

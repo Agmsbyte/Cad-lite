@@ -1,11 +1,12 @@
 import type { Drawing } from '../document/document';
 import type { Box3 } from '../document/solid';
 import { type PlacedSolid, placedSolids, spaceBox } from '../document/space';
-import type { Draft, Entity, EntityId } from '../document/types';
+import type { Draft, Entity, EntityId, SolidEnt } from '../document/types';
 import { type Vec3, apply3 } from '../geometry/mat3d';
 import { type Vec, dist } from '../geometry/vec';
 import { formatNumber } from '../document/dimension';
-import { Camera, type EdgeHit, type Look, hitEdge, hitSolid, onPlane, riseAt } from '../interaction/camera';
+import { faceRim, faceTriangles } from '../document/faces';
+import { Camera, type EdgeHit, type Look, hitEdge, hitFace, hitSolid, onPlane, riseAt } from '../interaction/camera';
 import type { CommandManager, Selection } from '../interaction/command';
 import { pickAt } from '../interaction/pick';
 import { PICK_PX, SNAPS, type SnapHit, constrain, findSnap, toGrid } from '../interaction/snap';
@@ -46,6 +47,7 @@ export class SpaceView {
   private rise: number | null = null;
   private hover: EntityId | null = null;
   private edge: EdgeHit | null = null;
+  private face: EdgeHit | null = null;
   private press: { at: Vec; last: Vec; mode: 'orbit' | 'pan'; button: number; moved: boolean } | null = null;
   private readonly touches = new Map<number, Vec>();
   private pinch: { d: number; c: Vec } | null = null;
@@ -155,6 +157,7 @@ export class SpaceView {
     const hovered = this.hover === null || this.sel.ids.has(this.hover) ? undefined : this.doc.entities.get(this.hover);
     if (flat(hovered)) this.sketch([hovered], 0, theme.select, 3);
     this.paintEdges(theme);
+    this.paintFaces(theme);
     if (this.screen) this.paintAsk(theme);
     this.paintAxes();
   }
@@ -169,6 +172,35 @@ export class SpaceView {
     };
     for (const c of ask.chosen) draw(this.doc.entities.get(c.id), c.i, theme.select, 4);
     if (this.edge) draw(this.edge.e, this.edge.i, theme.snap, 4);
+  }
+
+  /** Ściany wybrane do pochylenia, podstawa i ściana pod kursorem. */
+  private paintFaces(theme: Theme & { snap: string }): void {
+    const { ask } = this.cad;
+    if (ask?.kind !== 'face') return;
+    const { g, cam } = this;
+    const draw = (e: Entity | undefined, i: number, color: string, alpha: number, width: number) => {
+      if (e?.type !== 'solid') return;
+      const at = (p: Vec3) => cam.toScreen(apply3(e.m, p.x, p.y, p.z));
+      g.fillStyle = color;
+      g.globalAlpha = alpha;
+      let front = false;
+      g.beginPath();
+      for (const t of faceTriangles(e.shape, i)) {
+        const [a, b, c] = [at(t[0]!), at(t[1]!), at(t[2]!)];
+        // Trójkąt odwrócony od patrzącego należy do ściany z tyłu; z niej widać tylko cienki brzeg.
+        if ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x) >= 0) continue;
+        front = true;
+        g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.lineTo(c.x, c.y); g.closePath();
+      }
+      g.fill();
+      g.globalAlpha = 1;
+      if (!front) width = 1;
+      for (const [a, b] of faceRim(e.shape, i)) this.stroke([apply3(e.m, a.x, a.y, a.z), apply3(e.m, b.x, b.y, b.z)], color, width);
+    };
+    if (ask.base) draw(this.doc.entities.get(ask.base.id), ask.base.i, theme.fg, 0.25, 2);
+    for (const c of ask.chosen) draw(this.doc.entities.get(c.id), c.i, theme.select, 0.35, 2.5);
+    if (this.face) draw(this.face.e, this.face.i, theme.snap, 0.3, 3);
   }
 
   private paintAsk(theme: Theme & { snap: string }): void {
@@ -265,7 +297,7 @@ export class SpaceView {
     this.snap = null;
     this.rise = null;
     this.hover = null;
-    this.edge = null;
+    this.edge = this.face = null;
     const { ask } = this.cad;
     const ray = this.cam.ray(screen);
     const raw = onPlane(ray);
@@ -275,6 +307,7 @@ export class SpaceView {
       const step = 10 ** Math.floor(Math.log10(5 / this.cam.scale));
       this.rise = n === null ? null : Math.round(n / step) * step;
     } else if (ask?.kind === 'edge') this.edge = this.pickEdge(screen);
+    else if (ask?.kind === 'face') this.face = hitFace(this.cam.ray(screen), this.own, this.solids.map((s) => s.solid));
     else if (this.wantsPoint && raw) {
       const { modes, cam } = this;
       const scale = cam.scale * Math.max(0.3, Math.abs(cam.axes().back.z));
@@ -312,10 +345,10 @@ export class SpaceView {
     return flat ? { e: flat, p: p! } : null;
   }
 
-  /** Tylko bryły rysunku: krawędzi bryły z bloku nie da się zmienić poza edycją bloku. */
+  /** Tylko bryły rysunku: bryły z bloku nie da się zmienić poza edycją bloku. */
+  private get own(): SolidEnt[] { return this.solids.filter((s) => s.owner === s.solid.id && this.doc.isEditable(s.solid)).map((s) => s.solid); }
   private pickEdge(screen: Vec): EdgeHit | null {
-    const own = this.solids.filter((s) => s.owner === s.solid.id && this.doc.isEditable(s.solid)).map((s) => s.solid);
-    return hitEdge(this.cam, screen, own, this.touches.size ? 20 : 10, this.solids.map((s) => s.solid));
+    return hitEdge(this.cam, screen, this.own, this.touches.size ? 20 : 10, this.solids.map((s) => s.solid));
   }
 
   private click(at: Vec, shift: boolean): void {
@@ -328,6 +361,7 @@ export class SpaceView {
       return;
     }
     if (ask?.kind === 'edge') { if (this.edge) cad.answer({ t: 'edge', e: this.edge.e, i: this.edge.i }); return; }
+    if (ask?.kind === 'face') { if (this.face) cad.answer({ t: 'face', e: this.face.e, i: this.face.i }); return; }
     if (this.wantsPoint) {
       if (!onPlane(this.cam.ray(at))) this.say('Z boku nie da się wskazać punktu na rysunku. Obróć widok albo wpisz współrzędne');
       else cad.click(this.cursor);
@@ -386,7 +420,7 @@ export class SpaceView {
       const [dx, dy] = [at.x - p.last.x, at.y - p.last.y];
       if (p.mode === 'orbit') this.cam.orbit(dx, dy); else this.cam.pan(dx, dy);
       p.last = at;
-      this.hover = this.edge = null;
+      this.hover = this.edge = this.face = null;
       this.refresh();
     });
     c.addEventListener('pointerup', (e) => {
@@ -402,7 +436,7 @@ export class SpaceView {
       if (!this.touches.size) this.pinch = null;
     });
     c.addEventListener('pointercancel', (e) => { this.touches.delete(e.pointerId); this.press = null; this.pinch = null; });
-    c.addEventListener('pointerleave', () => { if (!this.press) { this.screen = null; this.hover = null; this.refresh(); } });
+    c.addEventListener('pointerleave', () => { if (!this.press) { this.screen = null; this.hover = this.edge = this.face = null; this.refresh(); } });
   }
 
   private pinchState(): { d: number; c: Vec } | null {

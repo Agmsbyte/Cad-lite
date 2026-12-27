@@ -18,11 +18,15 @@ export type Ask =
   | (AskBase & { kind: 'text' })
   /** Krawędzie brył w widoku 3D; chosen są już wybrane. Wpisana liczba zmienia wielkość. */
   | (AskBase & { kind: 'edge'; chosen: readonly EdgeRef[] })
+  /** Ściany brył w widoku 3D; base to ściana, od której liczy się pochylenie. */
+  | (AskBase & { kind: 'face'; chosen: readonly FaceRef[]; base: FaceRef | null })
   /** Komenda czeka na silnik 3D, a nie na użytkownika. */
   | (AskBase & { kind: 'wait'; task: Task });
 
 /** Krawędź bryły: numer w shape.edges. */
 export interface EdgeRef { readonly id: EntityId; readonly i: number }
+/** Ściana bryły: numer z faces.ts. */
+export interface FaceRef { readonly id: EntityId; readonly i: number }
 
 /** Zadanie w toku. Po cancel() wynik już nikogo nie interesuje. */
 export interface Task { readonly done: Promise<JobResult>; cancel(): void }
@@ -34,7 +38,7 @@ export type Answer =
   | { t: 'text'; s: string }
   | { t: 'pick'; e: Entity; p: Vec }
   | { t: 'enter' }
-  | { t: 'edge'; e: SolidEnt; i: number }
+  | { t: 'edge' | 'face'; e: SolidEnt; i: number }
   | { t: 'done'; result: JobResult }
   | { t: 'failed'; message: string };
 
@@ -248,9 +252,9 @@ export class CommandManager {
     }
     const kw = matchKeyword(ask.keywords, text);
     if (kw) { this.answer({ t: 'key', key: kw.key }); return; }
-    if (ask.kind === 'edge') {
+    if (ask.kind === 'edge' || ask.kind === 'face') {
       const n = parseNumber(text);
-      if (n !== null && n > 0) this.answer({ t: 'number', n }); else this.host.print('Wskaż krawędzie w widoku 3D albo wpisz wielkość większą od zera');
+      if (n !== null && n > 0) this.answer({ t: 'number', n }); else this.host.print(ask.kind === 'edge' ? 'Wskaż krawędzie w widoku 3D albo wpisz wielkość większą od zera' : 'Wskaż ściany w widoku 3D albo wpisz kąt większy od zera');
       return;
     }
     if (ask.kind === 'number') {

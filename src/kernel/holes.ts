@@ -30,6 +30,7 @@ type End = 'bottom' | 'shoulder' | 'open';
 interface Span { a: number; b: number; i: number }
 /** Miejsce w kształcie, które zajmuje otwór: na odcinku a–b sięga promienia r. */
 interface Zone { a: number; b: number; r: number }
+interface Ruling { readonly p: Vec3; readonly g: Vec3 }
 export interface Side { face: TopoDS_Shape; edges: { edge: TopoDS_Edge; pts: Vec3[] }[] }
 
 /** Walce, fazy i krawędzie jednego kształtu, po których rozpoznaje się otwory. */
@@ -244,12 +245,15 @@ export class Holes {
     op.SetTools(k.list([shape]));
     op.Build(k.progress());
     if (!op.IsDone()) return out;
-    const dirs = lines.map(({ p, q }) => { const d = minus(q, p); const l = Math.hypot(d.x, d.y, d.z); return { x: d.x / l, y: d.y / l, z: d.z / l }; });
+    const longs = lines.map(({ p, q }) => { const d = minus(q, p); return Math.hypot(d.x, d.y, d.z); });
+    const dirs = lines.map(({ p, q }, i) => { const d = minus(q, p); const l = longs[i]!; return { x: d.x / l, y: d.y / l, z: d.z / l }; });
+    // Dwa odcinki mogą leżeć na jednej prostej, więc liczy się też odległość wzdłuż niej.
+    const off = (q: Vec3, i: number) => { const t = dot3(minus(q, lines[i]!.p), dirs[i]!); return offAxis(lines[i]!.p, dirs[i]!, q) + Math.max(0, -t, t - longs[i]!); };
     for (const x of k.each(s.use(op.Shape()), 'EDGE')) {
       const c = s.use(new oc.BRepAdaptor_Curve(s.use(oc.TopoDS.Edge(x))));
       const [a, b] = [c.FirstParameter(), c.LastParameter()].map((t) => { const q = s.use(c.Value(t)); return { x: q.X(), y: q.Y(), z: q.Z() }; }) as [Vec3, Vec3];
       let [best, gap] = [0, Infinity];
-      lines.forEach(({ p }, i) => { const g = offAxis(p, dirs[i]!, a) + offAxis(p, dirs[i]!, b); if (g < gap) [best, gap] = [i, g]; });
+      lines.forEach((_, i) => { const g = off(a, i) + off(b, i); if (g < gap) [best, gap] = [i, g]; });
       out[best]!.push([a, b].map((q) => dot3(minus(q, lines[best]!.p), dirs[best]!)).sort((m, n) => m - n) as [number, number]);
     }
     return out.map((l) => l.sort((a, b) => a[0] - b[0]));
@@ -352,7 +356,7 @@ export class Holes {
   }
 
   /** Bryła obrotowa wokół osi otworu. pts to połowa przekroju: x to promień, y odległość od wejścia w głąb. */
-  private turned(f: Feature, pts: readonly Vec[]): TopoDS_Shape {
+  private turned(f: Pick<Feature, 'at' | 'dir'>, pts: readonly Vec[]): TopoDS_Shape {
     const { k } = this;
     const { oc, s } = k;
     const axis = s.use(new oc.gp_Ax1(k.point(0, 0, 0), s.use(new oc.gp_Dir(0, 1, 0))));
@@ -434,9 +438,13 @@ export class Holes {
     return apart(f.at, end(f), o.at, end(o)) < (girth(f) + girth(o)) * 0.55;
   }
   touching(a: Side, b: Side): boolean { return touching(a, b); }
+  /** Bryła bez podanych żeber; null, gdy któregoś nie da się zdjąć. */
+  withoutRibs(shape: TopoDS_Shape, known: readonly Feature[], ribs: readonly Feature[]): TopoDS_Shape | null { return attempt(() => this.bosses.without(shape, known, ribs)); }
   /** Graniastosłup i ściany cechy opisanej obrysem: kieszeń i nadlew różnią się tylko stroną, po której jest materiał. */
   pocketTool(f: Feature, up: number, end: number): TopoDS_Shape { return this.pockets.tool(f, up, end); }
   pocketFaces(sides: readonly Side[], f: Feature, tol: number): Side[] { return this.pockets.faces(sides, f, tol); }
+  /** Ściany nadlewu albo żebra. */
+  bossFaces(sides: readonly Side[], f: Feature, tol: number): Side[] { return this.bosses.faces(sides, f, tol); }
   /** Ściany podanych otworów i kieszeni. */
   facesOf(shape: TopoDS_Shape, sides: readonly Side[], voids: readonly Feature[]): Side[] {
     if (!voids.length) return [];
@@ -450,6 +458,13 @@ export class Holes {
     if (cylinder) return !cylinder.inner;
     const face = s.use(oc.TopoDS.Face(x));
     const surface = s.use(new oc.BRepAdaptor_Surface(face, true));
+    if (surface.GetType() === oc.GeomAbs_SurfaceType.GeomAbs_Cone) {
+      const { at, dir } = this.coneOf(surface);
+      const { pos, idx } = this.k.triangles(x);
+      const [a, b, c] = [0, 1, 2].map((i) => ({ x: pos[idx[i]! * 3]!, y: pos[idx[i]! * 3 + 1]!, z: pos[idx[i]! * 3 + 2]! })) as [Vec3, Vec3, Vec3];
+      const p = minus(a, at);
+      return dot3(cross3(minus(b, a), minus(c, a)), minus(p, walk({ x: 0, y: 0, z: 0 }, dir, dot3(p, dir)))) > 0;
+    }
     if (surface.GetType() !== oc.GeomAbs_SurfaceType.GeomAbs_Plane) return true;
     const plane = s.use(surface.Plane());
     const [a, b, n] = [s.use(plane.XAxis()), s.use(plane.YAxis()), s.use(plane.Axis())].map((q) => { const d = s.use(q.Direction()); return { x: d.X(), y: d.Y(), z: d.Z() }; }) as [Vec3, Vec3, Vec3];
@@ -691,14 +706,54 @@ export class Holes {
     return { o: { x: q.X(), y: q.Y(), z: q.Z() }, d: { x: d.X(), y: d.Y(), z: d.Z() } };
   }
 
-  /** Bryła ograniczona przedłużoną ścianą: prostopadłościan na płaszczyźnie albo cały walec. Innych powierzchni nie przedłużamy. */
-  beyond(x: TopoDS_Shape, f: Feature, size: number): { key: string; body: TopoDS_Shape } | null {
+  /** Stożek: wierzchołek, kierunek od niego w stronę szerszego końca i połowa kąta; v to parametr wierzchołka, a way strona, po której leży ściana. */
+  private coneOf(f: BRepAdaptor_Surface): { at: Vec3; dir: Vec3; half: number; v: number; way: number } {
+    const { oc, s } = this.k;
+    const [u0, u1, v0, v1] = [f.FirstUParameter(), f.LastUParameter(), f.FirstVParameter(), f.LastVParameter()];
+    const [q, a, b] = [this.k.point(0, 0, 0), s.use(new oc.gp_Vec(0, 0, 0)), s.use(new oc.gp_Vec(0, 0, 0))];
+    // Tworzące schodzą się w wierzchołku, a końce ich kierunków leżą na okręgu prostopadłym do osi.
+    const [x, y, z] = [0.1, 0.4, 0.75].map((i) => { f.D1(u0 + (u1 - u0) * i, (v0 + v1) / 2, q, a, b); const l = Math.hypot(b.X(), b.Y(), b.Z()); return { p: { x: q.X(), y: q.Y(), z: q.Z() }, g: { x: b.X() / l, y: b.Y() / l, z: b.Z() / l } }; }) as [Ruling, Ruling, Ruling];
+    const long = dot3(minus(x.p, y.p), minus(x.g, y.g)) / dot3(minus(x.g, y.g), minus(x.g, y.g));
+    const n = cross3(minus(x.g, y.g), minus(x.g, z.g));
+    const size = Math.hypot(n.x, n.y, n.z) * (dot3(n, x.g) * long < 0 ? -1 : 1);
+    const dir = { x: n.x / size, y: n.y / size, z: n.z / size };
+    return { at: walk(x.p, x.g, -long), dir, half: Math.acos(Math.min(1, Math.abs(dot3(dir, x.g)))), v: (v0 + v1) / 2 - long, way: Math.sign(long) };
+  }
+
+  /**
+   * Stożek zbudowany z tej samej powierzchni co ściana, zamknięty dwoma kołami. Scalanie ścian w silniku myli się, gdy dwie części
+   * jednego stożka mają inny początek parametrów, więc nowa ściana musi mieć go dokładnie tam, gdzie stara.
+   */
+  private funnel(x: TopoDS_Shape, a: number, b: number): TopoDS_Shape {
+    const { oc, s } = this.k;
+    const surface = s.use(oc.BRep_Tool.Surface(s.use(oc.TopoDS.Face(x))));
+    const shell = s.use(s.use(new oc.BRepBuilderAPI_MakeShell(surface, 0, TAU, Math.min(a, b), Math.max(a, b), false)).Shape());
+    const sew = s.use(new oc.BRepBuilderAPI_Sewing(1e-6, true, true, true, false));
+    sew.Add(shell);
+    for (const e of this.k.each(shell, 'EDGE')) {
+      const edge = s.use(oc.TopoDS.Edge(e));
+      const line = this.sample(edge);
+      if (Math.hypot(...Object.values(minus(line[0]!, line.at(-1)!))) > 1e-9 * Math.abs(b - a)) continue;
+      const wire = s.use(s.use(new oc.BRepBuilderAPI_MakeWire(edge)).Wire());
+      sew.Add(s.use(s.use(new oc.BRepBuilderAPI_MakeFace(wire, true)).Shape()));
+    }
+    sew.Perform(this.k.progress());
+    const closed = s.use(oc.TopoDS.Shell(s.use(sew.SewedShape())));
+    const solid = s.use(s.use(new oc.BRepBuilderAPI_MakeSolid(closed)).Solid());
+    oc.BRepLib.OrientClosedSolid(solid);
+    return solid;
+  }
+
+  /** Bryła ograniczona przedłużoną ścianą: prostopadłościan na płaszczyźnie, cały walec, a na życzenie stożek. Innych powierzchni nie przedłużamy. */
+  beyond(x: TopoDS_Shape, f: Feature, size: number, cones = false): { key: string; body: TopoDS_Shape } | null {
     const { k } = this;
     const { oc, s } = k;
     const surface = s.use(new oc.BRepAdaptor_Surface(s.use(oc.TopoDS.Face(x)), true));
     const flat = surface.GetType() === oc.GeomAbs_SurfaceType.GeomAbs_Plane;
     const ball = surface.GetType() === oc.GeomAbs_SurfaceType.GeomAbs_Sphere ? this.ballOf(surface) : null;
     if (ball) return { key: `s${[ball.c.x, ball.c.y, ball.c.z, ball.r].map((v) => Math.round((v / size) * 1e6)).join()}`, body: s.use(s.use(new oc.BRepPrimAPI_MakeSphere(k.point(ball.c.x, ball.c.y, ball.c.z), ball.r)).Shape()) };
+    const cone = cones && surface.GetType() === oc.GeomAbs_SurfaceType.GeomAbs_Cone ? this.coneOf(surface) : null;
+    if (cone) return { key: `k${[...[cone.at.x, cone.at.y, cone.at.z].map((v) => v / size), cone.dir.x, cone.dir.y, cone.dir.z].map((v) => Math.round(v * 1e6)).join()}`, body: this.funnel(x, cone.v + cone.way * size * 1e-3, cone.v + cone.way * size * 8) };
     const cylinder = flat ? null : this.roundOf(x, size * 1e-6);
     if (!flat && !cylinder) return null;
     const { o, d: n } = cylinder ?? this.planeOf(surface);

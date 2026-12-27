@@ -31,6 +31,10 @@ export type Job =
   | { op: 'union' | 'subtract' | 'intersect'; a: readonly Placed[]; b: readonly Placed[] }
   /** Zaokrąglenie albo faza. edges to krawędzie z kształtu bryły, size w jednostkach rysunku; wynik zostaje w układzie bryły. */
   | { op: 'fillet' | 'chamfer'; a: Placed; edges: readonly (readonly number[])[]; size: number }
+  /** Pochylenie ścian o kąt w radianach. Ściany mają numery z siatki kształtu; bez base kąt liczy się od spodu bryły w rysunku. */
+  | { op: 'draft'; a: Placed; faces: readonly number[]; angle: number; base?: number }
+  /** Numery ścian prostopadłych do podstawy, które da się pochylić razem. */
+  | { op: 'walls'; a: Placed; base?: number }
   /** Miejsca są w układzie rysunku; wynik zostaje w układzie bryły. */
   | { op: 'hole'; a: Placed; spec?: HoleSpec; spots: readonly HoleSpot[]; /** Numery otworów do zasypania. */ drop?: readonly number[] }
   | { op: 'cylinders'; a: Placed }
@@ -44,7 +48,7 @@ export type Job =
   | { op: 'stepOut'; a: readonly Placed[]; toMm: number }
   | { op: 'stepIn'; text: string; fromMm: number };
 
-export interface JobResult { shapes?: Shape[]; text?: string; projection?: Projection; cylinders?: Cylinder[]; features?: Feature[]; /** Miejsca kształtów z pliku STEP; ta sama część bywa w kilku. */ places?: { shape: number; m: Mat3D }[]; /** Bryły z pliku STEP, które są w nim uszkodzone: wczytane jako siatka i pominięte. */ damaged?: { meshed: number; skipped: number } }
+export interface JobResult { shapes?: Shape[]; text?: string; projection?: Projection; cylinders?: Cylinder[]; features?: Feature[]; faces?: number[]; /** Miejsca kształtów z pliku STEP; ta sama część bywa w kilku. */ places?: { shape: number; m: Mat3D }[]; /** Bryły z pliku STEP, które są w nim uszkodzone: wczytane jako siatka i pominięte. */ damaged?: { meshed: number; skipped: number } }
 
 /** Błąd zrozumiały dla użytkownika. */
 export class KernelError extends Error {}
