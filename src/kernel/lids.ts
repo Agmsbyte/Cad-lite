@@ -3,7 +3,7 @@ import { cross3, dot3 } from '../document/looks';
 import type { Shape } from '../document/types';
 import { insideLoops } from '../geometry/clip';
 import { type Curve, type Path, arcFrom3, distanceTo, flattenPath, pathCurves, seg, signedArea } from '../geometry/curves';
-import { type Mat3D, type Vec3, isSimilarity3, shift3 } from '../geometry/mat3d';
+import { type Vec3, isSimilarity3, shift3 } from '../geometry/mat3d';
 import { offsetPath } from '../geometry/offset';
 import { allRegions } from '../geometry/region';
 import { type Vec, dist } from '../geometry/vec';
@@ -16,7 +16,7 @@ const minus = (a: Vec3, b: Vec3): Vec3 => ({ x: a.x - b.x, y: a.y - b.y, z: a.z 
 const unit3 = (a: Vec3): Vec3 => { const l = Math.hypot(a.x, a.y, a.z); return { x: a.x / l, y: a.y / l, z: a.z / l }; };
 
 /** Obrys odsunięty na zewnątrz albo, przy ujemnej odległości, do środka. Może się rozpaść na części albo zniknąć. */
-function shifted(path: Path, by: number, crumb: number): Path[] {
+export function shifted(path: Path, by: number, crumb: number): Path[] {
   if (Math.abs(by) < 1e-12) return [path];
   // Obrys obiega w lewo, więc środek ma po lewej stronie.
   const left = signedArea(pathCurves(path)) > 0 ? -by : by;
@@ -32,6 +32,9 @@ export function fitted(at: (t: number) => Vec, t0: number, t1: number, tol: numb
   if (depth >= 7 || (depth > 0 || dist(a, b) > tol) && off <= tol) return [one];
   return [...fitted(at, t0, (t0 + t1) / 2, tol, depth + 1), ...fitted(at, (t0 + t1) / 2, t1, tol, depth + 1)];
 }
+
+/** Płaski brzeg dookoła otwarcia: jego obrys, otwarcie, punkt na płaszczyźnie i kierunek na zewnątrz. */
+export interface Rim { readonly outline: TopoDS_Shape; readonly opening: TopoDS_Shape; readonly o: Vec3; readonly n: Vec3; readonly tol: number }
 
 /**
  * Pokrywa otwarcia: płyta z obrysem brzegu i rant, który wchodzi do środka. Rant jest prosty, więc jego obrys bierze się z miejsca,
@@ -64,24 +67,16 @@ export class Lids {
     if (collides(k.moved(top, shift3(n.x * hair, n.y * hair, n.z * hair)))) throw new KernelError('Coś wystaje ponad brzeg otwarcia, na przykład słupek, i pokrywa by na nim nie usiadła');
     if (!(height > 0)) return k.solid(top);
 
-    // Wolne miejsce na głębokości, na której kończy się rant z luzem. Skorupa pamięta swoje wnętrze, więc słupki i żebra nie zmieniają jej obrysu.
     const deep = height + gap;
-    const floors = (column: TopoDS_Shape) => this.skins.add(column, h.sides(column)).filter((x) => x.edges.length > 0 && x.edges.every((e) => e.pts.every((p) => Math.abs(dot3(minus(p, rim.o), n) + deep) < rim.tol)));
-    const area = (x: Side) => this.skins.of(x).reduce((sum, t) => sum + t.size, 0);
-    const column = this.raised(rim.opening, n, -deep);
-    const { hollow } = a;
-    const room = floors(hollow && !hollow.fixed ? cut(column, h.solids(k.load(hollow.core)), 'BRepAlgoAPI_Common') : cut(column, [shape]));
-    if (!room.length) throw new KernelError('Rant jest wyższy niż wnętrze. Zmniejsz jego wysokość');
-    const outline = this.filled(this.wires(room.reduce((x, y) => (area(y) > area(x) ? y : x)).face).outer, rim.o, n);
+    const floors = (column: TopoDS_Shape) => this.floors(column, rim, deep);
+    const outline = this.room(a, shape, rim, deep);
+    if (!outline) throw new KernelError('Rant jest wyższy niż wnętrze. Zmniejsz jego wysokość');
     const whole = this.raised(outline, n, deep);
     const open = floors(cut(whole, [shape])).map((x) => this.raised(x.face, n, deep));
     if (!open.length) throw new KernelError('Rant jest wyższy niż wnętrze. Zmniejsz jego wysokość');
     // Rant powstaje na płaszczyźnie z odcinków i łuków, bo krzywych po odsunięciu elipsy silnik nie umie potem ciąć.
-    const u = unit3(cross3(Math.abs(n.z) < 0.9 ? { x: 0, y: 0, z: 1 } : { x: 1, y: 0, z: 0 }, n));
-    const w = cross3(n, u);
-    const flat = (p: Vec3) => { const d = minus(p, rim.o); return { x: dot3(d, u), y: dot3(d, w) }; };
-    const base: Mat3D = [u.x, u.y, u.z, w.x, w.y, w.z, n.x, n.y, n.z, rim.o.x - n.x * height, rim.o.y - n.y * height, rim.o.z - n.z * height];
-    const lifted = (outer: Path, holes: readonly Path[] = []) => this.raised(k.moved(k.face({ outer: { ...outer, closed: true }, holes: holes.map((x) => ({ ...x, closed: true as const })) }), base), n, height);
+    const { flat, prism } = this.plane(rim);
+    const lifted = (outer: Path, holes: readonly Path[] = []) => prism(outer, holes, height, 0);
     const around = this.path(outline, flat, n);
     // Słupki i żebra, które sięgają pod pokrywę, przerywają rant.
     const posts = h.solids(cut(whole, open)).filter((x) => k.volume(x) > k.volume(whole) * 1e-7).flatMap((x) => floors(x)).map((x) => this.path(x.face, flat, n));
@@ -107,10 +102,56 @@ export class Lids {
     return k.solid(lid);
   }
 
-  /** Płaski brzeg dookoła otwarcia: jego obrys, otwarcie i kierunek na zewnątrz. */
-  private rim(a: Placed, shape: TopoDS_Shape, sides: readonly Side[], face?: number): { outline: TopoDS_Shape; opening: TopoDS_Shape; o: Vec3; n: Vec3; tol: number } {
+  /** Układ na płaszczyźnie brzegu. prism to graniastosłup od głębokości deep do up nad brzegiem. */
+  plane(rim: Rim): { flat: (p: Vec3) => Vec; at: (p: Vec) => Vec3; prism: (outer: Path, holes: readonly Path[], deep: number, up: number) => TopoDS_Shape } {
+    const { k } = this.h;
+    const { o, n } = rim;
+    const u = unit3(cross3(Math.abs(n.z) < 0.9 ? { x: 0, y: 0, z: 1 } : { x: 1, y: 0, z: 0 }, n));
+    const w = cross3(n, u);
+    const face = (outer: Path, holes: readonly Path[]) => k.face({ outer: { ...outer, closed: true }, holes: holes.map((x) => ({ ...x, closed: true as const })) });
+    return {
+      flat: (p) => { const d = minus(p, o); return { x: dot3(d, u), y: dot3(d, w) }; },
+      at: (p) => ({ x: o.x + u.x * p.x + w.x * p.y, y: o.y + u.y * p.x + w.y * p.y, z: o.z + u.z * p.x + w.z * p.y }),
+      prism: (outer, holes, deep, up) => this.raised(k.moved(face(outer, holes), [u.x, u.y, u.z, w.x, w.y, w.z, n.x, n.y, n.z, o.x - n.x * deep, o.y - n.y * deep, o.z - n.z * deep]), n, deep + up),
+    };
+  }
+
+  /** Ściany kolumny, które leżą na głębokości deep pod brzegiem. */
+  private floors(column: TopoDS_Shape, { o, n, tol }: Rim, deep: number): Side[] {
+    return this.skins.add(column, this.h.sides(column)).filter((x) => x.edges.length > 0 && x.edges.every((e) => e.pts.every((p) => Math.abs(dot3(minus(p, o), n) + deep) < tol)));
+  }
+  /** Obrys wnętrza na głębokości deep; null, gdy jest tam już dno. Skorupa pamięta swoje wnętrze, więc słupki i żebra go nie zmieniają. */
+  room(a: Placed, shape: TopoDS_Shape, rim: Rim, deep: number): TopoDS_Shape | null {
     const { h } = this;
-    const tol = Math.max(h.k.detail(shape).size * 1e-6, 1e-7) * 10;
+    const column = this.raised(rim.opening, rim.n, -deep);
+    const { hollow } = a;
+    const area = (x: Side) => this.skins.of(x).reduce((sum, t) => sum + t.size, 0);
+    const free = this.floors(hollow && !hollow.fixed ? h.cut(column, h.solids(h.k.load(hollow.core)), 'BRepAlgoAPI_Common') : h.cut(column, [shape]), rim, deep);
+    return free.length ? this.filled(this.wires(free.reduce((x, y) => (area(y) > area(x) ? y : x)).face).outer, rim.o, rim.n) : null;
+  }
+
+  /** Wszystkie płaskie ściany z dziurą w środku, od największego otwarcia. */
+  rims(shape: TopoDS_Shape, sides: readonly Side[]): Rim[] {
+    const { h } = this;
+    const tol = this.tol(shape);
+    this.skins.add(shape, sides);
+    const size = (x: Rim) => h.k.surface(x.opening);
+    return sides.filter((x) => h.flatOf(x.face) && this.wires(x.face).inner.length).map((x) => this.rimOf(x, tol)).sort((x, y) => size(y) - size(x));
+  }
+  private tol(shape: TopoDS_Shape): number { return Math.max(this.h.k.detail(shape).size * 1e-6, 1e-7) * 10; }
+  private rimOf(x: Side, tol: number): Rim {
+    const { d, o } = this.h.flatOf(x.face)!;
+    const { outer, inner } = this.wires(x.face);
+    const n = dot3(d, this.skins.facing(x)) < 0 ? { x: -d.x, y: -d.y, z: -d.z } : d;
+    const holes = inner.map((w) => this.filled(w, o, n));
+    // W brzegu bywają też otwory na śruby; otwarcie to największa dziura.
+    return { outline: this.filled(outer, o, n), opening: holes.reduce((p, q) => (this.h.k.surface(q) > this.h.k.surface(p) ? q : p)), o, n, tol };
+  }
+
+  /** Brzeg wskazany albo jedyny, który skorupa pamięta. */
+  private rim(a: Placed, shape: TopoDS_Shape, sides: readonly Side[], face?: number): Rim {
+    const { h } = this;
+    const tol = this.tol(shape);
     let x: Side | undefined;
     if (face !== undefined) {
       x = sides[face];
@@ -124,14 +165,9 @@ export class Lids {
       if (!near.length) throw new KernelError('Brzeg otwarcia jest przerwany albo nie jest płaski, więc pokrywy nie da się na nim położyć');
       x = near.reduce((p, q) => (away(q) < away(p) ? q : p));
     }
-    const plane = h.flatOf(x.face);
-    if (!plane) throw new KernelError('Pokrywa kładzie się na płaskim brzegu, a wskazana ściana jest krzywa');
-    const { outer, inner } = this.wires(x.face);
-    const n = dot3(plane.d, this.skins.facing(x)) < 0 ? { x: -plane.d.x, y: -plane.d.y, z: -plane.d.z } : plane.d;
-    if (!inner.length) throw new KernelError(this.notched(x, sides, n) ? 'Brzeg otwarcia jest przerwany, więc pokrywy nie da się na nim położyć. Zrób pokrywę przed wycięciem' : 'Ta ściana nie ma otwarcia w środku. Wskaż płaski brzeg dookoła otwarcia');
-    const holes = inner.map((w) => this.filled(w, plane.o, n));
-    // W brzegu bywają też otwory na śruby; otwarcie to największa dziura.
-    return { outline: this.filled(outer, plane.o, n), opening: holes.reduce((p, q) => (h.k.surface(q) > h.k.surface(p) ? q : p)), o: plane.o, n, tol };
+    if (!h.flatOf(x.face)) throw new KernelError('Pokrywa kładzie się na płaskim brzegu, a wskazana ściana jest krzywa');
+    if (!this.wires(x.face).inner.length) throw new KernelError(this.notched(x, sides, this.skins.facing(x)) ? 'Brzeg otwarcia jest przerwany, więc pokrywy nie da się na nim położyć. Zrób pokrywę przed wycięciem' : 'Ta ściana nie ma otwarcia w środku. Wskaż płaski brzeg dookoła otwarcia');
+    return this.rimOf(x, tol);
   }
 
   /** Czy ściana bez dziury jest mimo to brzegiem naczynia? Wtedy zajmuje małą część swojego obrysu. */
@@ -144,7 +180,7 @@ export class Lids {
   }
 
   /** Zewnętrzny obrys płaskiej ściany z odcinków i łuków. */
-  private path(face: TopoDS_Shape, flat: (p: Vec3) => Vec, n: Vec3): Path {
+  path(face: TopoDS_Shape, flat: (p: Vec3) => Vec, n: Vec3): Path {
     const { k } = this.h;
     const { oc, s } = k;
     const size = k.detail(face).size;

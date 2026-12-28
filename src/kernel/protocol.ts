@@ -24,6 +24,12 @@ export interface Cylinder { readonly a: Vec3; readonly b: Vec3; readonly r: numb
 /** Pokrywa: grubość płyty, wysokość i grubość rantu oraz luz między rantem a ścianką, w jednostkach rysunku. height 0 = bez rantu. */
 export interface Lid { readonly plate: number; readonly height: number; readonly width: number; readonly gap: number }
 
+/**
+ * Skręcenie pokrywy, w jednostkach rysunku: średnica słupka, otwór z gwintem w słupku (głębokość wiercenia skraca się w płytkiej skorupie),
+ * wybieg wiertła za gwintem i otwór w pokrywie. count to liczba śrub po obwodzie; null stawia je w narożach.
+ */
+export interface Bolts { readonly post: number; readonly tap: HoleSpec; readonly run: number; readonly hole: HoleSpec; readonly count: number | null }
+
 export type Job =
   | { op: 'extrude'; profiles: readonly Profile[]; height: number }
   | { op: 'revolve'; profiles: readonly Profile[]; axis: readonly [Vec, Vec]; angle: number }
@@ -40,6 +46,8 @@ export type Job =
   | { op: 'shell'; a: Placed; faces: readonly number[]; t: number }
   /** Pokrywa otwarcia. face to numer płaskiego brzegu; bez niego brzeg znajduje się sam, gdy skorupa ma jedno otwarcie. */
   | ({ op: 'lid'; a: Placed; face?: number } & Lid)
+  /** Skręcenie skorupy (a) z pokrywą (b); wracają obie bryły. */
+  | ({ op: 'bolt'; a: Placed; b: Placed } & Bolts)
   /** Nowa grubość ścianek bryły, która pamięta swoje wnętrze. */
   | { op: 'reshell'; a: Placed; t: number }
   /** Numery ścian prostopadłych do podstawy, które da się pochylić razem. */

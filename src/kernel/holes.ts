@@ -275,7 +275,7 @@ export class Holes {
       // Otwory zasypuje się przed nadlewami, żeby nadlew zszedł w całości.
       const [bosses, voids] = [drop.filter(isBoss), drop.filter((id) => !isBoss(id))];
       const first = voids.length || !spec?.boss ? (voids.length || spec ? this.drill(a, spec?.boss ? undefined : spec, spec?.boss ? [] : spots, voids) : null) : null;
-      return this.bosses.raise(first ? { brep: first.brep!, m: a.m, ...(first.features && { features: first.features }) } : a, spec?.boss ? spec : undefined, spec?.boss ? spots : [], bosses);
+      return this.bosses.raise(first ? { brep: first.brep!, m: a.m, ...(first.features && { features: first.features }), ...(a.hollow && { hollow: a.hollow }) } : a, spec?.boss ? spec : undefined, spec?.boss ? spots : [], bosses);
     }
     const old = (id: number): Feature => { const f = known.find((x) => x.id === id && isVoid(x)); if (!f) throw new KernelError('Tego otworu nie ma już w bryle. Wskaż go jeszcze raz'); return f; };
     // Kształt zostaje w swoim układzie, więc przeliczamy do niego i miejsca, i wielkości.

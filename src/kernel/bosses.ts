@@ -55,7 +55,7 @@ export class Bosses {
         else throw new KernelError('Pod nadlewem jest otwór, którego nie da się przez niego przeprowadzić. Narysuj w obrysie okrąg nad otworem, żeby został odkryty');
       }
     }
-    gone.forEach((f, i) => { body = this.strip(body, f, known.filter((x) => isVoid(x) && !closed.includes(x)), known.filter((x) => x.kind === 'boss' && !gone.slice(0, i + 1).includes(x))); });
+    gone.forEach((f, i) => { body = this.strip(body, f, known.filter((x) => isVoid(x) && !closed.includes(x)), known.filter((x) => x.kind === 'boss' && !gone.slice(0, i + 1).includes(x)), a.hollow); });
 
     const seats = next.map(({ f, was, near }): { f: Feature; deep: number; merged: boolean } => (isRib(f) ? { ...this.ribs.seat(body, f, was ?? (near ? f : null), tol, known.filter((x) => !gone.includes(x))), merged: false } : this.seat(body, f, was ?? (near ? f : null), tol)));
     for (const { f } of seats) {
@@ -189,8 +189,11 @@ export class Bosses {
     return { f: { ...f, at: walk(top, inward, level) }, deep, merged: hits.some((w) => w && w[0] - level < -tol * 10) };
   }
 
-  /** Bryła bez nadlewu. Najpierw dokładnie, przez zdjęcie jego ścian, a przy brzegu ściany przez odcięcie tego, co wystaje. */
-  private strip(body: TopoDS_Shape, f: Feature, voids: readonly Feature[], others: readonly Feature[]): TopoDS_Shape {
+  /**
+   * Bryła bez nadlewu. Najpierw dokładnie, przez zdjęcie jego ścian, a przy brzegu ściany przez odcięcie tego, co wystaje.
+   * Słupek wtopiony w ścianki skorupy znika z jej wnętrza, które skorupa pamięta.
+   */
+  private strip(body: TopoDS_Shape, f: Feature, voids: readonly Feature[], others: readonly Feature[], hollow?: Placed['hollow']): TopoDS_Shape {
     const { h } = this;
     const { k } = h;
     if (isRib(f)) {
@@ -211,6 +214,14 @@ export class Bosses {
       return less > 0 && less <= most() && !h.pocketFaces(h.sides(out), f, tol).length;
     };
     if (mine.length) {
+      // Wnętrze zapamiętane przez skorupę mówi dokładnie, co było puste, więc ma pierwszeństwo przed odtwarzaniem ścian.
+      if (f.merged && hollow && !hollow.fixed) {
+        const own = h.solids(h.cut(h.pocketTool(f, -low + tol * 10, f.depth!), h.solids(k.load(hollow.core)), 'BRepAlgoAPI_Common'));
+        const beside = others.filter((x) => !isRib(x)).map((x) => h.pocketTool(x, 0, x.depth!));
+        const cut = own.length ? h.cut(body, beside.length ? own.flatMap((x) => h.solids(h.cut(x, beside))) : own) : null;
+        const out = cut && k.unified(cut);
+        if (fine(out)) return out;
+      }
       const clean = h.unwrap(body, mine, { patch: true });
       if (fine(clean)) return clean;
       // W nadlewie zlanym z sąsiednim materiałem nie wiadomo, co do kogo należy.

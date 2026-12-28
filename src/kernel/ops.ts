@@ -5,6 +5,7 @@ import { joinStrips } from '../document/steps';
 import { type Frame, cross3, dot3, project, unproject } from '../document/looks';
 import { joinFeatures, moveFeature, crosses, withIds } from '../document/features';
 import { acrossOf } from '../document/pocket';
+import { BoltedLids } from './bolts';
 import { Lids } from './lids';
 import { Shells } from './shells';
 import { Tilts } from './tilts';
@@ -89,6 +90,7 @@ export class Runner {
       case 'fillet': case 'chamfer': return { shapes: [this.shells.kept(job.a, this.soften(job.op, job.a, job.edges, job.size), job.edges)] };
       case 'draft': { const shape = new Tilts(this.holes).tilt(job.a, job.faces, job.angle, job.base); return { shapes: [job.a.hollow ? { ...shape, hollow: { t: job.a.hollow.t, fixed: job.a.hollow.fixed ?? 'draft' } } : shape] }; }
       case 'shell': return this.thin(job.a, () => this.shells.hollow(job.a, job.faces, job.t));
+      case 'bolt': return { shapes: new BoltedLids(this.holes, this.shells, new Lids(this.holes, this.shells)).join(job.a, job.b, job) };
       case 'lid': return { shapes: [new Lids(this.holes, this.shells).cover(job.a, job, job.face)] };
       case 'reshell': return this.thin(job.a, () => this.shells.changed(job.a, job.t));
       case 'walls': return { faces: new Tilts(this.holes).walls(job.a, job.base) };
@@ -166,11 +168,12 @@ export class Runner {
   }
 
   /** Suma, różnica albo część wspólna. */
-  combined(kind: Boolean3D, args: readonly TopoDS_Shape[], tools: readonly TopoDS_Shape[], failure: string): TopoDS_Shape {
+  combined(kind: Boolean3D, args: readonly TopoDS_Shape[], tools: readonly TopoDS_Shape[], failure: string, fuzz = 0): TopoDS_Shape {
     const { oc, s } = this;
     const x = s.use(new oc[`BRepAlgoAPI_${kind}`]());
     x.SetArguments(this.list(args));
     x.SetTools(this.list(tools));
+    if (fuzz) x.SetFuzzyValue(fuzz);
     x.Build(this.progress());
     if (!x.IsDone()) throw new KernelError(failure);
     return s.use(x.Shape());
