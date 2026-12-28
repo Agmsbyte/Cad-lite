@@ -767,6 +767,13 @@ export class Holes {
     return { ...wall, body: this.funnel(x, v - size * 2, v + size * 2) };
   }
 
+  /** Punkt i kierunek prostopadły płaskiej ściany; null, gdy jest krzywa. */
+  flatOf(x: TopoDS_Shape): { o: Vec3; d: Vec3 } | null {
+    const { oc, s } = this.k;
+    const f = s.use(new oc.BRepAdaptor_Surface(s.use(oc.TopoDS.Face(x)), true));
+    return f.GetType() === oc.GeomAbs_SurfaceType.GeomAbs_Plane ? this.planeOf(f) : null;
+  }
+
   /** Wierzchołek, kierunek i połowa kąta ściany stożkowej; null dla każdej innej. */
   funnelOf(x: TopoDS_Shape): { at: Vec3; dir: Vec3; half: number } | null {
     const { oc, s } = this.k;

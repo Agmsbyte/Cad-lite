@@ -5,6 +5,7 @@ import { joinStrips } from '../document/steps';
 import { type Frame, cross3, dot3, project, unproject } from '../document/looks';
 import { joinFeatures, moveFeature, crosses, withIds } from '../document/features';
 import { acrossOf } from '../document/pocket';
+import { Lids } from './lids';
 import { Shells } from './shells';
 import { Tilts } from './tilts';
 import type { Feature, Half, HalfLine, Projection, Shape } from '../document/types';
@@ -88,6 +89,7 @@ export class Runner {
       case 'fillet': case 'chamfer': return { shapes: [this.shells.kept(job.a, this.soften(job.op, job.a, job.edges, job.size), job.edges)] };
       case 'draft': { const shape = new Tilts(this.holes).tilt(job.a, job.faces, job.angle, job.base); return { shapes: [job.a.hollow ? { ...shape, hollow: { t: job.a.hollow.t, fixed: job.a.hollow.fixed ?? 'draft' } } : shape] }; }
       case 'shell': return { shapes: [this.shells.hollow(job.a, job.faces, job.t)] };
+      case 'lid': return { shapes: [new Lids(this.holes, this.shells).cover(job.a, job, job.face)] };
       case 'reshell': return { shapes: [this.shells.changed(job.a, job.t)] };
       case 'walls': return { faces: new Tilts(this.holes).walls(job.a, job.base) };
       case 'hole': return { shapes: [this.shells.kept(job.a, this.holes.drill(job.a, job.spec, job.spots, job.drop))] };
@@ -340,6 +342,11 @@ export class Runner {
   }
   /** Osobna kopia bryły. Nieudane scalanie ścian zmienia bryłę, którą dostało. */
   copied(shape: TopoDS_Shape): TopoDS_Shape { return this.s.use(this.s.use(new this.oc.BRepBuilderAPI_Transform(shape, this.s.use(new this.oc.gp_Trsf()), true, false)).Shape()); }
+  surface(shape: TopoDS_Shape): number {
+    const g = this.s.use(new this.oc.GProp_GProps());
+    this.oc.BRepGProp.SurfaceProperties(shape, g, false, false);
+    return g.Mass();
+  }
   volume(shape: TopoDS_Shape): number {
     const g = this.s.use(new this.oc.GProp_GProps());
     this.oc.BRepGProp.VolumeProperties(shape, g, false, false, false);
@@ -744,7 +751,7 @@ export class Runner {
   }
 
   /** Krawędź na płaszczyźnie o normalnej n: odcinek i łuk zostają dokładne, inne krzywe stają się łamaną. */
-  private curveOf(edge: TopoDS_Shape, flat: (p: Vec3) => Vec, n: Vec3, rounds: readonly Round[] = []): Curve[] {
+  curveOf(edge: TopoDS_Shape, flat: (p: Vec3) => Vec, n: Vec3, rounds: readonly Round[] = []): Curve[] {
     const { oc, s } = this;
     const c = s.use(new oc.BRepAdaptor_Curve(s.use(oc.TopoDS.Edge(edge))));
     const [t0, t1] = [c.FirstParameter(), c.LastParameter()];

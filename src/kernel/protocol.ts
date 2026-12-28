@@ -21,6 +21,9 @@ export interface HoleSpot { readonly p: Vec3; readonly dir: Vec3; readonly id?: 
 /** Walec w układzie bryły: końce na osi, promień i czy to otwór. */
 export interface Cylinder { readonly a: Vec3; readonly b: Vec3; readonly r: number; readonly inner: boolean }
 
+/** Pokrywa: grubość płyty, wysokość i grubość rantu oraz luz między rantem a ścianką, w jednostkach rysunku. height 0 = bez rantu. */
+export interface Lid { readonly plate: number; readonly height: number; readonly width: number; readonly gap: number }
+
 export type Job =
   | { op: 'extrude'; profiles: readonly Profile[]; height: number }
   | { op: 'revolve'; profiles: readonly Profile[]; axis: readonly [Vec, Vec]; angle: number }
@@ -35,6 +38,8 @@ export type Job =
   | { op: 'draft'; a: Placed; faces: readonly number[]; angle: number; base?: number }
   /** Wydrążenie do ścianek grubości t. faces to numery ścian, które mają zostać otwarte. */
   | { op: 'shell'; a: Placed; faces: readonly number[]; t: number }
+  /** Pokrywa otwarcia. face to numer płaskiego brzegu; bez niego brzeg znajduje się sam, gdy skorupa ma jedno otwarcie. */
+  | ({ op: 'lid'; a: Placed; face?: number } & Lid)
   /** Nowa grubość ścianek bryły, która pamięta swoje wnętrze. */
   | { op: 'reshell'; a: Placed; t: number }
   /** Numery ścian prostopadłych do podstawy, które da się pochylić razem. */

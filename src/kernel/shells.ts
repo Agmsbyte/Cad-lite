@@ -213,7 +213,7 @@ export class Shells {
   }
 
   /** Bryła ze scalonymi ścianami, a gdy silnik nie umie ich scalić, taka, jaka była. */
-  private tidied(raw: TopoDS_Shape): TopoDS_Shape {
+  tidied(raw: TopoDS_Shape): TopoDS_Shape {
     const { k } = this.h;
     try { const out = k.unified(k.copied(raw)); return k.isValid(out) ? out : raw; } catch { return raw; }
   }

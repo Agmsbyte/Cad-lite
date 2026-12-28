@@ -1,4 +1,4 @@
-import type { Hollow, SolidEnt } from './types';
+import type { Hollow, Shape, SolidEnt } from './types';
 
 /** Dlaczego grubości skorupy nie da się już zmienić. */
 export const WHY_FIXED: Readonly<Record<NonNullable<Hollow['fixed']>, string>> = {
@@ -8,3 +8,5 @@ export const WHY_FIXED: Readonly<Record<NonNullable<Hollow['fixed']>, string>> =
 
 /** Grubość ścianek w jednostkach rysunku; null, gdy bryła nie jest skorupą. */
 export const thicknessOf = (e: SolidEnt): number | null => (e.shape.hollow ? e.shape.hollow.t * Math.hypot(e.m[0], e.m[1], e.m[2]) : null);
+/** Ile otwartych ścian pamięta skorupa. */
+export const gatesOf = (s: Shape): number => (s.hollow && !s.hollow.fixed ? s.hollow.gates.length : 0);

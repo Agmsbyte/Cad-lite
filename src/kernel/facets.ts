@@ -39,6 +39,8 @@ export class Skins {
     return sides;
   }
   of(x: Side): Triangle[] { return this.known.get(x)!; }
+  /** Kierunek na zewnątrz w środku największego trójkąta. */
+  facing(x: Side): Vec3 { const { p, size } = this.main(x); const n = cross3(minus(p[1], p[0]), minus(p[2], p[0])); return { x: n.x / size, y: n.y / size, z: n.z / size }; }
   /** Największy trójkąt ściany; jego środek leży na niej na pewno. */
   main(x: Side): Triangle { return this.of(x).reduce((best, t) => (t.size > best.size ? t : best)); }
 

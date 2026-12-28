@@ -1,0 +1,187 @@
+import type { TopoDS_Shape } from 'replicad-opencascadejs';
+import { cross3, dot3 } from '../document/looks';
+import type { Shape } from '../document/types';
+import { insideLoops } from '../geometry/clip';
+import { type Curve, type Path, arcFrom3, distanceTo, flattenPath, pathCurves, seg, signedArea } from '../geometry/curves';
+import { type Mat3D, type Vec3, isSimilarity3, shift3 } from '../geometry/mat3d';
+import { offsetPath } from '../geometry/offset';
+import { allRegions } from '../geometry/region';
+import { type Vec, dist } from '../geometry/vec';
+import { Skins, awayFrom } from './facets';
+import type { Holes, Side } from './holes';
+import { KernelError, type Lid, type Placed } from './protocol';
+import type { Shells } from './shells';
+
+const minus = (a: Vec3, b: Vec3): Vec3 => ({ x: a.x - b.x, y: a.y - b.y, z: a.z - b.z });
+const unit3 = (a: Vec3): Vec3 => { const l = Math.hypot(a.x, a.y, a.z); return { x: a.x / l, y: a.y / l, z: a.z / l }; };
+
+/** Obrys odsunięty na zewnątrz albo, przy ujemnej odległości, do środka. Może się rozpaść na części albo zniknąć. */
+function shifted(path: Path, by: number, crumb: number): Path[] {
+  if (Math.abs(by) < 1e-12) return [path];
+  // Obrys obiega w lewo, więc środek ma po lewej stronie.
+  const left = signedArea(pathCurves(path)) > 0 ? -by : by;
+  // Tam, gdzie łuk zastępujący krzywą nie jest idealnie styczny do boku, zostają okruchy krótsze niż włos.
+  return offsetPath(path, left).filter((x) => x.closed).map((x) => ({ ...x, pts: x.pts.filter((p, i) => dist(p, x.pts[(i + 1) % x.pts.length]!) > crumb) })).filter((x) => x.pts.length > 1);
+}
+
+/** Krzywa zastąpiona łukami, które odbiegają od niej najwyżej o tol. */
+export function fitted(at: (t: number) => Vec, t0: number, t1: number, tol: number, depth = 0): Curve[] {
+  const [a, m, b] = [at(t0), at((t0 + t1) / 2), at(t1)];
+  const one = arcFrom3(a, m, b) ?? seg(a, b);
+  const off = Math.max(...[0.125, 0.25, 0.375, 0.625, 0.75, 0.875].map((q) => distanceTo(one, at(t0 + (t1 - t0) * q))));
+  if (depth >= 7 || (depth > 0 || dist(a, b) > tol) && off <= tol) return [one];
+  return [...fitted(at, t0, (t0 + t1) / 2, tol, depth + 1), ...fitted(at, (t0 + t1) / 2, t1, tol, depth + 1)];
+}
+
+/**
+ * Pokrywa otwarcia: płyta z obrysem brzegu i rant, który wchodzi do środka. Rant jest prosty, więc jego obrys bierze się z miejsca,
+ * w którym się kończy: tam widać i pochylone ścianki, i słupki, które sięgają pod pokrywę.
+ */
+export class Lids {
+  private readonly skins: Skins;
+  constructor(private readonly h: Holes, private readonly shells: Shells) { this.skins = new Skins(h.k); }
+
+  cover(a: Placed, spec: Lid, face?: number): Shape {
+    const { h } = this;
+    const { k } = h;
+    if (!isSimilarity3(a.m)) throw new KernelError('Ta bryła jest rozciągnięta nierówno i nie nadaje się do tej operacji');
+    if (!(spec.plate > 1e-9)) throw new KernelError('Grubość płyty musi być większa od zera');
+    if (!(spec.height >= 0) || (spec.height > 0 && !(spec.width > 1e-9))) throw new KernelError('Grubość rantu musi być większa od zera');
+    if (!(spec.gap >= 0)) throw new KernelError('Luz nie może być ujemny');
+    const scale = Math.hypot(a.m[0], a.m[1], a.m[2]);
+    const [plate, height, width, gap] = [spec.plate / scale, spec.height / scale, spec.width / scale, spec.gap / scale];
+    const shape = k.load(a.brep);
+    const sides = this.skins.add(shape, h.sides(shape));
+    const rim = this.rim(a, shape, sides, face);
+    const { n } = rim;
+    const top = this.raised(rim.outline, n, plate);
+    const cut = (x: TopoDS_Shape, tools: readonly TopoDS_Shape[], kind?: 'BRepAlgoAPI_Common' | 'BRepAlgoAPI_Fuse') => {
+      try { return h.cut(x, tools, kind); } catch (e) { throw e instanceof KernelError ? new KernelError('Nie udało się zrobić pokrywy tego otwarcia. Zmień wymiary rantu albo zrób samą płytę') : e; }
+    };
+    // Ściany, które leżą dokładnie jedna na drugiej, mylą silnik, więc kolizji szuka się o włos dalej.
+    const hair = rim.tol * 10;
+    const collides = (x: TopoDS_Shape) => { const both = cut(x, [shape], 'BRepAlgoAPI_Common'); return h.solids(both).length > 0 && k.volume(both) > k.volume(x) * 1e-6; };
+    if (collides(k.moved(top, shift3(n.x * hair, n.y * hair, n.z * hair)))) throw new KernelError('Coś wystaje ponad brzeg otwarcia, na przykład słupek, i pokrywa by na nim nie usiadła');
+    if (!(height > 0)) return k.solid(top);
+
+    // Wolne miejsce na głębokości, na której kończy się rant z luzem. Skorupa pamięta swoje wnętrze, więc słupki i żebra nie zmieniają jej obrysu.
+    const deep = height + gap;
+    const floors = (column: TopoDS_Shape) => this.skins.add(column, h.sides(column)).filter((x) => x.edges.length > 0 && x.edges.every((e) => e.pts.every((p) => Math.abs(dot3(minus(p, rim.o), n) + deep) < rim.tol)));
+    const area = (x: Side) => this.skins.of(x).reduce((sum, t) => sum + t.size, 0);
+    const column = this.raised(rim.opening, n, -deep);
+    const { hollow } = a;
+    const room = floors(hollow && !hollow.fixed ? cut(column, h.solids(k.load(hollow.core)), 'BRepAlgoAPI_Common') : cut(column, [shape]));
+    if (!room.length) throw new KernelError('Rant jest wyższy niż wnętrze. Zmniejsz jego wysokość');
+    const outline = this.filled(this.wires(room.reduce((x, y) => (area(y) > area(x) ? y : x)).face).outer, rim.o, n);
+    const whole = this.raised(outline, n, deep);
+    const open = floors(cut(whole, [shape])).map((x) => this.raised(x.face, n, deep));
+    if (!open.length) throw new KernelError('Rant jest wyższy niż wnętrze. Zmniejsz jego wysokość');
+    // Rant powstaje na płaszczyźnie z odcinków i łuków, bo krzywych po odsunięciu elipsy silnik nie umie potem ciąć.
+    const u = unit3(cross3(Math.abs(n.z) < 0.9 ? { x: 0, y: 0, z: 1 } : { x: 1, y: 0, z: 0 }, n));
+    const w = cross3(n, u);
+    const flat = (p: Vec3) => { const d = minus(p, rim.o); return { x: dot3(d, u), y: dot3(d, w) }; };
+    const base: Mat3D = [u.x, u.y, u.z, w.x, w.y, w.z, n.x, n.y, n.z, rim.o.x - n.x * height, rim.o.y - n.y * height, rim.o.z - n.z * height];
+    const lifted = (outer: Path, holes: readonly Path[] = []) => this.raised(k.moved(k.face({ outer: { ...outer, closed: true }, holes: holes.map((x) => ({ ...x, closed: true as const })) }), base), n, height);
+    const around = this.path(outline, flat, n);
+    // Słupki i żebra, które sięgają pod pokrywę, przerywają rant.
+    const posts = h.solids(cut(whole, open)).filter((x) => k.volume(x) > k.volume(whole) * 1e-7).flatMap((x) => floors(x)).map((x) => this.path(x.face, flat, n));
+    const thick = 'Rant z tym luzem jest za gruby dla tego otwarcia. Zmniejsz jego grubość albo luz';
+    const ringAt = (away: number): TopoDS_Shape => {
+      const [out, inside] = [shifted(around, -away, hair), shifted(around, -gap - width, hair)];
+      if (!out.length || !inside.length) throw new KernelError(thick);
+      let frames: TopoDS_Shape[];
+      try {
+        frames = out.map((x) => { const loop = flattenPath(x, width / 50); return lifted(x, inside.filter((y) => insideLoops(y.pts[0]!, [loop]))); });
+      } catch (e) { throw e instanceof KernelError ? new KernelError(thick) : e; }
+      const frame = frames.length === 1 ? frames[0]! : k.compound(frames);
+      const ring = posts.length ? cut(frame, posts.flatMap((x) => shifted(x, away, hair)).map((x) => lifted(x))) : frame;
+      if (!h.solids(ring).length || !k.isValid(ring) || k.volume(ring) > k.volume(frame) * (1 + 1e-9)) throw new KernelError('Nie udało się zrobić rantu tego otwarcia. Zmień jego wymiary albo zrób samą płytę');
+      return ring;
+    };
+    const ring = ringAt(gap);
+    // Rant jest prosty, a wnętrze może mieć coś, co wystaje tylko w połowie jego wysokości.
+    if (collides(gap < hair ? ringAt(hair) : ring)) throw new KernelError('Rant zahaczałby o coś w środku. Zmniejsz jego wysokość albo zwiększ luz');
+    const raw = cut(top, h.solids(ring), 'BRepAlgoAPI_Fuse');
+    const lid = this.shells.tidied(raw);
+    if (!k.isValid(lid) || h.solids(lid).length !== 1) throw new KernelError('Nie udało się zrobić pokrywy tego otwarcia. Zmień wymiary rantu albo zrób samą płytę');
+    return k.solid(lid);
+  }
+
+  /** Płaski brzeg dookoła otwarcia: jego obrys, otwarcie i kierunek na zewnątrz. */
+  private rim(a: Placed, shape: TopoDS_Shape, sides: readonly Side[], face?: number): { outline: TopoDS_Shape; opening: TopoDS_Shape; o: Vec3; n: Vec3; tol: number } {
+    const { h } = this;
+    const tol = Math.max(h.k.detail(shape).size * 1e-6, 1e-7) * 10;
+    let x: Side | undefined;
+    if (face !== undefined) {
+      x = sides[face];
+      if (!x) throw new KernelError('Nie znaleziono wskazanej ściany. Wskaż ją jeszcze raz');
+    } else {
+      const gates = a.hollow && !a.hollow.fixed ? a.hollow.gates : [];
+      if (gates.length !== 1) throw new KernelError(gates.length ? 'Ta skorupa ma kilka otwarć. Wskaż brzeg tego, które ma dostać pokrywę' : 'Wskaż w widoku 3D płaski brzeg dookoła otwarcia');
+      const g = gates[0]!;
+      const away = (y: Side) => this.skins.of(y).reduce((d, t) => Math.min(d, awayFrom(g, t)), Infinity);
+      const near = sides.filter((y) => { const p = h.flatOf(y.face); return !!p && Math.abs(dot3(minus(g, p.o), p.d)) < tol * 10 && this.wires(y.face).inner.length > 0; });
+      if (!near.length) throw new KernelError('Brzeg otwarcia jest przerwany albo nie jest płaski, więc pokrywy nie da się na nim położyć');
+      x = near.reduce((p, q) => (away(q) < away(p) ? q : p));
+    }
+    const plane = h.flatOf(x.face);
+    if (!plane) throw new KernelError('Pokrywa kładzie się na płaskim brzegu, a wskazana ściana jest krzywa');
+    const { outer, inner } = this.wires(x.face);
+    const n = dot3(plane.d, this.skins.facing(x)) < 0 ? { x: -plane.d.x, y: -plane.d.y, z: -plane.d.z } : plane.d;
+    if (!inner.length) throw new KernelError(this.notched(x, sides, n) ? 'Brzeg otwarcia jest przerwany, więc pokrywy nie da się na nim położyć. Zrób pokrywę przed wycięciem' : 'Ta ściana nie ma otwarcia w środku. Wskaż płaski brzeg dookoła otwarcia');
+    const holes = inner.map((w) => this.filled(w, plane.o, n));
+    // W brzegu bywają też otwory na śruby; otwarcie to największa dziura.
+    return { outline: this.filled(outer, plane.o, n), opening: holes.reduce((p, q) => (h.k.surface(q) > h.k.surface(p) ? q : p)), o: plane.o, n, tol };
+  }
+
+  /** Czy ściana bez dziury jest mimo to brzegiem naczynia? Wtedy zajmuje małą część swojego obrysu. */
+  private notched(x: Side, sides: readonly Side[], n: Vec3): boolean {
+    const pts = x.edges.flatMap((e) => e.pts);
+    const low = sides.flatMap((y) => y.edges.flatMap((e) => e.pts)).some((p) => dot3(minus(p, pts[0]!), n) < -1e-6);
+    const [u, w] = Math.abs(n.z) > 0.9 ? [{ x: 1, y: 0, z: 0 }, { x: 0, y: 1, z: 0 }] : [{ x: -n.y, y: n.x, z: 0 }, { x: 0, y: 0, z: 1 }];
+    const span = (d: Vec3) => { const l = pts.map((p) => dot3(p, d)); return Math.max(...l) - Math.min(...l); };
+    return low && this.h.k.surface(x.face) < span(u) * span(w) * 0.5;
+  }
+
+  /** Zewnętrzny obrys płaskiej ściany z odcinków i łuków. */
+  private path(face: TopoDS_Shape, flat: (p: Vec3) => Vec, n: Vec3): Path {
+    const { k } = this.h;
+    const { oc, s } = k;
+    const size = k.detail(face).size;
+    const curves = [...k.each(this.wires(face).outer, 'EDGE')].flatMap((e): Curve[] => {
+      const c = s.use(new oc.BRepAdaptor_Curve(s.use(oc.TopoDS.Edge(e))));
+      if (c.GetType() === oc.GeomAbs_CurveType.GeomAbs_Line || c.GetType() === oc.GeomAbs_CurveType.GeomAbs_Circle) return k.curveOf(e, flat, n);
+      const at = (t: number): Vec => { const p = s.use(c.Value(t)); return flat({ x: p.X(), y: p.Y(), z: p.Z() }); };
+      return fitted(at, c.FirstParameter(), c.LastParameter(), size * 1e-5);
+    });
+    const area = (x: Path) => Math.abs(signedArea(pathCurves(x)));
+    const regions = allRegions(curves);
+    if (!regions.length) throw new KernelError('Obrysu tego otwarcia nie da się zamknąć');
+    return regions.map((x) => x.outer).reduce((x, y) => (area(y) > area(x) ? y : x));
+  }
+
+  private wires(face: TopoDS_Shape): { outer: TopoDS_Shape; inner: TopoDS_Shape[] } {
+    const { oc, s } = this.h.k;
+    const outer = s.use(oc.BRepTools.OuterWire(s.use(oc.TopoDS.Face(face))));
+    return { outer, inner: [...this.h.k.each(face, 'WIRE')].filter((w) => !w.IsSame(outer)) };
+  }
+  /** Płaska ściana wypełniająca pętlę. */
+  private filled(wire: TopoDS_Shape, o: Vec3, n: Vec3): TopoDS_Shape {
+    const { k } = this.h;
+    const { oc, s } = k;
+    const p = s.use(new oc.BRepBuilderAPI_MakeWire());
+    for (const e of k.each(wire, 'EDGE')) p.Add(s.use(oc.TopoDS.Edge(e)));
+    const at = [...k.each(wire, 'EDGE')].map((e) => this.h.sample(s.use(oc.TopoDS.Edge(e)))[0]!)[0]!;
+    const depth = dot3(minus(at, o), n);
+    const plane = s.use(new oc.gp_Pln(k.point(o.x + n.x * depth, o.y + n.y * depth, o.z + n.z * depth), s.use(new oc.gp_Dir(n.x, n.y, n.z))));
+    const make = s.use(new oc.BRepBuilderAPI_MakeFace(plane, s.use(p.Wire()), true));
+    if (!make.IsDone()) throw new KernelError('Obrysu tego otwarcia nie da się zamknąć');
+    return s.use(make.Face());
+  }
+  private raised(face: TopoDS_Shape, n: Vec3, by: number): TopoDS_Shape {
+    const { oc, s } = this.h.k;
+    const solid = s.use(oc.TopoDS.Solid(s.use(s.use(new oc.BRepPrimAPI_MakePrism(face, s.use(new oc.gp_Vec(n.x * by, n.y * by, n.z * by)))).Shape())));
+    oc.BRepLib.OrientClosedSolid(solid);
+    return solid;
+  }
+}
