@@ -94,7 +94,7 @@ describe('POKRYWA', () => {
   });
   it('przy kilku skorupach pyta o brzeg w widoku 3D', async () => {
     doc.transact('b', (tx) => { tx.add({ type: 'solid', shape: hollow(box(40, 40, 30)), m: shift3(200, 0, 0) }); }); holdLid(PLAN); await type('POKRYWA'); expect(shown).toContain('space-open'); expect(cad.ask?.kind).toBe('face'); const e = solids()[1]!; cad.answer({ t: 'face', e, i: flat(e.shape, 'z', 0)[0]! }); await type(); expect(log.at(-1)).toMatch(/nie ma otwarcia/); expect(cad.ask?.kind).toBe('face'); cad.answer({ t: 'face', e, i: flat(e.shape, 'z', 30)[0]! }); await type(); expect(solids()).toHaveLength(3); expect(solids()[2]!.m).toEqual(e.m); expect(cad.active).toBeNull();
-    sel.replace([e.id]); holdLid(PLAN); await type('POKRYWA'); expect(solids()).toHaveLength(4);
+    sel.replace([e.id]); holdLid({ ...PLAN, plate: 4 }); await type('POKRYWA'); expect(solids()).toHaveLength(3); expect(solids()[2]!.shape.cover!.plate).toBeCloseTo(4, 9);
   });
   it('okno sprawdza wymiary', () => {
     expect(lidFrom(LID)).toEqual({ plate: 3, height: 5, width: 2, gap: 0.2 }); expect(lidFrom({ ...LID, plate: '0' })).toMatchObject({ at: 'plate' }); expect(lidFrom({ ...LID, height: '-1' })).toMatchObject({ at: 'height' }); expect(lidFrom({ ...LID, height: '0', width: '' })).toEqual({ plate: 3, height: 0, width: 0, gap: 0 }); expect(lidFrom({ ...LID, width: '0' })).toMatchObject({ at: 'width' }); expect(lidFrom({ ...LID, gap: 'x' })).toMatchObject({ at: 'gap' }); expect(lidFrom({ ...LID, gap: '0,15' })).toMatchObject({ gap: 0.15 });

@@ -33,6 +33,11 @@ const BOX = 80 * 50 * 30; const open = (t: number) => BOX - (80 - 2 * t) * (50 -
 const rounded = (w: number, d: number, r: number) => w * d - (4 - Math.PI) * r * r;
 
 describe('zmiana grubości skorupy', () => {
+it('słupek równy z brzegiem zostaje równy z brzegiem, a niższy zachowuje wysokość', () => {
+    const b = one({ op: 'box', w: 80, d: 50, h: 30 }); const top = Array.from({ length: faceCount(b) }, (_, i) => i).filter((i) => faceTriangles(b, i).flat().every((p) => Math.abs(p.z - 30) < 1e-6)); const s = one({ op: 'shell', a: at(b), faces: top, t: 3 });
+    const post = (a: Shape, x: number, depth: number) => one({ op: 'hole', a: at(a), spec: { boss: true, d: 8, depth, slot: { length: 8, r: 0, loops: [{ closed: true, pts: [{ x: -4, y: 0, bulge: 1 }, { x: 4, y: 0, bulge: 1 }] }] } }, spots: [{ p: { x, y: 25, z: 99 }, dir: { x: 0, y: 0, z: 1 }, u: { x: 1, y: 0, z: 0 } }] });
+    const a = post(post(s, 20, 27), 60, 12); for (const t of [5, 2]) { const r = one({ op: 'reshell', a: at(a), t }); expect(Math.max(...r.pos.filter((_, i) => i % 3 === 2))).toBeCloseTo(30, 6); expect(r.features!.filter((f) => f.kind === 'boss').map((f) => f.depth!)).toEqual([expect.closeTo(30 - t, 6), expect.closeTo(12, 6)]); }
+  }, 20000);
   it('cieńsza, grubsza i z powrotem, także na powiększonej bryle', () => {
     const s = hollow(box(80, 50, 30), 3); expect(s.hollow).toMatchObject({ t: 3 }); let q = s; for (const t of [2, 5, 1, 3]) { q = again(q, t); expect(q.volume!).toBeCloseTo(open(t), 3); expect(faceCount(q)).toBe(11); expect(q.hollow!.t).toBeCloseTo(t, 9); }
     const big: Mat3D = [0, 2, 0, -2, 0, 0, 0, 0, 2, 10, 20, 30]; expect(again(s, 4, big).volume!).toBeCloseTo(open(2), 3);

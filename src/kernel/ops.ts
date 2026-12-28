@@ -7,6 +7,7 @@ import { joinFeatures, moveFeature, crosses, withIds } from '../document/feature
 import { acrossOf } from '../document/pocket';
 import { BoltedLids } from './bolts';
 import { Lids } from './lids';
+import { Refits } from './refits';
 import { Shells } from './shells';
 import { Tilts } from './tilts';
 import type { Feature, Half, HalfLine, Projection, Shape } from '../document/types';
@@ -92,6 +93,7 @@ export class Runner {
       case 'shell': return this.thin(job.a, () => this.shells.hollow(job.a, job.faces, job.t));
       case 'bolt': return { shapes: new BoltedLids(this.holes, this.shells, new Lids(this.holes, this.shells)).join(job.a, job.b, job) };
       case 'lid': return { shapes: [new Lids(this.holes, this.shells).cover(job.a, job, job.face)] };
+      case 'refit': return new Refits(this.holes, this.shells).refit(job);
       case 'reshell': return this.thin(job.a, () => this.shells.changed(job.a, job.t));
       case 'walls': return { faces: new Tilts(this.holes).walls(job.a, job.base) };
       case 'hole': return { shapes: [this.shells.kept(job.a, this.holes.drill(job.a, job.spec, job.spots, job.drop))] };
@@ -353,6 +355,13 @@ export class Runner {
     return { shapes: [shape], ...(least !== null && { least: least * Math.hypot(a.m[0], a.m[1], a.m[2]) }) };
   }
 
+  /** Środek ciężkości powierzchni. */
+  centre(shape: TopoDS_Shape): Vec3 {
+    const g = this.s.use(new this.oc.GProp_GProps());
+    this.oc.BRepGProp.SurfaceProperties(shape, g, false, false);
+    const p = this.s.use(g.CentreOfMass());
+    return { x: p.X(), y: p.Y(), z: p.Z() };
+  }
   surface(shape: TopoDS_Shape): number {
     const g = this.s.use(new this.oc.GProp_GProps());
     this.oc.BRepGProp.SurfaceProperties(shape, g, false, false);

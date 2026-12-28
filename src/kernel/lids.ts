@@ -1,15 +1,16 @@
 import type { TopoDS_Shape } from 'replicad-opencascadejs';
 import { cross3, dot3 } from '../document/looks';
-import type { Shape } from '../document/types';
+import { withIds } from '../document/features';
+import type { Cover, Feature, Shape } from '../document/types';
 import { insideLoops } from '../geometry/clip';
 import { type Curve, type Path, arcFrom3, distanceTo, flattenPath, pathCurves, seg, signedArea } from '../geometry/curves';
-import { type Vec3, isSimilarity3, shift3 } from '../geometry/mat3d';
+import { I3, type Vec3, isSimilarity3, shift3 } from '../geometry/mat3d';
 import { offsetPath } from '../geometry/offset';
 import { allRegions } from '../geometry/region';
 import { type Vec, dist } from '../geometry/vec';
 import { Skins, awayFrom } from './facets';
 import type { Holes, Side } from './holes';
-import { KernelError, type Lid, type Placed } from './protocol';
+import { type FitNote, KernelError, type Lid, type Placed } from './protocol';
 import type { Shells } from './shells';
 
 const minus = (a: Vec3, b: Vec3): Vec3 => ({ x: a.x - b.x, y: a.y - b.y, z: a.z - b.z });
@@ -33,6 +34,7 @@ export function fitted(at: (t: number) => Vec, t0: number, t1: number, tol: numb
   return [...fitted(at, t0, (t0 + t1) / 2, tol, depth + 1), ...fitted(at, (t0 + t1) / 2, t1, tol, depth + 1)];
 }
 
+const FAILED = 'Nie udało się zrobić pokrywy tego otwarcia. Zmień wymiary rantu albo zrób samą płytę';
 /** Płaski brzeg dookoła otwarcia: jego obrys, otwarcie, punkt na płaszczyźnie i kierunek na zewnątrz. */
 export interface Rim { readonly outline: TopoDS_Shape; readonly opening: TopoDS_Shape; readonly o: Vec3; readonly n: Vec3; readonly tol: number }
 
@@ -48,24 +50,79 @@ export class Lids {
     const { h } = this;
     const { k } = h;
     if (!isSimilarity3(a.m)) throw new KernelError('Ta bryła jest rozciągnięta nierówno i nie nadaje się do tej operacji');
-    if (!(spec.plate > 1e-9)) throw new KernelError('Grubość płyty musi być większa od zera');
-    if (!(spec.height >= 0) || (spec.height > 0 && !(spec.width > 1e-9))) throw new KernelError('Grubość rantu musi być większa od zera');
-    if (!(spec.gap >= 0)) throw new KernelError('Luz nie może być ujemny');
+    this.checked(spec);
     const scale = Math.hypot(a.m[0], a.m[1], a.m[2]);
-    const [plate, height, width, gap] = [spec.plate / scale, spec.height / scale, spec.width / scale, spec.gap / scale];
+    const own: Lid = { plate: spec.plate / scale, height: spec.height / scale, width: spec.width / scale, gap: spec.gap / scale };
     const shape = k.load(a.brep);
-    const sides = this.skins.add(shape, h.sides(shape));
-    const rim = this.rim(a, shape, sides, face);
+    const rim = this.rim(a, shape, this.skins.add(shape, h.sides(shape)), face);
+    const { top, ring } = this.parts(a, shape, rim, own);
+    return { ...k.solid(ring ? this.joined(top, ring) : top), cover: this.memory(rim, own, ring) };
+  }
+
+  /** Pokrywa po zmianie skorupy albo swoich wymiarów, w układzie skorupy. To, co dorobiono na płycie, zostaje; wymienia się rant, a płytę tylko wtedy, gdy musi być inna. */
+  refit(a: Placed, b: Placed, spec: Lid): { shape: Shape; notes: FitNote[] } {
+    const { h } = this;
+    const { k } = h;
+    this.checked(spec);
+    const old = b.cover!;
+    const shape = k.load(a.brep);
+    const centre = (x: Rim) => k.centre(x.outline);
+    const away = (x: Rim) => { const d = minus(centre(x), old.at); return Math.hypot(d.x, d.y, d.z); };
+    const rims = this.rims(shape, h.sides(shape)).filter((x) => dot3(x.n, old.n) > 1 - 1e-6 && Math.abs(dot3(minus(x.o, old.at), old.n)) < x.tol * 10);
+    if (!rims.length) throw new KernelError('Brzeg, na którym leży pokrywa, jest przerwany albo go nie ma. Zrób pokrywę od nowa');
+    const rim = rims.reduce((x, y) => (away(y) < away(x) ? y : x));
+    const { top, ring } = this.parts(a, shape, rim, spec);
+    const lid = k.load(b.brep);
+    const known = withIds(b.features ?? []);
+    const notes: FitNote[] = [];
+    const before = old.ring ? k.load(old.ring) : null;
+    const bare = before ? this.shells.tidied(h.cut(lid, h.solids(before))) : lid;
+    if (before && k.volume(lid) - k.volume(bare) < k.volume(before) * (1 - 1e-3)) notes.push('rim');
+    const cover = this.memory(rim, spec, ring);
+    if (Math.abs(spec.plate - old.plate) < rim.tol && Math.abs(cover.area - old.area) < old.area * 1e-6) return { shape: { ...h.finish(ring ? this.joined(bare, ring) : bare, known), cover }, notes };
+
+    // Płyta powstaje od nowa, a otwory i nadlewy wracają na swoje miejsca. Te od góry idą za jej górną powierzchnią.
+    if (!this.plain(bare, known, old)) notes.push('plate');
+    const up = spec.plate - old.plate;
+    const later = known.map((f) => { const { x, y, z } = f.at; const t = (f.kind === 'boss' ? dot3(f.dir, rim.n) : -dot3(f.dir, rim.n)) > 0.5 ? up : 0; return { ...f, at: { x: x + rim.n.x * t, y: y + rim.n.y * t, z: z + rim.n.z * t } }; });
+    const fresh = k.solid(ring ? this.joined(top, ring) : top);
+    const open = new Map(later.map((f): [number, [number, number]] => [f.id!, [-Infinity, Infinity]]));
+    return { shape: { ...(later.length ? this.shells.returned(fresh, later, 0, open) : fresh), cover }, notes };
+  }
+  /** Czy na płycie nie ma niczego poza jej otworami i nadlewami? */
+  private plain(bare: TopoDS_Shape, known: readonly Feature[], old: Cover): boolean {
+    const { h } = this;
+    const { k } = h;
+    try {
+      const empty = known.length ? k.load(h.drill({ brep: k.packed(bare), m: I3, features: known }, undefined, [], known.map((f) => f.id!)).brep!) : bare;
+      return Math.abs(k.volume(empty) - old.area * old.plate) < old.area * old.plate * 1e-5;
+    } catch (e) { if (e instanceof KernelError) return false; throw e; }
+  }
+  private memory(rim: Rim, { plate, height, width, gap }: Lid, ring: TopoDS_Shape | null): Cover {
+    const { k } = this.h;
+    return { plate, height, width, gap, at: k.centre(rim.outline), n: rim.n, area: k.surface(rim.outline), ...(ring && { ring: k.packed(ring) }) };
+  }
+  private joined(top: TopoDS_Shape, ring: TopoDS_Shape): TopoDS_Shape {
+    const { h } = this;
+    const lid = this.shells.tidied(h.cut(top, h.solids(ring), 'BRepAlgoAPI_Fuse'));
+    if (!h.k.isValid(lid) || h.solids(lid).length !== 1) throw new KernelError(FAILED);
+    return lid;
+  }
+
+  /** Płyta i rant na brzegu skorupy, w jej układzie i jednostkach. Rant jest null, gdy ma wysokość 0. */
+  private parts(a: Placed, shape: TopoDS_Shape, rim: Rim, { plate, height, width, gap }: Lid): { top: TopoDS_Shape; ring: TopoDS_Shape | null } {
+    const { h } = this;
+    const { k } = h;
     const { n } = rim;
     const top = this.raised(rim.outline, n, plate);
     const cut = (x: TopoDS_Shape, tools: readonly TopoDS_Shape[], kind?: 'BRepAlgoAPI_Common' | 'BRepAlgoAPI_Fuse') => {
-      try { return h.cut(x, tools, kind); } catch (e) { throw e instanceof KernelError ? new KernelError('Nie udało się zrobić pokrywy tego otwarcia. Zmień wymiary rantu albo zrób samą płytę') : e; }
+      try { return h.cut(x, tools, kind); } catch (e) { throw e instanceof KernelError ? new KernelError(FAILED) : e; }
     };
     // Ściany, które leżą dokładnie jedna na drugiej, mylą silnik, więc kolizji szuka się o włos dalej.
     const hair = rim.tol * 10;
     const collides = (x: TopoDS_Shape) => { const both = cut(x, [shape], 'BRepAlgoAPI_Common'); return h.solids(both).length > 0 && k.volume(both) > k.volume(x) * 1e-6; };
     if (collides(k.moved(top, shift3(n.x * hair, n.y * hair, n.z * hair)))) throw new KernelError('Coś wystaje ponad brzeg otwarcia, na przykład słupek, i pokrywa by na nim nie usiadła');
-    if (!(height > 0)) return k.solid(top);
+    if (!(height > 0)) return { top, ring: null };
 
     const deep = height + gap;
     const floors = (column: TopoDS_Shape) => this.floors(column, rim, deep);
@@ -96,10 +153,12 @@ export class Lids {
     const ring = ringAt(gap);
     // Rant jest prosty, a wnętrze może mieć coś, co wystaje tylko w połowie jego wysokości.
     if (collides(gap < hair ? ringAt(hair) : ring)) throw new KernelError('Rant zahaczałby o coś w środku. Zmniejsz jego wysokość albo zwiększ luz');
-    const raw = cut(top, h.solids(ring), 'BRepAlgoAPI_Fuse');
-    const lid = this.shells.tidied(raw);
-    if (!k.isValid(lid) || h.solids(lid).length !== 1) throw new KernelError('Nie udało się zrobić pokrywy tego otwarcia. Zmień wymiary rantu albo zrób samą płytę');
-    return k.solid(lid);
+    return { top, ring };
+  }
+  private checked(spec: Lid): void {
+    if (!(spec.plate > 1e-9)) throw new KernelError('Grubość płyty musi być większa od zera');
+    if (!(spec.height >= 0) || (spec.height > 0 && !(spec.width > 1e-9))) throw new KernelError('Grubość rantu musi być większa od zera');
+    if (!(spec.gap >= 0)) throw new KernelError('Luz nie może być ujemny');
   }
 
   /** Układ na płaszczyźnie brzegu. prism to graniastosłup od głębokości deep do up nad brzegiem. */

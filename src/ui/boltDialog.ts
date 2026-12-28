@@ -55,10 +55,10 @@ function drawing(s: BoltState): SVGSVGElement {
   return svg;
 }
 
-/** Okno skręcania. round mówi, że otwarcie nie ma naroży i trzeba podać liczbę śrub; ready, że wiadomo już, które bryły skręcić. */
-export function openBolt(done: (plan: BoltPlan) => void, { round, ready }: { round: boolean; ready: boolean }): void {
+/** Okno skręcania. round mówi, że otwarcie nie ma naroży i trzeba podać liczbę śrub; ready, że wiadomo już, które bryły skręcić; now to śruby gotowej pokrywy, które się zmienia. */
+export function openBolt(done: (plan: BoltPlan | 'none') => void, { round, ready, now = null }: { round: boolean; ready: boolean; now?: BoltPlan | null }): void {
   const box = $<HTMLDialogElement>('bolt');
-  let s = boltStart(round);
+  let s: BoltState = now ? { size: now.size, head: now.head, post: text(now.post), count: now.count === null ? (round ? '4' : null) : String(now.count) } : boltStart(round);
   const view = h('div', { class: 'preview' });
   const info = h('p', { id: 'bolt-info', role: 'status' });
   const heads = h('div', { class: 'kinds', role: 'radiogroup', 'aria-label': 'Łeb śruby' });
@@ -75,7 +75,7 @@ export function openBolt(done: (plan: BoltPlan) => void, { round, ready }: { rou
   const apply = () => {
     const got = boltFrom(s);
     if ('wrong' in got) { info.textContent = got.wrong; info.classList.add('bad'); document.getElementById(`bolt-${got.at}`)?.focus(); return; }
-    last = { ...s, count: s.count ?? last.count };
+    if (!now) last = { ...s, count: s.count ?? last.count };
     box.close();
     done(got);
   };
@@ -99,9 +99,9 @@ export function openBolt(done: (plan: BoltPlan) => void, { round, ready }: { rou
     show();
   };
   box.replaceChildren(
-    h('h2', { id: 'bolt-title', tabIndex: -1 }, 'Skręcanie pokrywy'),
+    h('h2', { id: 'bolt-title', tabIndex: -1 }, now ? 'Zmień śruby pokrywy' : 'Skręcanie pokrywy'),
     h('div', { class: 'body' }, heads, h('div', { class: 'split' }, form, h('div', {}, view, info))),
-    h('div', { class: 'foot' }, h('span', { class: 'gap' }), h('button', { type: 'button', class: 'btn', onclick: () => box.close() }, 'Anuluj'), h('button', { type: 'button', class: 'btn main', onclick: apply }, ready ? 'Skręć' : 'Wskaż bryły')),
+    h('div', { class: 'foot' }, ...(now ? [h('button', { type: 'button', class: 'btn', onclick: () => { box.close(); done('none'); } }, 'Usuń śruby')] : []), h('span', { class: 'gap' }), h('button', { type: 'button', class: 'btn', onclick: () => box.close() }, 'Anuluj'), h('button', { type: 'button', class: 'btn main', onclick: apply }, now ? 'Zmień' : ready ? 'Skręć' : 'Wskaż bryły')),
   );
   render();
   box.showModal();

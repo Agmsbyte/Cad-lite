@@ -2,15 +2,17 @@ import { formatNumber } from '../document/dimension';
 import { gatesOf } from '../document/hollow';
 import { SCREWS } from '../document/screws';
 import { box3 } from '../document/solid';
-import { type Entity, type Feature, type SolidEnt, UNIT_MM } from '../document/types';
+import { type Entity, type Feature, type Shape, type SolidEnt, UNIT_MM } from '../document/types';
 import { type Answer, type Ask, type CommandContext, type CommandDef, type Script, askObjects } from '../interaction/command';
-import type { Bolts, HoleSpec } from '../kernel/protocol';
+import type { Bolts, HoleSpec, JobResult } from '../kernel/protocol';
+import { notesText } from './lidFit';
 import { compute, inModel, placed } from './solids';
 
 /** Skręcenie ustalone w oknie, w milimetrach. count = null stawia śruby w narożach. */
 export interface BoltPlan { readonly size: string; readonly head: '' | 'bore' | 'sink'; readonly post: number; readonly count: number | null }
-let held: BoltPlan | null = null;
-export const holdBolts = (p: BoltPlan | null): void => { held = p; };
+let held: BoltPlan | 'none' | null = null;
+/** 'none' usuwa śruby gotowej pokrywy. */
+export const holdBolts = (p: BoltPlan | 'none' | null): void => { held = p; };
 
 /** Wymiary z norm dla wybranej śruby, w jednostkach rysunku; mm to milimetry w jednej jednostce. */
 export function boltsOf(plan: BoltPlan, mm: number): Bolts {
@@ -50,7 +52,7 @@ export function boltPair(solids: readonly SolidEnt[], picked: readonly Entity[])
   if (chosen.length === 2) return ordered(chosen);
   if (chosen.length > 2) return null;
   // Pokrywa zrobiona komendą stoi w tym samym układzie co skorupa.
-  const mates = (e: SolidEnt) => solids.filter((x) => x !== e && !x.shape.hollow && x.m.every((n, i) => Math.abs(n - e.m[i]!) < 1e-9));
+  const mates = (e: SolidEnt) => solids.filter((x) => x !== e && !x.shape.hollow && (x.covers === e.id || x.m.every((n, i) => Math.abs(n - e.m[i]!) < 1e-9)));
   const shells = solids.filter((e) => ready(e) && (!chosen.length || chosen[0] === e || mates(e).includes(chosen[0]!)));
   if (shells.length !== 1) return ordered(solids);
   const lids = mates(shells[0]!).filter((x) => !chosen.length || chosen[0] === shells[0] || chosen[0] === x);
@@ -79,17 +81,33 @@ function* bolt(ctx: CommandContext): Script {
   }
   const mm = UNIT_MM[doc.modelSettings.units];
   const { shell, lid } = pair;
+  const n = (x: number) => formatNumber(x, 2).replace('.', ',');
+  const size = (e: SolidEnt) => Math.hypot(e.m[0], e.m[1], e.m[2]) * mm;
+  /** Długość śruby, która pasuje do gwintu w skorupie i otworu w pokrywie. */
+  const fits = (a: Shape, b: Shape, name: string): string => {
+    const [tap, hole] = [a.features!.filter((f) => f.thread).at(-1)!, b.features!.filter((f) => f.kind === 'hole' && (!b.cover?.bolts || b.cover.bolts.holes.includes(f.id!))).at(-1)!];
+    const long = hole.reach === undefined ? null : screwLength(hole.reach * size(lid), (tap.thread!.length ?? 0) * size(shell), hole.head, size(lid));
+    return long ? `. Pasują śruby ${name}×${long}` : '';
+  };
+  // Gotowe śruby się zmieniają: stare słupki i otwory znikają, a rant wraca w całości i przerywa się od nowa.
+  if (lid.shape.cover?.bolts && lid.covers === shell.id) {
+    let result: JobResult = {};
+    const next = yield* compute(ctx, plan === 'none' ? 'Usuwam śruby' : 'Zmieniam śruby', { op: 'refit', a: placed(shell), lids: [placed(lid)], bolts: plan === 'none' ? null : boltsOf(plan, mm) }, (r) => { result = r; });
+    if (!next || next.length !== 2) return;
+    ctx.tx.replace({ ...shell, shape: next[0]! });
+    ctx.tx.replace({ ...lid, shape: next[1]! });
+    if (plan === 'none') ctx.print(`Usunięto śruby, słupki i otwory pod nie${notesText(result)}`);
+    else ctx.print(`Zmieniono śruby: ${next[1]!.cover!.bolts!.holes.length}× ${plan.size}, słupki Ø${n(plan.post)}${fits(next[0]!, next[1]!, plan.size)}${notesText(result)}`);
+    return;
+  }
+  if (plan === 'none') { ctx.print('Ta pokrywa nie ma śrub, które można usunąć'); return; }
   const made = yield* compute(ctx, 'Skręcam pokrywę', { op: 'bolt', a: placed(shell), b: placed(lid), ...boltsOf(plan, mm) });
   if (!made || made.length !== 2) return;
   const [a, b] = made as [typeof shell.shape, typeof lid.shape];
   ctx.tx.replace({ ...shell, shape: a });
   ctx.tx.replace({ ...lid, shape: b });
-  const n = (x: number) => formatNumber(x, 2).replace('.', ',');
   const count = (a.features ?? []).length - (shell.shape.features ?? []).length;
-  const size = (e: SolidEnt) => Math.hypot(e.m[0], e.m[1], e.m[2]) * mm;
-  const [tap, hole] = [a.features!.filter((f) => f.thread).at(-1)!, b.features!.filter((f) => f.kind === 'hole').at(-1)!];
-  const long = hole.reach === undefined ? null : screwLength(hole.reach * size(lid), (tap.thread!.length ?? 0) * size(shell), hole.head, size(lid));
-  ctx.print(`Skręcono pokrywę: ${count / 2}× ${plan.size}, słupki Ø${n(plan.post)}${long ? `. Pasują śruby ${plan.size}×${long}` : ''}`);
+  ctx.print(`Skręcono pokrywę: ${count / 2}× ${plan.size}, słupki Ø${n(plan.post)}${fits(a, b, plan.size)}`);
 }
 
 export const BOLTS: readonly CommandDef[] = [{ name: 'BOLT', label: 'Skręcanie pokrywy', aliases: ['SKRECANIE', 'SKRĘCANIE'], run: inModel(bolt) }];

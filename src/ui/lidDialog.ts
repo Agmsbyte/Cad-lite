@@ -45,10 +45,11 @@ function drawing(s: LidState): SVGSVGElement {
   return svg;
 }
 
-/** Okno pokrywy. ready mówi, że wiadomo już, na czym ma stanąć. */
-export function openLid(done: (plan: LidPlan) => void, ready: boolean): void {
+const text = (n: number): string => String(Number(n.toFixed(4))).replace('.', ',');
+/** Okno pokrywy. ready mówi, że wiadomo już, na czym ma stanąć; now to wymiary gotowej pokrywy, którą się zmienia. */
+export function openLid(done: (plan: LidPlan) => void, ready: boolean, now: LidPlan | null = null): void {
   const box = $<HTMLDialogElement>('lid');
-  let s = last;
+  let s: LidState = now ? { plate: text(now.plate), height: text(now.height), width: now.height > 0 ? text(now.width) : last.width, gap: now.height > 0 ? text(now.gap) : last.gap } : last;
   const view = h('div', { class: 'preview' });
   const info = h('p', { id: 'lid-info', role: 'status' });
   const show = () => {
@@ -56,12 +57,12 @@ export function openLid(done: (plan: LidPlan) => void, ready: boolean): void {
     info.classList.remove('bad');
     view.replaceChildren(drawing(s));
     view.classList.toggle('off', 'wrong' in got);
-    info.textContent = 'wrong' in got ? got.wrong : ready ? 'Pokrywa stanie na otwarciu skorupy jako osobna bryła.' : 'Wskaż potem w widoku 3D płaski brzeg dookoła otwarcia.';
+    info.textContent = 'wrong' in got ? got.wrong : now ? 'Rant dopasuje się do skorupy, a otwory i śruby zostaną. Zaokrąglenia płyty przetrwają, jeśli nie zmienisz jej grubości.' : ready ? 'Pokrywa stanie na otwarciu skorupy jako osobna bryła.' : 'Wskaż potem w widoku 3D płaski brzeg dookoła otwarcia.';
   };
   const apply = () => {
     const got = lidFrom(s);
     if ('wrong' in got) { info.textContent = got.wrong; info.classList.add('bad'); document.getElementById(`lid-${got.at}`)?.focus(); return; }
-    last = s;
+    if (!now) last = s;
     box.close();
     done(got);
   };
@@ -71,11 +72,11 @@ export function openLid(done: (plan: LidPlan) => void, ready: boolean): void {
     onkeydown: (e: KeyboardEvent) => { if (e.key === 'Enter') { e.preventDefault(); apply(); } },
   })];
   box.replaceChildren(
-    h('h2', { id: 'lid-title', tabIndex: -1 }, 'Pokrywa'),
+    h('h2', { id: 'lid-title', tabIndex: -1 }, now ? 'Zmień pokrywę' : 'Pokrywa'),
     h('div', { class: 'body' }, h('div', { class: 'split' },
       h('div', { class: 'fields' }, ...field('plate', 'Grubość płyty [mm]'), ...field('height', 'Wysokość rantu [mm]', '0'), ...field('width', 'Grubość rantu [mm]'), ...field('gap', 'Luz na stronę [mm]', '0')),
       h('div', {}, view, info))),
-    h('div', { class: 'foot' }, h('span', { class: 'gap' }), h('button', { type: 'button', class: 'btn', onclick: () => box.close() }, 'Anuluj'), h('button', { type: 'button', class: 'btn main', onclick: apply }, ready ? 'Dodaj pokrywę' : 'Wskaż brzeg')),
+    h('div', { class: 'foot' }, h('span', { class: 'gap' }), h('button', { type: 'button', class: 'btn', onclick: () => box.close() }, 'Anuluj'), h('button', { type: 'button', class: 'btn main', onclick: apply }, now ? 'Zmień' : ready ? 'Dodaj pokrywę' : 'Wskaż brzeg')),
   );
   show();
   box.showModal();

@@ -35,6 +35,7 @@ import { openPocket } from './ui/pocketDialog';
 import { type PocketPlan, holdPocket } from './commands/pockets';
 import { boltPair, holdBolts } from './commands/bolts';
 import { holdLid, lidTarget } from './commands/lid';
+import { boltsNow, lidNow, lidPair } from './commands/lidFit';
 import { ribLines } from './commands/ribs';
 import { roundMouth } from './document/hollow';
 import { openBolt } from './ui/boltDialog';
@@ -384,9 +385,13 @@ const actions: Record<string, () => void | Promise<void>> = {
   bolt: () => queueMicrotask(() => {
     const pair = boltPair([...doc.entities.values()].filter((e) => e.type === 'solid'), selection.entities);
     const known = pair && pair !== 'lid' ? pair : null;
-    openBolt((plan) => { holdBolts(plan); run('BOLT'); }, { round: !!known && roundMouth(known.shell.shape), ready: !!known });
+    const now = known && known.lid.covers === known.shell.id ? boltsNow(known.lid, UNIT_MM[doc.modelSettings.units]) : null;
+    openBolt((plan) => { holdBolts(plan); run('BOLT'); }, { round: !!known && (roundMouth(known.shell.shape) || now?.count != null), ready: !!known, now });
   }),
-  lid: () => queueMicrotask(() => openLid((plan) => { holdLid(plan); run('LID'); }, !!lidTarget([...doc.entities.values()].filter((e) => e.type === 'solid'), selection.entities))),
+  lid: () => queueMicrotask(() => {
+    const pair = lidPair(doc, selection.entities);
+    openLid((plan) => { holdLid(plan); run('LID'); }, !!lidTarget([...doc.entities.values()].filter((e) => e.type === 'solid'), selection.entities), pair && lidNow(pair.lid, UNIT_MM[doc.modelSettings.units]));
+  }),
   hole: () => queueMicrotask(() => openHole((spec) => { holdHole(spec); run('HOLE'); })),
   // Miejsca otworów wskazuje się na rysunku płaskim, bo tam działa przyciąganie i współrzędne.
   flat: () => { if (space.visible) toggleSpace(); },

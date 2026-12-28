@@ -121,6 +121,8 @@ export interface Shape {
   readonly features?: readonly Feature[];
   /** Bryła jest skorupą i pamięta swoje wnętrze, żeby dało się zmienić grubość ścianek. */
   readonly hollow?: Hollow;
+  /** Bryła jest pokrywą skorupy i pamięta, jak ją zrobiono, żeby mogła iść za skorupą. */
+  readonly cover?: Cover;
 }
 /**
  * Skorupa w układzie i jednostkach kształtu. core to wycięte wnętrze (jak brep), gates punkty na otwartych ścianach, a around numery otworów
@@ -129,6 +131,20 @@ export interface Shape {
 export type Hollow = { readonly t: number } & (
   | { readonly core: string; readonly gates: readonly Vec3[]; readonly around: readonly number[]; readonly soft?: true; readonly fixed?: undefined }
   | { readonly fixed: 'rim' | 'draft'; readonly core?: undefined; readonly soft?: undefined });
+/**
+ * Pokrywa w układzie i jednostkach kształtu, tym samym co skorupa: wymiary, środek brzegu, na którym leży, kierunek na zewnątrz i pole jego obrysu.
+ * ring to rant (jak brep); bez niego pokrywa jest samą płytą.
+ */
+export interface Cover {
+  readonly plate: number; readonly height: number; readonly width: number; readonly gap: number;
+  readonly at: Vec3; readonly n: Vec3; readonly area: number; readonly ring?: string; readonly bolts?: CoverBolts;
+}
+/** Skręcenie pokrywy: wymiary, a w posts i holes numery elementów, które z niego powstały, w skorupie i w pokrywie. */
+export interface CoverBolts {
+  readonly post: number; readonly run: number; readonly count: number | null;
+  readonly tap: Pick<Feature, 'd' | 'depth' | 'thread'>; readonly hole: Pick<Feature, 'd' | 'depth' | 'head'>;
+  readonly posts: readonly number[]; readonly holes: readonly number[];
+}
 /** Gwint: oznaczenie, średnica zewnętrzna i rdzenia, długość od wejścia albo od dna pogłębienia walcowego (null = na całym walcu). */
 export interface Thread { readonly name: string; readonly d: number; readonly core: number; readonly length: number | null }
 /** Otwór albo nagwintowany czop, w układzie i jednostkach kształtu. Bryła jest dokładna, a to mówi, czym są jej walce. */
@@ -182,7 +198,7 @@ export interface Slot { readonly u: Vec3; readonly length: number; readonly r: n
 export interface Rib { readonly h: readonly [number, number]; readonly joined?: readonly [boolean, boolean]; readonly lap?: readonly [number, number] }
 /** Otwór w układzie rysunku i obiekt, do którego należy. */
 export interface HoleAt { readonly owner: EntityId; readonly f: Feature }
-export interface SolidEnt extends Common { readonly type: 'solid'; readonly shape: Shape; readonly m: Mat3D }
+export interface SolidEnt extends Common { readonly type: 'solid'; readonly shape: Shape; readonly m: Mat3D; /** Skorupa, na której leży ta pokrywa. */ readonly covers?: EntityId }
 
 /** Odnośnik z opisem: strzałki prowadzą do załamania, a od niego w bok idzie pozioma półka z tekstem. */
 export interface LeaderEnt extends Common {

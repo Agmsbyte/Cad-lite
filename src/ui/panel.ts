@@ -13,6 +13,8 @@ import { setHalf } from '../document/half';
 import { patternText } from '../document/holePattern';
 import { columns, fromZero, renumbered, viewOf } from '../document/holeTable';
 import { describeHole, moveFeature, withIds } from '../document/features';
+import { type LidPlan, holdLid } from '../commands/lid';
+import { lidNow, lidsOf, shellOf } from '../commands/lidFit';
 import { WHY_FIXED, thicknessOf } from '../document/hollow';
 import { linkedLeader } from '../document/leaderLinks';
 import { dockPoint } from '../document/parts';
@@ -316,8 +318,9 @@ export class Panel {
           ...row('Objętość', `${f(volume)} ${units}³`), ...row('Powierzchnia', `${f(area)} ${units}²`),
           ...(e.shape.brep ? [] : row('Rodzaj', 'siatka: bez składania i STEP')),
           ...this.thickness(e),
+          ...this.lid(e),
           ...this.holes(e),
-          ...(e.shape.brep ? [h('div', { class: 'buttons wide' }, h('button', { type: 'button', class: 'btn', onclick: () => this.cad.run('HOLE') }, 'Dodaj otwory'), h('button', { type: 'button', class: 'btn', title: 'Rowek pod wpust, zwykły rowek, kieszeń prostokątna albo rowek w piaście', onclick: () => this.cad.run('POCKET') }, 'Dodaj kieszeń'), h('button', { type: 'button', class: 'btn', title: 'Materiał rosnący od ściany bryły na podaną wysokość, z narysowanego obrysu', onclick: () => this.cad.run('BOSS') }, 'Dodaj nadlew'), h('button', { type: 'button', class: 'btn', title: 'Cienka ściana o prostym albo ukośnym grzbiecie, która wzmacnia bryłę', onclick: () => this.cad.run('RIB') }, 'Dodaj żebro'), h('button', { type: 'button', class: 'btn', title: 'Ściany boczne pochylone do środka, żeby odlew dał się wyjąć z formy', onclick: () => this.cad.run('DRAFTFACE') }, 'Pochyl ściany'), ...(e.shape.hollow ? [h('button', { type: 'button', class: 'btn', title: 'Osobna bryła, która zamyka otwarcie: płyta z rantem wchodzącym do środka', onclick: () => this.cad.run('LID') }, 'Dodaj pokrywę'), h('button', { type: 'button', class: 'btn', title: 'Słupki z gwintem w skorupie i otwory na śruby w pokrywie', onclick: () => this.cad.run('BOLT') }, 'Skręć pokrywę')] : [h('button', { type: 'button', class: 'btn', title: 'Bryła wydrążona od środka do ścianek o podanej grubości, z otwartymi ścianami, które wskażesz', onclick: () => this.cad.run('SHELL') }, 'Zrób skorupę')]), h('button', { type: 'button', class: 'btn', title: 'Gwint na istniejącym wałku albo w otworze', onclick: () => this.cad.run('THREAD') }, 'Dodaj gwint'), h('button', { type: 'button', class: 'btn', title: 'Szuka otworów, których program jeszcze nie zna, np. wyciętych walcem', onclick: () => this.cad.run('HOLEFIND') }, 'Rozpoznaj otwory'))] : []),
+          ...(e.shape.brep ? [h('div', { class: 'buttons wide' }, h('button', { type: 'button', class: 'btn', onclick: () => this.cad.run('HOLE') }, 'Dodaj otwory'), h('button', { type: 'button', class: 'btn', title: 'Rowek pod wpust, zwykły rowek, kieszeń prostokątna albo rowek w piaście', onclick: () => this.cad.run('POCKET') }, 'Dodaj kieszeń'), h('button', { type: 'button', class: 'btn', title: 'Materiał rosnący od ściany bryły na podaną wysokość, z narysowanego obrysu', onclick: () => this.cad.run('BOSS') }, 'Dodaj nadlew'), h('button', { type: 'button', class: 'btn', title: 'Cienka ściana o prostym albo ukośnym grzbiecie, która wzmacnia bryłę', onclick: () => this.cad.run('RIB') }, 'Dodaj żebro'), h('button', { type: 'button', class: 'btn', title: 'Ściany boczne pochylone do środka, żeby odlew dał się wyjąć z formy', onclick: () => this.cad.run('DRAFTFACE') }, 'Pochyl ściany'), ...(e.shape.hollow ? [h('button', { type: 'button', class: 'btn', title: 'Osobna bryła, która zamyka otwarcie: płyta z rantem wchodzącym do środka', onclick: () => this.cad.run('LID') }, lidsOf(this.doc, e).length ? 'Zmień pokrywę' : 'Dodaj pokrywę'), h('button', { type: 'button', class: 'btn', title: 'Słupki z gwintem w skorupie i otwory na śruby w pokrywie', onclick: () => this.cad.run('BOLT') }, lidsOf(this.doc, e).some((x) => x.shape.cover!.bolts) ? 'Zmień śruby' : 'Skręć pokrywę')] : [h('button', { type: 'button', class: 'btn', title: 'Bryła wydrążona od środka do ścianek o podanej grubości, z otwartymi ścianami, które wskażesz', onclick: () => this.cad.run('SHELL') }, 'Zrób skorupę')]), h('button', { type: 'button', class: 'btn', title: 'Gwint na istniejącym wałku albo w otworze', onclick: () => this.cad.run('THREAD') }, 'Dodaj gwint'), h('button', { type: 'button', class: 'btn', title: 'Szuka otworów, których program jeszcze nie zna, np. wyciętych walcem', onclick: () => this.cad.run('HOLEFIND') }, 'Rozpoznaj otwory'))] : []),
         ];
       }
       case 'view': return [
@@ -494,6 +497,33 @@ export class Panel {
       this.cad.run('SHELL');
     });
     return nodes;
+  }
+
+  /** Wymiary pokrywy, które można poprawić od razu; reszta pary dopasowuje się sama. */
+  private lid(e: SolidEnt): Node[] {
+    const shell = shellOf(this.doc, e);
+    if (!shell) return [];
+    const mm = UNIT_MM[this.doc.modelSettings.units];
+    const now = lidNow(e, mm);
+    const field = (key: keyof LidPlan, label: string): Node[] => {
+      const nodes = this.number(`p-lid-${key}`, label, now[key] / mm, (n) => {
+        // Do czasu wyniku, a także po odmowie, pole pokazuje wymiar, który pokrywa naprawdę ma.
+        (nodes[1] as HTMLInputElement).value = formatNumber(now[key] / mm, 4);
+        const zero = key === 'height' || key === 'gap';
+        if (!(zero ? n >= 0 : n > 0)) { this.say(zero ? 'Podaj zero albo liczbę dodatnią' : 'Wymiar musi być większy od zera'); return; }
+        // Rant dodany do samej płyty potrzebuje jakiejś grubości i luzu.
+        const start = key === 'height' && now.height === 0 ? { width: Math.max(now.plate / 2, 1), gap: 0.2 } : {};
+        holdLid({ ...now, ...start, [key]: n * mm });
+        this.cad.run('LID');
+      });
+      return nodes;
+    };
+    return [
+      ...field('plate', 'Płyta pokrywy'), ...field('height', 'Wysokość rantu'), ...(now.height > 0 ? [...field('width', 'Grubość rantu'), ...field('gap', 'Luz rantu')] : []),
+      h('div', { class: 'buttons wide' },
+        h('button', { type: 'button', class: 'btn', title: 'Dopasowuje pokrywę do skorupy po zmianie innej niż grubość ścianki, na przykład po zaokrągleniu krawędzi', onclick: () => { holdLid(now); this.cad.run('LID'); } }, 'Dopasuj'),
+        h('button', { type: 'button', class: 'btn', onclick: () => this.cad.run('BOLT') }, e.shape.cover!.bolts ? 'Zmień śruby' : 'Skręć pokrywę')),
+    ];
   }
 
   private holes(e: SolidEnt): Node[] {

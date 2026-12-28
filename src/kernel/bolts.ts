@@ -20,7 +20,13 @@ const moved = (m: Mat3D, p: Vec3): Vec3 => apply3(m, p.x, p.y, p.z);
 const circleOf = (c: Vec, r: number): Path => ({ closed: true, pts: [{ x: c.x - r, y: c.y, bulge: bulgeOf(Math.PI) }, { x: c.x + r, y: c.y, bulge: bulgeOf(Math.PI) }] });
 /** Pierwsza oś płaszczyzny brzegu. */
 const acrossAt = (at: (p: Vec) => Vec3): Vec3 => minus(at(v(1, 0)), at(v(0, 0)));
-const placed = (s: Shape, m: Mat3D): Placed => ({ brep: s.brep!, m, ...(s.features && { features: s.features }), ...(s.hollow && { hollow: s.hollow }) });
+export const placed = (s: Shape, m: Mat3D): Placed => ({ brep: s.brep!, m, ...(s.features && { features: s.features }), ...(s.hollow && { hollow: s.hollow }), ...(s.cover && { cover: s.cover }) });
+/** Te same śruby w innych jednostkach. */
+export const scaled = ({ post, run, count, tap, hole }: Bolts, k: number): Bolts => ({
+  post: post * k, run: run * k, count,
+  tap: { ...tap, d: tap.d * k, depth: tap.depth === null ? null : tap.depth * k, thread: { ...tap.thread!, d: tap.thread!.d * k, core: tap.thread!.core * k, length: tap.thread!.length === null ? null : tap.thread!.length * k } },
+  hole: { ...hole, d: hole.d * k, ...(hole.head && { head: { ...hole.head, d: hole.head.d * k, depth: hole.head.depth * k } }) },
+});
 
 /** Miejsce słupka na płaszczyźnie brzegu i kierunki do ścianek, między którymi stoi. */
 export interface Spot { readonly p: Vec; readonly walls?: readonly [Vec, Vec] }
@@ -147,9 +153,15 @@ export class BoltedLids {
 
     // Pokrywa: rant przerwany wokół słupków, a potem otwory.
     const cut = this.cleared(a, b, shape, lid, rim, to, spots, { R, c, prism });
-    const cover = placed(cut ?? { ...(b as unknown as Shape) }, b.m);
+    const cover = placed(cut?.shape ?? { ...(b as unknown as Shape) }, b.m);
     const drilled = h.drill(cover, spec.hole, spots.map((s, i) => ({ p: moved(b.m, moved(to, walk(at(s.p), n, plates[i]!))), dir: turnOf(mul3(b.m, to), down) })));
-    return [shell, this.shells.kept(cover, drilled)];
+    const done = this.shells.kept(cover, drilled);
+    if (!b.cover) return [shell, done];
+    // Pokrywa pamięta swoje śruby i rant już po przerwaniu, żeby dało się ją dopasować do zmienionej skorupy.
+    const fresh = (was: readonly Feature[] | undefined, now: readonly Feature[] | undefined) => { const old = new Set(withIds(was ?? []).map((f) => f.id)); return withIds(now ?? []).filter((f) => !old.has(f.id)).map((f) => f.id!); };
+    const own = scaled(spec, 1 / scaleOf(b.m));
+    const ring = b.cover.ring && cut ? k.packed(h.cut(k.load(b.cover.ring), cut.tools)) : b.cover.ring;
+    return [shell, { ...done, cover: { ...b.cover, ...(ring && { ring }), bolts: { post: own.post, run: own.run, count: own.count, tap: own.tap, hole: own.hole, posts: fresh(a.features, shell.features), holes: fresh(b.features, done.features) } } }];
   }
 
   /** Brzeg skorupy, na którym leży pokrywa, i przejście z układu skorupy do układu pokrywy. Pokrywa odsunięta na bok pasuje w swoim dawnym miejscu. */
@@ -263,7 +275,7 @@ export class BoltedLids {
   }
 
   /** Pokrywa z rantem wyciętym wokół słupków; null, gdy rantu nie ma. */
-  private cleared(a: Placed, b: Placed, shape: TopoDS_Shape, lid: TopoDS_Shape, rim: Rim, to: Mat3D, spots: readonly Spot[], { R, c, prism }: { R: number; c: number; prism: ReturnType<Lids['plane']>['prism'] }): Shape | null {
+  private cleared(a: Placed, b: Placed, shape: TopoDS_Shape, lid: TopoDS_Shape, rim: Rim, to: Mat3D, spots: readonly Spot[], { R, c, prism }: { R: number; c: number; prism: ReturnType<Lids['plane']>['prism'] }): { shape: Shape; tools: TopoDS_Shape[] } | null {
     const { h } = this;
     const { k } = h;
     const { n, o, tol } = rim;
@@ -288,7 +300,7 @@ export class BoltedLids {
     const cut = this.shells.tidied(h.cut(back, tools));
     if (!k.isValid(cut) || h.solids(cut).length !== 1) throw new KernelError('Nie udało się przerwać rantu pokrywy wokół słupków. Zmień średnicę słupków');
     if (!(k.volume(back) - k.volume(cut) > k.volume(back) * 1e-9)) return null;
-    return this.shells.kept(b, h.finish(k.moved(cut, to), withIds(b.features ?? [])));
+    return { shape: this.shells.kept(b, h.finish(k.moved(cut, to), withIds(b.features ?? []))), tools: tools.map((x) => k.moved(x, to)) };
   }
   private gap(x: TopoDS_Shape, y: TopoDS_Shape): number | null {
     const { oc, s } = this.h.k;

@@ -159,7 +159,7 @@ function solidsFrom(ctx: CommandContext, list: readonly Entity[]): SolidEnt[] | 
   if (solids.some((e) => !e.shape.brep)) { ctx.print('Bryła z obcego pliku jest samą siatką i nie da się jej składać. Wczytaj ją jako STEP'); return null; }
   return solids;
 }
-export const placed = (e: SolidEnt): Placed => ({ brep: e.shape.brep!, m: e.m, ...(e.shape.features && { features: e.shape.features }), ...(e.shape.hollow && { hollow: e.shape.hollow }) });
+export const placed = (e: SolidEnt): Placed => ({ brep: e.shape.brep!, m: e.m, ...(e.shape.features && { features: e.shape.features }), ...(e.shape.hollow && { hollow: e.shape.hollow }), ...(e.shape.cover && { cover: e.shape.cover }) });
 
 const combine = (op: 'union' | 'intersect' | 'subtract', doing: string) => function* (ctx: CommandContext): Script {
   const first = solidsFrom(ctx, yield* askObjects(ctx, op === 'subtract' ? 'Bryły, od których odejmujesz' : 'Wybierz co najmniej dwie bryły'));

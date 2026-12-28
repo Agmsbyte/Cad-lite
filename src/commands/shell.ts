@@ -2,6 +2,8 @@ import { formatNumber } from '../document/dimension';
 import { WHY_FIXED, thicknessOf } from '../document/hollow';
 import type { Entity, EntityId, SolidEnt } from '../document/types';
 import { type CommandContext, type CommandDef, type FaceRef, type Script, askNumber } from '../interaction/command';
+import type { Job, JobResult } from '../kernel/protocol';
+import { fitText, lidsOf } from './lidFit';
 import { compute, inModel, placed } from './solids';
 
 const same = (a: FaceRef, b: FaceRef) => a.id === b.id && a.i === b.i;
@@ -23,12 +25,18 @@ function* change(ctx: CommandContext, e: SolidEnt, given?: number): Script {
   if (typeof t !== 'number') return;
   if (!(t > 0)) { ctx.print('Grubość ścianki musi być większa od zera'); return; }
   if (shownAs(t) === shownAs(old)) { ctx.print(`Ścianka ma już grubość ${shownAs(t)}`); return; }
-  let least: number | undefined;
-  const shape = (yield* compute(ctx, 'Zmieniam grubość ścianki', { op: 'reshell', a: placed(e), t }, (r) => { least = r.least; }))?.[0];
+  // Pokrywa idzie za skorupą: obie bryły liczą się razem i zmieniają jednym krokiem.
+  const lids = lidsOf(ctx.doc, e);
+  let result: JobResult = {};
+  const job: Job = lids.length ? { op: 'refit', a: placed(e), lids: lids.map(placed), t } : { op: 'reshell', a: placed(e), t };
+  const shapes = yield* compute(ctx, lids.length ? 'Zmieniam skorupę i pokrywę' : 'Zmieniam grubość ścianki', job, (r) => { result = r; });
+  const shape = shapes?.[0];
   if (!shape) return;
+  const { least } = result;
   ctx.tx.replace({ ...e, shape });
+  if (result.failed?.what !== 'lid') lids.forEach((x, i) => ctx.tx.replace({ ...x, shape: shapes![i + 1]! }));
   const lost = (e.shape.features?.length ?? 0) - (shape.features?.length ?? 0);
-  ctx.print(`Zmieniono grubość ścianki: ${shownAs(old)} → ${shownAs(t)}${hollow!.soft ? '. Zaokrąglenia wewnątrz zrób jeszcze raz' : ''}${lost > 0 ? `. Otwory i nadlewy, których już nie ma: ${lost}` : ''}${thinAt(least)}`);
+  ctx.print(`Zmieniono grubość ścianki: ${shownAs(old)} → ${shownAs(t)}${hollow!.soft ? '. Zaokrąglenia wewnątrz zrób jeszcze raz' : ''}${lost > 0 ? `. Otwory i nadlewy, których już nie ma: ${lost}` : ''}${thinAt(least)}${lids.length ? fitText(result, lids) : ''}`);
 }
 
 function* shell(ctx: CommandContext): Script {

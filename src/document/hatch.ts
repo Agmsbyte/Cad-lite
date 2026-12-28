@@ -170,6 +170,13 @@ export function relink(tx: Transaction, made: readonly Entity[], ids: ReadonlyMa
       tx.replace(next);
       return next;
     }
+    // Skopiowana para trzyma się razem, a sama kopia pokrywy jest już zwykłą bryłą.
+    if (e.type === 'solid' && e.covers !== undefined) {
+      const { covers, ...rest } = e;
+      const next: Entity = ids.has(covers) ? { ...rest, covers: ids.get(covers)! } : rest;
+      tx.replace(next);
+      return next;
+    }
     if (e.type === 'holes' && ids.has(e.view)) { const next = { ...e, view: ids.get(e.view)! }; tx.replace(next); return next; }
     if ((e.type === 'dim' || e.type === 'leader') && e.links) {
       const links = Object.fromEntries(Object.entries(e.links).flatMap(([k, id]) => (ids.has(id) ? [[k, ids.get(id)!]] : [])));

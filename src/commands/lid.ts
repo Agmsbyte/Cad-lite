@@ -2,7 +2,8 @@ import { formatNumber } from '../document/dimension';
 import { gatesOf } from '../document/hollow';
 import { type Entity, type SolidEnt, UNIT_MM } from '../document/types';
 import type { Answer, Ask, CommandContext, CommandDef, Script } from '../interaction/command';
-import type { Lid } from '../kernel/protocol';
+import type { JobResult, Lid } from '../kernel/protocol';
+import { lidPair, notesText } from './lidFit';
 import { compute, inModel, placed } from './solids';
 
 /** Pokrywa ustalona w oknie, w milimetrach. */
@@ -26,16 +27,29 @@ function* lid(ctx: CommandContext): Script {
   const solids = [...doc.entities.values()].filter((e): e is SolidEnt => e.type === 'solid' && !!e.shape.brep && doc.isVisible(e));
   if (!solids.length) { ctx.print('Model nie ma brył z dokładnym kształtem. Zrób skorupę komendą SKORUPA albo wczytaj obudowę ze STEP'); return; }
   if (!plan) { ctx.ui('lid'); return; }
+  const pair = lidPair(doc, ctx.selection.entities);
   const mm = UNIT_MM[doc.modelSettings.units];
   const spec: Lid = { plate: plan.plate / mm, height: plan.height / mm, width: plan.width / mm, gap: plan.gap / mm };
+  const n = (x: number) => formatNumber(x, 3).replace('.', ',');
+  const said = `płyta ${n(plan.plate)}, ${plan.height > 0 ? `rant ${n(plan.height)}×${n(plan.width)}, luz ${n(plan.gap)}` : 'bez rantu'}`;
+  // Gotowa pokrywa się zmienia, a nie dostaje drugiej.
+  if (pair) {
+    let result: JobResult = {};
+    const made = yield* compute(ctx, 'Zmieniam pokrywę', { op: 'refit', a: placed(pair.shell), lids: [placed(pair.lid)], lid: spec }, (r) => { result = r; });
+    if (!made || made.length !== 2) return;
+    // Bez śrub skorupa się nie zmienia, więc zostaje dokładnie taka, jaka była.
+    if (pair.lid.shape.cover!.bolts) ctx.tx.replace({ ...pair.shell, shape: made[0]! });
+    ctx.tx.replace({ ...pair.lid, shape: made[1]! });
+    ctx.print(`Zmieniono pokrywę: ${said}${notesText(result)}`);
+    return;
+  }
   function* put(e: SolidEnt, face?: number): Generator<Ask, boolean, Answer> {
     const shape = (yield* compute(ctx, 'Robię pokrywę', { op: 'lid', a: placed(e), ...spec, ...(face !== undefined && { face }) }))?.[0];
     if (!shape) return false;
-    const { type: _, shape: _s, id: _i, ...common } = e;
-    const made = ctx.tx.add({ ...common, type: 'solid', shape });
+    const { type: _, shape: _s, id: _i, covers: _c, ...common } = e;
+    const made = ctx.tx.add({ ...common, type: 'solid', shape, covers: e.id });
     ctx.selection.replace([made.id]);
-    const n = (x: number) => formatNumber(x, 3).replace('.', ',');
-    ctx.print(`Dodano pokrywę: płyta ${n(plan!.plate)}, ${plan!.height > 0 ? `rant ${n(plan!.height)}×${n(plan!.width)}, luz ${n(plan!.gap)}` : 'bez rantu'}`);
+    ctx.print(`Dodano pokrywę: ${said}`);
     return true;
   }
   const target = lidTarget(solids, ctx.selection.entities);

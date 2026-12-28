@@ -122,12 +122,16 @@ export class Shells {
     const thin = this.carved(body, sides, open, early, t);
     if (!later.length) return thin;
     const order = new Map(known.map((f, i) => [f.id, i]));
-    const done = this.returned(thin, later, Math.max(0, hollow.t - t), spans);
+    // Dno podnosi się albo opada, a słupek równy z brzegiem ma się z nim kończyć dalej, więc zmienia wysokość. Niższy zachowuje swoją.
+    const planes = open.flatMap((x) => { const q = h.flatOf(x.face); return q ? [q] : []; });
+    const flush = (f: Feature) => { const end = walk(f.at, f.dir, f.depth!); return planes.some((q) => Math.abs(dot3(q.d, f.dir)) > 1 - 1e-6 && Math.abs(dot3(minus(end, q.o), q.d)) < this.tol(body) * 10); };
+    const fitted = later.map((f) => (f.kind === 'boss' && !f.slot!.rib && flush(f) ? { ...f, depth: f.depth! - (t - hollow.t) } : f));
+    const done = this.returned(thin, fitted, Math.max(0, hollow.t - t), spans);
     return { ...done, ...(done.features && { features: [...done.features].sort((x, y) => (order.get(x.id) ?? Infinity) - (order.get(y.id) ?? Infinity)) }), hollow: thin.hollow! };
   }
 
   /** Nadlewy, żebra i otwory z powrotem na bryle, której ściany cofnęły się o shift. Żebro musi do nich dosięgnąć; ściana, która podeszła bliżej, sama je skróci. */
-  private returned(thin: Shape, later: readonly Feature[], shift: number, spans: ReadonlyMap<number, readonly [number, number]>): Shape {
+  returned(thin: Shape, later: readonly Feature[], shift: number, spans: ReadonlyMap<number, readonly [number, number]>): Shape {
     const { h } = this;
     const { k } = h;
     let now: Shape = thin;
@@ -187,6 +191,7 @@ export class Shells {
   /** Skorupa po innej operacji: pamięta wnętrze, dopóki da się je z powrotem wypełnić. edges to krawędzie, które zaokrąglono albo sfazowano. */
   kept(a: Placed, out: Shape, edges: readonly (readonly number[])[] = []): Shape {
     const { hollow } = a;
+    if (a.cover) out = { ...out, cover: a.cover };
     if (!hollow) return out;
     if (hollow.fixed) return { ...out, hollow };
     const left = new Set((out.features ?? []).map((f) => f.id));
