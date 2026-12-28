@@ -1,12 +1,14 @@
 import type { TopoDS_Shape } from 'replicad-opencascadejs';
 import { withIds } from '../document/features';
+import { WHY_FIXED } from '../document/hollow';
 import { cross3, dot3 } from '../document/looks';
-import { widened } from '../document/pocket';
-import type { Feature, Shape } from '../document/types';
+import { ribSpec, widened } from '../document/pocket';
+import type { Feature, Hollow, Shape } from '../document/types';
 import { I3, type Vec3, isSimilarity3 } from '../geometry/mat3d';
 import { isVoid } from './bosses';
+import { materialOf } from './cover';
 import { Skins, type Triangle, awayFrom } from './facets';
-import type { Holes, Side } from './holes';
+import { type Holes, type Side, across } from './holes';
 import { KernelError, type Placed } from './protocol';
 
 const TOO_THICK = 'Ścianka jest za gruba dla tej bryły: w wąskim miejscu wnętrze by się zamknęło. Zmniejsz grubość';
@@ -25,23 +27,33 @@ export class Shells {
 
   hollow(a: Placed, faces: readonly number[], thick: number): Shape {
     const { h } = this;
-    const { k } = h;
-    if (!(thick > 1e-9)) throw new KernelError('Grubość ścianki musi być większa od zera');
+    const t = this.inside(a, thick);
     if (!faces.length) throw new KernelError('Wskaż co najmniej jedną ścianę, która ma być otwarta');
-    if (!isSimilarity3(a.m)) throw new KernelError('Ta bryła jest rozciągnięta nierówno i nie nadaje się do tej operacji');
-    const t = thick / Math.hypot(a.m[0], a.m[1], a.m[2]);
-    const shape = k.load(a.brep);
+    const shape = h.k.load(a.brep);
     const sides = this.skins.add(shape, h.sides(shape));
-    const known = withIds(a.features ?? []);
-    const tol = Math.max(k.detail(shape).size * 1e-6, 1e-7) * 10;
     const open = [...new Set(faces)].map((i) => sides[i]!);
     if (open.some((x) => !x)) throw new KernelError('Nie znaleziono wskazanej ściany. Wskaż ją jeszcze raz');
+    return this.carved(shape, sides, open, withIds(a.features ?? []), t);
+  }
+
+  /** Grubość w jednostkach kształtu. */
+  private inside(a: Placed, thick: number): number {
+    if (!(thick > 1e-9)) throw new KernelError('Grubość ścianki musi być większa od zera');
+    if (!isSimilarity3(a.m)) throw new KernelError('Ta bryła jest rozciągnięta nierówno i nie nadaje się do tej operacji');
+    return thick / Math.hypot(a.m[0], a.m[1], a.m[2]);
+  }
+  private tol(shape: TopoDS_Shape): number { return Math.max(this.h.k.detail(shape).size * 1e-6, 1e-7) * 10; }
+
+  private carved(shape: TopoDS_Shape, sides: readonly Side[], open: readonly Side[], known: readonly Feature[], t: number): Shape {
+    const { h } = this;
+    const { k } = h;
+    const tol = this.tol(shape);
     const raised = known.filter((f) => f.kind === 'boss').map((f) => ({ f, faces: h.bossFaces(sides, f, tol) }));
     const foreign = new Set([...h.facesOf(shape, sides, known.filter(isVoid)), ...raised.flatMap((x) => x.faces)]);
     if (open.some((x) => foreign.has(x))) throw new KernelError('Otworzyć można tylko ścianę samej bryły, a nie otworu, kieszeni, nadlewu ani żebra');
     if (raised.some(({ faces: own }) => own.some((x) => open.some((y) => h.touching(x, y))))) throw new KernelError('Na otwieranej ścianie stoi nadlew albo żebro. Usuń je przedtem albo otwórz inną ścianę');
 
-    const { body, gone } = this.stripped(a, shape, known);
+    const { body, gone } = this.stripped(shape, known);
     const core = this.core(body, shape, open, t);
     const around = gone.filter((f) => isVoid(f) && f.depth !== null).map((f) => this.coated(f, t));
     const inner = h.solids(around.length ? h.cut(core.body, around) : core.body).filter((x) => core.reaches(x));
@@ -50,9 +62,154 @@ export class Shells {
     // Gdy z bryły po scaleniu ścian nie da się zrobić siatki, zostaje ta sprzed scalenia.
     for (const out of [this.tidied(raw), raw]) {
       if (!k.isValid(out) || h.solids(out).length !== h.solids(shape).length || !(k.volume(out) < k.volume(shape))) continue;
-      try { return h.finish(out, known); } catch (e) { if (!(e instanceof KernelError)) throw e; }
+      try {
+        const done = h.finish(out, known);
+        const whole = k.compound(inner);
+        // Otwory na wylot nie mają ścianki dookoła; wszystkie pozostałe wycięcia należą do kształtu, za którym ona idzie.
+        const through = new Set(gone.filter((f) => f.depth === null));
+        return { ...done, hollow: { t, core: k.packed(whole), gates: open.map((x) => this.gate(whole, x)), around: known.filter((f) => isVoid(f) && !through.has(f)).map((f) => f.id!) } };
+      } catch (e) { if (!(e instanceof KernelError)) throw e; }
     }
     throw new KernelError(TOO_ROUND);
+  }
+
+  /** Punkt otwartej ściany, przez który widać wnętrze. */
+  private gate(inner: TopoDS_Shape, open: Side): Vec3 {
+    const slack = this.h.k.detail(inner).sag * 4;
+    const own = this.skins.of(open);
+    const near = this.skins.add(inner, this.h.sides(inner)).flatMap((x) => this.skins.of(x)).filter((q) => own.some((y) => awayFrom(q.mid, y) < slack));
+    return near.reduce((best, q) => (q.size > best.size ? q : best), near[0] ?? this.skins.main(open)).mid;
+  }
+
+  // ── Zmiana gotowej skorupy ────────────────────────────────────────────────
+
+  /** Nowa grubość. Wnętrze wraca do bryły i jest wycinane od nowa, a to, co dodano po zrobieniu skorupy, na końcu trafia z powrotem na swoje ściany. */
+  changed(a: Placed, thick: number): Shape {
+    const { h } = this;
+    const { k } = h;
+    const { hollow } = a;
+    if (!hollow) throw new KernelError('Ta bryła nie jest skorupą. Zrób z niej skorupę komendą SKORUPA');
+    if (hollow.fixed) throw new KernelError(WHY_FIXED[hollow.fixed]);
+    const t = this.inside(a, thick);
+    const known = withIds(a.features ?? []);
+    const core = k.load(hollow.core);
+    const tol = this.tol(core);
+    const lining = [this.skins.add(core, h.sides(core)).flatMap((x) => this.skins.of(x)), materialOf(k.triangles(core))] as const;
+    // Nadlew albo żebro w środku stoi na ścianie wnętrza albo na innym nadlewie, który tam stoi.
+    const within = (p: Vec3) => lining[1](p) || lining[0].some((q) => awayFrom(p, q) < Math.max(tol, hollow.t * 1e-3));
+    const later = known.filter((f) => f.kind !== 'stud' && (isVoid(f) ? !hollow.around.includes(f.id!) : within(f.at)));
+    const early = known.filter((f) => !later.includes(f));
+    // To, co całe mieści się we wnętrzu, zniknie w nim samo. Zasypać trzeba tylko otwory, które przebijają ściankę.
+    const holes = later.filter((f) => isVoid(f) && !this.outline(f).every(lining[1]));
+    const bare = holes.length ? h.drill({ brep: a.brep, m: I3, features: known }, undefined, [], holes.map((f) => f.id!)) : null;
+    const plain = k.load(bare?.brep ?? a.brep);
+    // Od którego do którego miejsca wolno ciąć każdy otwór: do połowy pustki przed nim i za nim. Ściany się przesuną, ale tego nie przekroczą.
+    const voids = later.filter(isVoid);
+    const spans = new Map(this.pierced(plain, voids).map((walls, i): [number, [number, number]] => {
+      const f = voids[i]!;
+      const end = f.depth ?? Math.max(f.reach ?? 0, ...(f.walls ?? []).map((w) => w[1]));
+      const [before, after] = [walls.filter(([p, q]) => (p + q) / 2 < 0), walls.filter(([p, q]) => (p + q) / 2 > end)];
+      return [f.id!, [before.length ? Math.max(...before.map((w) => w[1])) / 2 : -Infinity, after.length && f.depth === null ? (end + Math.min(...after.map((w) => w[0]))) / 2 : Infinity]];
+    }));
+    const body = this.tidied(h.cut(plain, h.solids(core), 'BRepAlgoAPI_Fuse'));
+    if (!k.isValid(body) || h.solids(body).length !== 1) throw new KernelError('Nie udało się odtworzyć bryły sprzed zrobienia skorupy, więc grubości nie da się zmienić');
+    const sides = this.skins.add(body, h.sides(body));
+    const open = [...new Set(hollow.gates.map((p) => { const away = sides.map((x) => this.skins.of(x).reduce((d, q) => Math.min(d, awayFrom(p, q)), Infinity)); return sides[away.indexOf(Math.min(...away))]!; }))];
+    const thin = this.carved(body, sides, open, early, t);
+    if (!later.length) return thin;
+    const order = new Map(known.map((f, i) => [f.id, i]));
+    const done = this.returned(thin, later, Math.max(0, hollow.t - t), spans);
+    return { ...done, ...(done.features && { features: [...done.features].sort((x, y) => (order.get(x.id) ?? Infinity) - (order.get(y.id) ?? Infinity)) }), hollow: thin.hollow! };
+  }
+
+  /** Nadlewy, żebra i otwory z powrotem na bryle, której ściany cofnęły się o shift. Żebro musi do nich dosięgnąć; ściana, która podeszła bliżej, sama je skróci. */
+  private returned(thin: Shape, later: readonly Feature[], shift: number, spans: ReadonlyMap<number, readonly [number, number]>): Shape {
+    const { h } = this;
+    const { k } = h;
+    let now: Shape = thin;
+    for (const f of later.filter((x) => x.kind === 'boss')) {
+      const s = f.slot!;
+      const [e0, e1] = [0, 1].map((i) => (s.rib?.joined?.[i] ? shift : 0)) as [number, number];
+      const spec = s.rib ? ribSpec(s.length + e0 + e1, f.d, s.rib.h, s.draft) : { boss: true as const, d: f.d, depth: f.depth, slot: (({ u: _, ...rest }) => rest)(s) };
+      const before = new Set((now.features ?? []).map((x) => x.id));
+      const next = h.drill({ brep: now.brep!, m: I3, ...(now.features && { features: now.features }) }, spec, [{ p: walk(f.at, s.u, (e1 - e0) / 2), dir: f.dir, u: s.u, near: true, ...((f.pattern || f.copy) && { tie: { ...(f.pattern && { pattern: f.pattern }), ...(f.copy && { copy: f.copy }) } }) }]);
+      now = { ...next, features: next.features!.map((x) => (before.has(x.id) ? x : { ...x, id: f.id! })) };
+    }
+    const voids = later.filter(isVoid);
+    if (!voids.length) return now;
+    const body = k.load(now.brep!);
+    const [, far] = h.middle(body);
+    const all = this.pierced(body, voids);
+    const placed = voids.map((f, i) => {
+      const [from, to] = spans.get(f.id!)!;
+      const walls = all[i]!.filter(([p, q]) => q > from && p < to);
+      if (!walls.length) throw new KernelError('Po zmianie grubości nie ma ściany, w której był jeden z otworów. Usuń go i spróbuj jeszcze raz');
+      const start = Math.max(walls[0]![0], from);
+      const end = f.depth ?? Math.min(to, far) - start;
+      const { reach: _, walls: _w, lead: _l, ...rest } = f;
+      const moved: Feature = { ...rest, at: walk(f.at, f.dir, start) };
+      return { f: moved, tool: h.cutter(moved, start - Math.max(from, start - far), end) };
+    });
+    const out = this.tidied(h.cut(body, placed.map((x) => x.tool)));
+    if (!k.isValid(out) || h.solids(out).length !== 1) throw new KernelError('Po zmianie grubości otwory rozcięłyby bryłę. Usuń je i spróbuj jeszcze raz');
+    return h.finish(out, [...(now.features ?? []), ...placed.map((x) => x.f)]);
+  }
+
+  /** Ściany na drodze każdego otworu: początki i końce licząc od jego wejścia, także przed nim. */
+  private pierced(body: TopoDS_Shape, voids: readonly Feature[]): [number, number][][] {
+    const { h } = this;
+    if (!voids.length) return [];
+    const [, far] = h.middle(body);
+    // Pięć linii, bo w osi otworu bywa pusto: kieszeń może wychodzić za brzeg, a obrys mieć wyspę.
+    const hits = h.inside(body, voids.flatMap((f) => {
+      const u = f.slot?.u ?? across(f.dir);
+      const w = cross3(f.dir, u);
+      const R = (Math.max(Math.min(f.d, f.slot?.length ?? Infinity), f.head?.d ?? 0) / 2) * 0.97;
+      return [f.at, walk(f.at, u, R), walk(f.at, u, -R), walk(f.at, w, R), walk(f.at, w, -R)].map((p) => ({ p: walk(p, f.dir, -far), q: walk(p, f.dir, far) }));
+    }));
+    return voids.map((f, i) => hits.slice(i * 5, i * 5 + 5).flat().map(([p, q]): [number, number] => [p - far, q - far]).sort((p, q) => p[0] - q[0])
+      .reduce<[number, number][]>((l, w) => { const last = l.at(-1); if (last && w[0] <= last[1] + f.d * 1e-3) last[1] = Math.max(last[1], w[1]); else l.push([...w]); return l; }, []));
+  }
+
+  /** Punkty na ścianach otworu, od wejścia do dna, odrobinę na zewnątrz. */
+  private outline(f: Feature): Vec3[] {
+    const long = f.depth ?? Math.max(f.reach ?? 0, ...(f.walls ?? []).map((w) => w[1]));
+    const u = f.slot?.u ?? across(f.dir);
+    const w = cross3(f.dir, u);
+    const [a, b] = f.slot ? [f.slot.length / 2, f.d / 2] : [f.d / 2, f.d / 2];
+    return [0.04, 0.35, 0.65, 1].flatMap((k) => Array.from({ length: 12 }, (_, i) => { const t = (i * Math.PI) / 6; return walk(walk(walk(f.at, f.dir, long * k), u, a * Math.cos(t) * 0.98), w, b * Math.sin(t) * 0.98); }));
+  }
+
+  /** Skorupa po innej operacji: pamięta wnętrze, dopóki da się je z powrotem wypełnić. edges to krawędzie, które zaokrąglono albo sfazowano. */
+  kept(a: Placed, out: Shape, edges: readonly (readonly number[])[] = []): Shape {
+    const { hollow } = a;
+    if (!hollow) return out;
+    if (hollow.fixed) return { ...out, hollow };
+    const left = new Set((out.features ?? []).map((f) => f.id));
+    let next: Hollow = { ...hollow, around: hollow.around.filter((id) => left.has(id)) };
+    if (edges.length) {
+      const { h } = this;
+      const core = h.k.load(hollow.core);
+      const lining = this.skins.add(core, h.sides(core)).flatMap((x) => this.skins.of(x));
+      const shape = h.k.load(a.brep);
+      const sides = this.skins.add(shape, h.sides(shape));
+      const known = withIds(a.features ?? []);
+      const tol = this.tol(shape);
+      const own = new Set([...h.facesOf(shape, sides, known.filter(isVoid)), ...known.filter((f) => f.kind === 'boss').flatMap((f) => h.bossFaces(sides, f, tol))]);
+      const slack = h.k.detail(shape).sag * 2;
+      const on = (p: Vec3) => lining.some((q) => awayFrom(p, q) < slack);
+      for (const line of edges) {
+        const i = Math.floor(line.length / 6) * 3;
+        const [p, q] = [{ x: line[i - 3]!, y: line[i - 2]!, z: line[i - 1]! }, { x: line[i]!, y: line[i + 1]!, z: line[i + 2]! }];
+        const mid = { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2, z: (p.z + q.z) / 2 };
+        if (!on(mid)) continue;
+        const near = [...sides].map((x) => ({ x, d: this.skins.of(x).reduce((d, y) => Math.min(d, awayFrom(mid, y)), Infinity) })).sort((x, y) => x.d - y.d).slice(0, 2).map(({ x }) => x);
+        // Krawędź otworu albo nadlewu znika razem z nim, gdy bryła wraca do stanu sprzed skorupy.
+        if (near.some((x) => own.has(x))) continue;
+        if (near.every((x) => on(this.skins.main(x).mid))) next = { ...next, soft: true }; else return { ...out, hollow: { t: hollow.t, fixed: 'rim' } };
+      }
+    }
+    return { ...out, hollow: next };
   }
 
   /** Bryła ze scalonymi ścianami, a gdy silnik nie umie ich scalić, taka, jaka była. */
@@ -62,14 +219,15 @@ export class Shells {
   }
 
   /** Bryła bez wszystkiego, co da się z niej zdjąć. To, czego się nie da, zostaje jej częścią i ścianka idzie za tym. */
-  private stripped(a: Placed, shape: TopoDS_Shape, known: readonly Feature[]): { body: TopoDS_Shape; gone: Feature[] } {
+  private stripped(shape: TopoDS_Shape, known: readonly Feature[]): { body: TopoDS_Shape; gone: Feature[] } {
     const { h } = this;
     const list = known.filter((f) => f.kind !== 'stud');
     if (!list.length) return { body: shape, gone: [] };
     const without = (brep: string, features: readonly Feature[], drop: readonly Feature[]) => { try { return h.drill({ brep, m: I3, features }, undefined, [], drop.map((f) => f.id!)); } catch (e) { if (e instanceof KernelError) return null; throw e; } };
-    const all = without(a.brep, known, list);
+    const brep = h.k.packed(shape);
+    const all = without(brep, known, list);
     if (all) return { body: h.k.load(all.brep!), gone: list };
-    let now: Pick<Shape, 'brep' | 'features'> = { brep: a.brep, features: known };
+    let now: Pick<Shape, 'brep' | 'features'> = { brep, features: known };
     const gone: Feature[] = [];
     for (const f of list) {
       const next = now.features?.some((x) => x.id === f.id) ? without(now.brep!, now.features, [f]) : null;

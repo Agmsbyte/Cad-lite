@@ -51,6 +51,7 @@ interface Round { readonly c: Vec; readonly r: number; readonly tol: number }
 
 export class Runner {
   private readonly holes = new Holes(this);
+  private readonly shells = new Shells(this.holes);
   constructor(readonly oc: OC, readonly s: Scope) {}
 
   run(job: Job): JobResult {
@@ -84,11 +85,12 @@ export class Runner {
       case 'union': return { shapes: [this.combine('union', job.a, job.b)] };
       case 'subtract': return { shapes: [this.combine('subtract', job.a, job.b)] };
       case 'intersect': return { shapes: [this.combine('intersect', job.a, job.b)] };
-      case 'fillet': case 'chamfer': return { shapes: [this.soften(job.op, job.a, job.edges, job.size)] };
-      case 'draft': return { shapes: [new Tilts(this.holes).tilt(job.a, job.faces, job.angle, job.base)] };
-      case 'shell': return { shapes: [new Shells(this.holes).hollow(job.a, job.faces, job.t)] };
+      case 'fillet': case 'chamfer': return { shapes: [this.shells.kept(job.a, this.soften(job.op, job.a, job.edges, job.size), job.edges)] };
+      case 'draft': { const shape = new Tilts(this.holes).tilt(job.a, job.faces, job.angle, job.base); return { shapes: [job.a.hollow ? { ...shape, hollow: { t: job.a.hollow.t, fixed: job.a.hollow.fixed ?? 'draft' } } : shape] }; }
+      case 'shell': return { shapes: [this.shells.hollow(job.a, job.faces, job.t)] };
+      case 'reshell': return { shapes: [this.shells.changed(job.a, job.t)] };
       case 'walls': return { faces: new Tilts(this.holes).walls(job.a, job.base) };
-      case 'hole': return { shapes: [this.holes.drill(job.a, job.spec, job.spots, job.drop)] };
+      case 'hole': return { shapes: [this.shells.kept(job.a, this.holes.drill(job.a, job.spec, job.spots, job.drop))] };
       case 'survey': return { features: this.surveyed(job.a) };
       case 'recognize': { const shape = this.load(job.a.brep); return { features: this.holes.recognize(shape, job.a.features ?? [], job.a.mesh ?? this.triangles(shape)) }; }
       case 'cylinders': return { cylinders: this.holes.cylinders(this.load(job.a.brep)) };
@@ -358,16 +360,17 @@ export class Runner {
     return shape;
   }
 
+  /** Sam dokładny kształt, bez siatki. */
+  packed(shape: TopoDS_Shape): string { this.oc.BinTools.Write(shape, '/out.bin', this.progress()); return toBase64(this.oc.FS.readFile('/out.bin')); }
   solid(shape: TopoDS_Shape): Shape {
     const { oc } = this;
     if (shape.IsNull() || !this.isValid(shape)) throw new KernelError('Wyszła niepoprawna bryła. Sprawdź, czy obrys się nie przecina');
     // Zapis przed siatką: plik rysunku nie potrzebuje jej drugi raz.
-    oc.BinTools.Write(shape, '/out.bin', this.progress());
-    const bytes = oc.FS.readFile('/out.bin');
+    const brep = this.packed(shape);
     const [v, a] = [this.s.use(new oc.GProp_GProps()), this.s.use(new oc.GProp_GProps())];
     oc.BRepGProp.VolumeProperties(shape, v, false, false, false);
     oc.BRepGProp.SurfaceProperties(shape, a, false, false);
-    return { brep: toBase64(bytes), ...this.mesh(shape), volume: Math.abs(v.Mass()), area: a.Mass() };
+    return { brep, ...this.mesh(shape), volume: Math.abs(v.Mass()), area: a.Mass() };
   }
 
   private mesh(shape: TopoDS_Shape): Omit<Shape, 'brep'> { return { ...this.triangles(shape), edges: this.edgesOf(shape).map((e) => e.line) }; }

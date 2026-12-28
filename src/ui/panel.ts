@@ -6,12 +6,14 @@ import { linked } from '../document/dimLinks';
 import { finishText, isMark, stands, undocked } from '../document/finish';
 import { GEO, isDatum, isFrame, withNormal } from '../document/gtol';
 import { chooseHoles } from '../commands/holeEdit';
+import { holdThickness } from '../commands/shell';
 import { setBreaks, turnBreaks } from '../document/breaks';
 import { setCutouts } from '../document/cutout';
 import { setHalf } from '../document/half';
 import { patternText } from '../document/holePattern';
 import { columns, fromZero, renumbered, viewOf } from '../document/holeTable';
 import { describeHole, moveFeature, withIds } from '../document/features';
+import { WHY_FIXED, thicknessOf } from '../document/hollow';
 import { linkedLeader } from '../document/leaderLinks';
 import { dockPoint } from '../document/parts';
 import { attached } from '../document/hatch';
@@ -313,8 +315,9 @@ export class Panel {
           ...row('Wymiary', [b.maxX - b.minX, b.maxY - b.minY, b.maxZ - b.minZ].map(f).join(' × ')),
           ...row('Objętość', `${f(volume)} ${units}³`), ...row('Powierzchnia', `${f(area)} ${units}²`),
           ...(e.shape.brep ? [] : row('Rodzaj', 'siatka: bez składania i STEP')),
+          ...this.thickness(e),
           ...this.holes(e),
-          ...(e.shape.brep ? [h('div', { class: 'buttons wide' }, h('button', { type: 'button', class: 'btn', onclick: () => this.cad.run('HOLE') }, 'Dodaj otwory'), h('button', { type: 'button', class: 'btn', title: 'Rowek pod wpust, zwykły rowek, kieszeń prostokątna albo rowek w piaście', onclick: () => this.cad.run('POCKET') }, 'Dodaj kieszeń'), h('button', { type: 'button', class: 'btn', title: 'Materiał rosnący od ściany bryły na podaną wysokość, z narysowanego obrysu', onclick: () => this.cad.run('BOSS') }, 'Dodaj nadlew'), h('button', { type: 'button', class: 'btn', title: 'Cienka ściana o prostym albo ukośnym grzbiecie, która wzmacnia bryłę', onclick: () => this.cad.run('RIB') }, 'Dodaj żebro'), h('button', { type: 'button', class: 'btn', title: 'Ściany boczne pochylone do środka, żeby odlew dał się wyjąć z formy', onclick: () => this.cad.run('DRAFTFACE') }, 'Pochyl ściany'), h('button', { type: 'button', class: 'btn', title: 'Bryła wydrążona od środka do ścianek o podanej grubości, z otwartymi ścianami, które wskażesz', onclick: () => this.cad.run('SHELL') }, 'Zrób skorupę'), h('button', { type: 'button', class: 'btn', title: 'Gwint na istniejącym wałku albo w otworze', onclick: () => this.cad.run('THREAD') }, 'Dodaj gwint'), h('button', { type: 'button', class: 'btn', title: 'Szuka otworów, których program jeszcze nie zna, np. wyciętych walcem', onclick: () => this.cad.run('HOLEFIND') }, 'Rozpoznaj otwory'))] : []),
+          ...(e.shape.brep ? [h('div', { class: 'buttons wide' }, h('button', { type: 'button', class: 'btn', onclick: () => this.cad.run('HOLE') }, 'Dodaj otwory'), h('button', { type: 'button', class: 'btn', title: 'Rowek pod wpust, zwykły rowek, kieszeń prostokątna albo rowek w piaście', onclick: () => this.cad.run('POCKET') }, 'Dodaj kieszeń'), h('button', { type: 'button', class: 'btn', title: 'Materiał rosnący od ściany bryły na podaną wysokość, z narysowanego obrysu', onclick: () => this.cad.run('BOSS') }, 'Dodaj nadlew'), h('button', { type: 'button', class: 'btn', title: 'Cienka ściana o prostym albo ukośnym grzbiecie, która wzmacnia bryłę', onclick: () => this.cad.run('RIB') }, 'Dodaj żebro'), h('button', { type: 'button', class: 'btn', title: 'Ściany boczne pochylone do środka, żeby odlew dał się wyjąć z formy', onclick: () => this.cad.run('DRAFTFACE') }, 'Pochyl ściany'), ...(e.shape.hollow ? [] : [h('button', { type: 'button', class: 'btn', title: 'Bryła wydrążona od środka do ścianek o podanej grubości, z otwartymi ścianami, które wskażesz', onclick: () => this.cad.run('SHELL') }, 'Zrób skorupę')]), h('button', { type: 'button', class: 'btn', title: 'Gwint na istniejącym wałku albo w otworze', onclick: () => this.cad.run('THREAD') }, 'Dodaj gwint'), h('button', { type: 'button', class: 'btn', title: 'Szuka otworów, których program jeszcze nie zna, np. wyciętych walcem', onclick: () => this.cad.run('HOLEFIND') }, 'Rozpoznaj otwory'))] : []),
         ];
       }
       case 'view': return [
@@ -477,6 +480,22 @@ export class Panel {
   }
 
   /** Lista otworów bryły, jednakowe razem, z przyciskami do zmiany i usunięcia całej grupy. */
+  /** Grubość ścianek skorupy: pole do zmiany albo powód, dla którego zmienić się jej nie da. */
+  private thickness(e: SolidEnt): Node[] {
+    const t = thicknessOf(e);
+    if (t === null) return [];
+    const { fixed } = e.shape.hollow!;
+    if (fixed) return [h('label', {}, 'Ścianka skorupy'), h('output', {}, formatNumber(t, 4).replace('.', this.doc.modelSettings.comma ? ',' : '.')), h('p', { class: 'hint wide' }, `${WHY_FIXED[fixed]}.`)];
+    const nodes = this.number('p-shell', 'Ścianka skorupy', t, (n) => {
+      // Do czasu wyniku, a także po odmowie, pole pokazuje grubość, którą bryła naprawdę ma.
+      (nodes[1] as HTMLInputElement).value = formatNumber(t, 4);
+      if (!(n > 0)) { this.say('Grubość ścianki musi być większa od zera'); return; }
+      holdThickness({ solid: e.id, t: n });
+      this.cad.run('SHELL');
+    });
+    return nodes;
+  }
+
   private holes(e: SolidEnt): Node[] {
     const { units, comma } = this.doc.modelSettings;
     const groups = new Map<string, number[]>();

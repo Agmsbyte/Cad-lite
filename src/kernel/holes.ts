@@ -17,7 +17,7 @@ const shapeOf = (s: HoleSpec, dir: Vec3, u?: Vec3): Pick<Feature, 'kind' | 'slot
 const minus = (a: Vec3, b: Vec3): Vec3 => ({ x: a.x - b.x, y: a.y - b.y, z: a.z - b.z });
 const cross3 = (a: Vec3, b: Vec3): Vec3 => ({ x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x });
 /** Dowolny kierunek prostopadły do d. */
-const across = (d: Vec3): Vec3 => { const c = cross3(d, Math.abs(d.x) < 0.9 ? { x: 1, y: 0, z: 0 } : { x: 0, y: 1, z: 0 }); const l = Math.hypot(c.x, c.y, c.z); return { x: c.x / l, y: c.y / l, z: c.z / l }; };
+export const across = (d: Vec3): Vec3 => { const c = cross3(d, Math.abs(d.x) < 0.9 ? { x: 1, y: 0, z: 0 } : { x: 0, y: 1, z: 0 }); const l = Math.hypot(c.x, c.y, c.z); return { x: c.x / l, y: c.y / l, z: c.z / l }; };
 const offAxis = (o: Vec3, d: Vec3, p: Vec3): number => { const c = cross3(minus(p, o), d); return Math.hypot(c.x, c.y, c.z); };
 /** Gdzie na krawędzi czytamy punkty; pierwszy i ostatni to jej końce. */
 const SAMPLES = [0, 0.13, 0.26, 0.38, 0.5, 0.63, 0.74, 0.87, 1];
@@ -852,7 +852,8 @@ export class Holes {
       const beyond = last.b + f.d * 0.32;
       // Otwór nieprzelotowy, który kończy się w innym otworze, nadal jest nieprzelotowy i ma swoją głębokość.
       const joined = hole && f.depth !== null && f.depth > last.b - tol && list.some((o) => o !== f && isVoid(o) && within(o, walk(f.at, f.dir, beyond)));
-      const open = hole && !joined && !solid(f, beyond) && (f.depth === null || (!m.tip(f, last.b) && !some(f, beyond)));
+      // Pod płaskim dnem bywa cienka ścianka, więc materiał sprawdza się też tuż za nim.
+      const open = hole && !joined && !solid(f, beyond) && (f.depth === null || (!m.tip(f, last.b) && !some(f, beyond) && !solid(f, last.b + f.d * 0.02)));
       // Wejście zasłonięte, a drugi koniec wolny: to otwór wiercony od drugiej strony.
       if (open && !turned && !head && (!thread || thread.length === null) && solid(f, top - f.d * 0.05)) {
         return one({ ...rest, ...(thread && { thread }), at: walk(f.at, f.dir, last.b), dir: walk({ x: 0, y: 0, z: 0 }, f.dir, -1), depth: last.b - core.a }, true);

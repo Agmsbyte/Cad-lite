@@ -1,14 +1,44 @@
 import { formatNumber } from '../document/dimension';
-import type { Entity, SolidEnt } from '../document/types';
+import { WHY_FIXED, thicknessOf } from '../document/hollow';
+import type { Entity, EntityId, SolidEnt } from '../document/types';
 import { type CommandContext, type CommandDef, type FaceRef, type Script, askNumber } from '../interaction/command';
 import { compute, inModel, placed } from './solids';
 
 const same = (a: FaceRef, b: FaceRef) => a.id === b.id && a.i === b.i;
 
+/** Nowa grubość wpisana w panelu. */
+export interface Thickness { readonly solid: EntityId; readonly t: number }
+let held: Thickness | null = null;
+export const holdThickness = (t: Thickness | null): void => { held = t; };
+const shownAs = (n: number) => formatNumber(n, 4).replace('.', ',');
+
+/** Inna grubość gotowej skorupy. Bez podanej pyta o nią. */
+function* change(ctx: CommandContext, e: SolidEnt, given?: number): Script {
+  const old = thicknessOf(e)!;
+  const { hollow } = e.shape;
+  if (hollow!.fixed) { ctx.print(WHY_FIXED[hollow!.fixed]); return; }
+  const t = given ?? (yield* askNumber('Nowa grubość ścianki', { def: Number(formatNumber(old, 4)), positive: true }));
+  if (typeof t !== 'number') return;
+  if (!(t > 0)) { ctx.print('Grubość ścianki musi być większa od zera'); return; }
+  if (shownAs(t) === shownAs(old)) { ctx.print(`Ścianka ma już grubość ${shownAs(t)}`); return; }
+  const shape = (yield* compute(ctx, 'Zmieniam grubość ścianki', { op: 'reshell', a: placed(e), t }))?.[0];
+  if (!shape) return;
+  ctx.tx.replace({ ...e, shape });
+  const lost = (e.shape.features?.length ?? 0) - (shape.features?.length ?? 0);
+  ctx.print(`Zmieniono grubość ścianki: ${shownAs(old)} → ${shownAs(t)}${hollow!.soft ? '. Zaokrąglenia wewnątrz zrób jeszcze raz' : ''}${lost > 0 ? `. Otwory i nadlewy, których już nie ma: ${lost}` : ''}`);
+}
+
 function* shell(ctx: CommandContext): Script {
   const { doc } = ctx;
   const usable = (e: Entity): e is SolidEnt => e.type === 'solid' && !!e.shape.brep && doc.isEditable(e);
-  if (![...doc.entities.values()].some(usable)) { ctx.print('Model nie ma brył z dokładnym kształtem. Utwórz bryłę albo wczytaj ją ze STEP'); return; }
+  const wanted = held;
+  held = null;
+  const solids = [...doc.entities.values()].filter(usable);
+  // Gdy wiadomo, o którą skorupę chodzi, nie trzeba niczego wskazywać.
+  const picked = ctx.selection.entities.filter(usable);
+  const known = wanted ? solids.find((e) => e.id === wanted.solid) : picked.length === 1 ? picked[0] : solids.length === 1 ? solids[0] : undefined;
+  if (known?.shape.hollow) { yield* change(ctx, known, wanted?.t); return; }
+  if (!solids.length) { ctx.print('Model nie ma brył z dokładnym kształtem. Utwórz bryłę albo wczytaj ją ze STEP'); return; }
   ctx.ui('space-open');
   let t = (ctx.vars['shell'] as number) ?? 2;
   let chosen: FaceRef[] = [];
@@ -18,6 +48,7 @@ function* shell(ctx: CommandContext): Script {
     if (a.t === 'enter') break;
     if (a.t === 'number') t = a.n;
     else if (a.t === 'face') {
+      if (a.e.shape.hollow) { yield* change(ctx, a.e); return; }
       const f: FaceRef = { id: a.e.id, i: a.i };
       chosen = chosen.some((c) => same(c, f)) ? chosen.filter((c) => !same(c, f)) : [...chosen, f];
     } else if (a.t === 'key') {

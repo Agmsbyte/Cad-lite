@@ -119,7 +119,16 @@ export interface Shape {
   readonly volume?: number;
   readonly area?: number;
   readonly features?: readonly Feature[];
+  /** Bryła jest skorupą i pamięta swoje wnętrze, żeby dało się zmienić grubość ścianek. */
+  readonly hollow?: Hollow;
 }
+/**
+ * Skorupa w układzie i jednostkach kształtu. core to wycięte wnętrze (jak brep), gates punkty na otwartych ścianach, a around numery otworów
+ * ślepych i kieszeni, wokół których idzie ścianka. soft: ktoś zaokrąglił krawędzie wnętrza. fixed mówi, czemu grubości nie da się już zmienić.
+ */
+export type Hollow = { readonly t: number } & (
+  | { readonly core: string; readonly gates: readonly Vec3[]; readonly around: readonly number[]; readonly soft?: true; readonly fixed?: undefined }
+  | { readonly fixed: 'rim' | 'draft'; readonly core?: undefined; readonly soft?: undefined });
 /** Gwint: oznaczenie, średnica zewnętrzna i rdzenia, długość od wejścia albo od dna pogłębienia walcowego (null = na całym walcu). */
 export interface Thread { readonly name: string; readonly d: number; readonly core: number; readonly length: number | null }
 /** Otwór albo nagwintowany czop, w układzie i jednostkach kształtu. Bryła jest dokładna, a to mówi, czym są jej walce. */

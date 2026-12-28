@@ -84,6 +84,9 @@ describe('skorupa z otworami i nadlewami', () => {
     const tip = hole(box(80, 50, 30), { d: 6, depth: 8 }, { x: -9, y: 25, z: 15 }, X); const q = 6 / Math.sqrt(3); expect(hollow(tip, flat(tip, 'z', 30), 3).volume!).toBeCloseTo(OPEN - (tip.volume! - BOX) * -1 + Math.PI * 36 * (8 + 3 / Math.sqrt(3) - 3 + q / 3), 3);
     const p = hole(box(80, 50, 30), { d: 14, depth: 5, slot: { length: 20, r: 3 } }, { x: 40, y: 25, z: -9 }, UP, X); const t = hollow(p, flat(p, 'z', 30), 3); expect(t.volume!).toBeCloseTo(OPEN - rounded(20, 14, 3) * 5 + rounded(26, 20, 6) * 5, 3); expect(t.features).toHaveLength(1);
   });
+  it('otwór ślepy z cienkim dnem nadal jest ślepy', () => {
+    for (const spec of [{ d: 8, depth: 6, flat: true as const }, { d: 8, depth: 6 }, { d: 5, depth: 8, flat: true as const, head: { kind: 'bore' as const, d: 9, depth: 3 } }]) { const b = hole(box(80, 50, 30), spec, { x: 40, y: 25, z: -9 }, UP); const s = hollow(b, flat(b, 'z', 30), 1); expect(s.features!.map((f) => describeHole(f, 1, ','))).toEqual(b.features!.map((f) => describeHole(f, 1, ','))); }
+  });
   it('nadlew i żebro na zewnątrz zostają pełne', () => {
     const disc = { closed: true as const, pts: [{ x: -4, y: 0, bulge: 1 }, { x: 4, y: 0, bulge: 1 }] }; const b = hole(box(80, 50, 30), { boss: true, d: 8, depth: 10, slot: { length: 8, r: 0, loops: [disc] } }, { x: 99, y: 25, z: 15 }, X, { x: 0, y: 1, z: 0 }); const s = hollow(b, flat(b, 'z', 30), 3); expect(s.volume!).toBeCloseTo(OPEN + Math.PI * 160, 3); expect(s.features!.map((f) => f.kind)).toEqual(['boss']);
     const l = union(box(80, 50, 30), box(20, 50, 30), shift3(0, 0, 30)); const r = hole(l, ribSpec(40, 5, [20, 0]), { x: 40, y: 25, z: 99 }, UP, X); const t = hollow(r, flat(r, 'z', 60), 3); expect(t.volume!).toBeCloseTo(hollow(l, flat(l, 'z', 60), 3).volume! + r.volume! - l.volume!, 3); expect(t.features).toHaveLength(1);

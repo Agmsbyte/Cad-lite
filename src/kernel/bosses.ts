@@ -31,7 +31,7 @@ export class Bosses {
     const shape = k.uncrooked(k.load(a.brep));
     const known = withIds(a.features ?? []);
     const old = (id: number): Feature => { const f = known.find((x) => x.id === id && x.kind === 'boss'); if (!f) throw new KernelError('Tego nadlewu nie ma już w bryle. Wskaż go jeszcze raz'); return f; };
-    const next = spots.map(({ p, dir, id, u, tie }) => ({ f: localFeature({ d: spec!.d, depth: spec!.depth, kind: 'boss', at: p, dir, slot: { ...spec!.slot!, u: u! }, ...tie } as Feature, a.m), was: id === undefined ? null : old(id) }));
+    const next = spots.map(({ p, dir, id, u, tie, near }) => ({ near, f: localFeature({ d: spec!.d, depth: spec!.depth, kind: 'boss', at: p, dir, slot: { ...spec!.slot!, u: u! }, ...tie } as Feature, a.m), was: id === undefined ? null : old(id) }));
     for (const { f } of next) Ribs.check(f);
     if (spec && !(spec.depth !== null && spec.depth > 1e-9 && spec.slot?.loops?.length)) throw new KernelError('Nadlew potrzebuje obrysu i wysokości większej od zera');
     for (const { f } of next) Pockets.angle(f);
@@ -57,7 +57,7 @@ export class Bosses {
     }
     gone.forEach((f, i) => { body = this.strip(body, f, known.filter((x) => isVoid(x) && !closed.includes(x)), known.filter((x) => x.kind === 'boss' && !gone.slice(0, i + 1).includes(x))); });
 
-    const seats = next.map(({ f, was }): { f: Feature; deep: number; merged: boolean } => (isRib(f) ? { ...this.ribs.seat(body, f, was, tol, known.filter((x) => !gone.includes(x))), merged: false } : this.seat(body, f, was, tol)));
+    const seats = next.map(({ f, was, near }): { f: Feature; deep: number; merged: boolean } => (isRib(f) ? { ...this.ribs.seat(body, f, was ?? (near ? f : null), tol, known.filter((x) => !gone.includes(x))), merged: false } : this.seat(body, f, was ?? (near ? f : null), tol)));
     for (const { f } of seats) {
       const shut = isRib(f) && known.find((g) => isVoid(g) && !closed.includes(g) && this.ribs.blocks(f, g, tol));
       if (shut) throw new KernelError('Żebro zakryłoby otwór, który jest na jego drodze. Skróć je albo przesuń');
