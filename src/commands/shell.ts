@@ -4,6 +4,7 @@ import type { Entity, EntityId, SolidEnt } from '../document/types';
 import { type CommandContext, type CommandDef, type FaceRef, type Script, askNumber } from '../interaction/command';
 import type { Job, JobResult } from '../kernel/protocol';
 import { fitText, lidsOf } from './lidFit';
+import { applyScrews, followScrews, followText } from './screws';
 import { compute, inModel, placed } from './solids';
 
 const same = (a: FaceRef, b: FaceRef) => a.id === b.id && a.i === b.i;
@@ -33,15 +34,18 @@ function* change(ctx: CommandContext, e: SolidEnt, given?: number): Script {
   const shape = shapes?.[0];
   if (!shape) return;
   const { least } = result;
+  const moved = result.failed?.what === 'lid' ? [] : lids.map((x, i): SolidEnt => ({ ...x, shape: shapes![i + 1]! }));
+  const screws = yield* followScrews(ctx, [{ ...e, shape }, ...moved]);
   ctx.tx.replace({ ...e, shape });
-  if (result.failed?.what !== 'lid') lids.forEach((x, i) => ctx.tx.replace({ ...x, shape: shapes![i + 1]! }));
+  for (const x of moved) ctx.tx.replace(x);
+  if (screws) applyScrews(ctx, screws);
   const lost = (e.shape.features?.length ?? 0) - (shape.features?.length ?? 0);
-  ctx.print(`Zmieniono grubość ścianki: ${shownAs(old)} → ${shownAs(t)}${hollow!.soft ? '. Zaokrąglenia wewnątrz zrób jeszcze raz' : ''}${lost > 0 ? `. Otwory i nadlewy, których już nie ma: ${lost}` : ''}${thinAt(least)}${lids.length ? fitText(result, lids) : ''}`);
+  ctx.print(`Zmieniono grubość ścianki: ${shownAs(old)} → ${shownAs(t)}${hollow!.soft ? '. Zaokrąglenia wewnątrz zrób jeszcze raz' : ''}${lost > 0 ? `. Otwory i nadlewy, których już nie ma: ${lost}` : ''}${thinAt(least)}${lids.length ? fitText(result, lids) : ''}${followText(screws)}`);
 }
 
 function* shell(ctx: CommandContext): Script {
   const { doc } = ctx;
-  const usable = (e: Entity): e is SolidEnt => e.type === 'solid' && !!e.shape.brep && doc.isEditable(e);
+  const usable = (e: Entity): e is SolidEnt => e.type === 'solid' && !!e.shape.brep && !e.shape.screw && doc.isEditable(e);
   const wanted = held;
   held = null;
   const solids = [...doc.entities.values()].filter(usable);

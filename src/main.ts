@@ -3,7 +3,7 @@ import { copyToClipboard } from './commands/modify';
 import { SCALES, addLayout, duplicateLayout, paperName, scaleLabel } from './document/layout';
 import { holeCells } from './document/holeTable';
 import { partsCsv } from './document/parts';
-import { type LeaderEnt, MODEL, type PartsEnt, type Picture } from './document/types';
+import { type LeaderEnt, MODEL, type PartsEnt, type Picture, type SolidEnt } from './document/types';
 import { DRAW } from './commands/draw';
 import { MODIFY, VIEW } from './commands/modify';
 import { blockProblem, endBlockEdit } from './document/blockEdit';
@@ -383,14 +383,14 @@ const actions: Record<string, () => void | Promise<void>> = {
   boss: () => queueMicrotask(() => openPocket((plan) => { holdPocket(plan as PocketPlan); run('BOSS'); }, undefined, profilesOf(selection.entities, { doc }).length > 0, 'boss')),
   rib: () => queueMicrotask(() => openPocket((plan) => { holdPocket(plan as PocketPlan); run('RIB'); }, undefined, ribLines(selection.entities, 1).length > 0, 'rib')),
   bolt: () => queueMicrotask(() => {
-    const pair = boltPair([...doc.entities.values()].filter((e) => e.type === 'solid'), selection.entities);
+    const pair = boltPair([...doc.entities.values()].filter((e): e is SolidEnt => e.type === 'solid' && !e.shape.screw), selection.entities);
     const known = pair && pair !== 'lid' ? pair : null;
     const now = known && known.lid.covers === known.shell.id ? boltsNow(known.lid, UNIT_MM[doc.modelSettings.units]) : null;
     openBolt((plan) => { holdBolts(plan); run('BOLT'); }, { round: !!known && (roundMouth(known.shell.shape) || now?.count != null), ready: !!known, now });
   }),
   lid: () => queueMicrotask(() => {
     const pair = lidPair(doc, selection.entities);
-    openLid((plan) => { holdLid(plan); run('LID'); }, !!lidTarget([...doc.entities.values()].filter((e) => e.type === 'solid'), selection.entities), pair && lidNow(pair.lid, UNIT_MM[doc.modelSettings.units]));
+    openLid((plan) => { holdLid(plan); run('LID'); }, !!lidTarget([...doc.entities.values()].filter((e): e is SolidEnt => e.type === 'solid' && !e.shape.screw), selection.entities), pair && lidNow(pair.lid, UNIT_MM[doc.modelSettings.units]));
   }),
   hole: () => queueMicrotask(() => openHole((spec) => { holdHole(spec); run('HOLE'); })),
   // Miejsca otworów wskazuje się na rysunku płaskim, bo tam działa przyciąganie i współrzędne.
@@ -549,7 +549,7 @@ const GROUPS: [string, string[]][] = [
   ['Wymiaruj', ['DIMLINEAR', 'DIMALIGNED', 'DIMRADIUS', 'DIMDIAMETER', 'DIMHALF', 'DIMANGULAR', 'DIMTOL', 'GTOL', 'DATUM']],
   ['Opisz', ['LEADER', 'LEADERADD', 'SURFACE', 'HOLENOTE', 'HOLETABLE', 'BALLOON', 'PARTSLIST']],
   ['Zmień', ['MOVE', 'COPY', 'ROTATE', 'SCALE', 'MIRROR', 'TRIM', 'EXTEND', 'OFFSET', 'FILLET', 'CHAMFER', 'ARRAY', 'JOIN', 'EXPLODE', 'ERASE']],
-  ['Bryły', ['EXTRUDE', 'REVOLVE', 'BOX', 'CYLINDER', 'SPHERE', 'UNION', 'SUBTRACT', 'INTERSECT', 'FILLETEDGE', 'CHAMFEREDGE', 'DRAFTFACE', 'SHELL', 'LID', 'BOLT', 'HOLE', 'POCKET', 'BOSS', 'RIB', 'THREAD', 'HOLEEDIT', 'HOLEPATTERN', 'HOLEMOVE', 'HOLEERASE', 'HOLEFIND', 'MOVEZ', 'ROTATE3D']],
+  ['Bryły', ['EXTRUDE', 'REVOLVE', 'BOX', 'CYLINDER', 'SPHERE', 'UNION', 'SUBTRACT', 'INTERSECT', 'FILLETEDGE', 'CHAMFEREDGE', 'DRAFTFACE', 'SHELL', 'LID', 'BOLT', 'SCREWS', 'HOLE', 'POCKET', 'BOSS', 'RIB', 'THREAD', 'HOLEEDIT', 'HOLEPATTERN', 'HOLEMOVE', 'HOLEERASE', 'HOLEFIND', 'MOVEZ', 'ROTATE3D']],
   ['Bloki', ['BLOCK', 'INSERT', 'BEDIT']],
   ['Podkład', ['IMAGE', 'PDFATTACH', 'IMAGESCALE']],
   ['Arkusz', ['MVIEW', 'VIEWBASE', 'SECTIONVIEW', 'STEPSECTION', 'PROFILEVIEW', 'HALFVIEW', 'CUTOUT', 'DETAILVIEW', 'BREAKVIEW', 'ARRANGEVIEWS']],

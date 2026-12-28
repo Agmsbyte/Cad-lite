@@ -123,6 +123,8 @@ export interface Shape {
   readonly hollow?: Hollow;
   /** Bryła jest pokrywą skorupy i pamięta, jak ją zrobiono, żeby mogła iść za skorupą. */
   readonly cover?: Cover;
+  /** Bryła jest śrubą z normy. Każda zmiana kształtu odbiera jej to oznaczenie. */
+  readonly screw?: ScrewMark;
 }
 /**
  * Skorupa w układzie i jednostkach kształtu. core to wycięte wnętrze (jak brep), gates punkty na otwartych ścianach, a around numery otworów
@@ -139,6 +141,11 @@ export interface Cover {
   readonly plate: number; readonly height: number; readonly width: number; readonly gap: number;
   readonly at: Vec3; readonly n: Vec3; readonly area: number; readonly ring?: string; readonly bolts?: CoverBolts;
 }
+/**
+ * Śruba z normy; długość w milimetrach. Kształt ma oś z i łeb u góry, a punkt zerowy tam, skąd mierzy się długość:
+ * na wierzchu łba stożkowego (ISO 10642) albo pod łbem walcowym (ISO 4762) i sześciokątnym (ISO 4017).
+ */
+export interface ScrewMark { readonly norm: 'ISO 4762' | 'ISO 10642' | 'ISO 4017'; readonly size: string; readonly length: number }
 /** Skręcenie pokrywy: wymiary, a w posts i holes numery elementów, które z niego powstały, w skorupie i w pokrywie. */
 export interface CoverBolts {
   readonly post: number; readonly run: number; readonly count: number | null;
@@ -198,7 +205,7 @@ export interface Slot { readonly u: Vec3; readonly length: number; readonly r: n
 export interface Rib { readonly h: readonly [number, number]; readonly joined?: readonly [boolean, boolean]; readonly lap?: readonly [number, number] }
 /** Otwór w układzie rysunku i obiekt, do którego należy. */
 export interface HoleAt { readonly owner: EntityId; readonly f: Feature }
-export interface SolidEnt extends Common { readonly type: 'solid'; readonly shape: Shape; readonly m: Mat3D; /** Skorupa, na której leży ta pokrywa. */ readonly covers?: EntityId }
+export interface SolidEnt extends Common { readonly type: 'solid'; readonly shape: Shape; readonly m: Mat3D; /** Skorupa, na której leży ta pokrywa. */ readonly covers?: EntityId; /** Część pod łbem tej śruby i długość, jeśli wybrano ją ręcznie. */ readonly fastens?: { readonly part: EntityId; readonly length?: number } }
 
 /** Odnośnik z opisem: strzałki prowadzą do załamania, a od niego w bok idzie pozioma półka z tekstem. */
 export interface LeaderEnt extends Common {
@@ -257,6 +264,8 @@ export interface PartsEnt extends Common {
   readonly up: boolean;
   /** Stoi nad tabelką rysunkową i przesuwa się razem z nią po zmianie formatu arkusza. */
   readonly dock?: true;
+  /** Wiersze śrub, które wykaz liczy sam: numer pozycji i oznaczenie; null zamiast numeru, gdy wiersz usunięto. */
+  readonly screws?: readonly { readonly pos: string | null; readonly mark: string }[];
   readonly size?: number;
 }
 

@@ -15,6 +15,9 @@ import { columns, fromZero, renumbered, viewOf } from '../document/holeTable';
 import { describeHole, moveFeature, withIds } from '../document/features';
 import { type LidPlan, holdLid } from '../commands/lid';
 import { lidNow, lidsOf, shellOf } from '../commands/lidFit';
+import { type ScrewChange, holdScrew, placesIn } from '../commands/screws';
+import { type Joint, lengthsFor, normsFor, screwFor } from '../document/joints';
+import { headOf, screwText } from '../document/screws';
 import { WHY_FIXED, thicknessOf } from '../document/hollow';
 import { linkedLeader } from '../document/leaderLinks';
 import { dockPoint } from '../document/parts';
@@ -28,7 +31,7 @@ import { PAPERS, SCALES, fitModel, paperName, resizeLayout, scaleLabel } from '.
 import { measure, transform } from '../document/entity';
 import { baseName } from '../document/pictures';
 import type { View } from '../interaction/view';
-import { DEFAULT_LAYER, type BlockDef, type DimEnt, type Detail, type Finish, type HoleTableEnt, type LeaderEnt, type Entity, type ImageEnt, type InsertEnt, type Layer, type Layout, MODEL, type PartsEnt, type Settings, type SolidEnt, UNIT_MM, type Units, type ViewEnt } from '../document/types';
+import { DEFAULT_LAYER, type BlockDef, type DimEnt, type Detail, type Finish, type HoleTableEnt, type LeaderEnt, type Entity, type ImageEnt, type InsertEnt, type Layer, type Layout, MODEL, type PartsEnt, type Settings, type SolidEnt, UNIT_MM, type Units, type ViewEnt, type ScrewMark } from '../document/types';
 import { rotation, scaling } from '../geometry/mat';
 import { DEG, angleOf, dist } from '../geometry/vec';
 import type { CommandManager, Selection } from '../interaction/command';
@@ -312,6 +315,7 @@ export class Panel {
       case 'solid': {
         const b = box3(e);
         const { volume, area } = solidSize(e);
+        if (e.shape.screw) return this.screw(e, e.shape.screw);
         return [
           ...this.number('p-z', 'Podstawa na wys.', b.minZ, (z) => put({ ...e, m: mul3(shift3(0, 0, z - b.minZ), e.m) })),
           ...row('Wymiary', [b.maxX - b.minX, b.maxY - b.minY, b.maxZ - b.minZ].map(f).join(' × ')),
@@ -499,6 +503,24 @@ export class Panel {
     return nodes;
   }
 
+  /** Śruba: co to jest i na jaką da się ją zamienić w miejscu, w którym siedzi. */
+  private screw(e: SolidEnt, mark: ScrewMark): Node[] {
+    const mm = UNIT_MM[this.doc.modelSettings.units];
+    const own = placesIn({ doc: this.doc }).filter((j) => j.head === e.fastens?.part && j.size === mark.size).sort((a, b) => far(a) - far(b))[0];
+    function far(j: Joint) { return Math.hypot(j.at.x - e.m[9], j.at.y - e.m[10], j.at.z - e.m[11]); }
+    const change = (c: Omit<ScrewChange, 'id'>) => { holdScrew({ id: e.id, ...c }); this.cad.run('SCREWS'); };
+    const name = [h('label', {}, 'Śruba'), h('output', {}, `${mark.norm} ${screwText(mark)}`)];
+    if (!own) return [...name, h('p', { class: 'hint wide' }, 'Ta śruba nie siedzi już w żadnym połączeniu. Komenda SRUBY ustawi śruby od nowa.')];
+    const lengths = lengthsFor(own, mm);
+    const norms = normsFor(own.seat).filter((n) => headOf(n, mark.size));
+    return [
+      ...name,
+      ...(norms.length > 1 ? this.choice('p-screw-norm', 'Łeb', mark.norm, norms.map((n): [string, string] => [n, `${n === 'ISO 4017' ? 'sześciokątny' : 'walcowy z gniazdem'} (${n})`]), (n) => change({ norm: n as ScrewMark['norm'] })) : []),
+      ...this.choice('p-screw-length', 'Długość', e.fastens?.length === undefined ? 'auto' : String(mark.length), [['auto', `dobrana: ${screwFor(own, mm, { norm: mark.norm })?.length ?? mark.length} mm`], ...lengths.map((l): [string, string] => [String(l), `${l} mm`])], (l) => change({ length: l === 'auto' ? null : Number(l) })),
+      h('p', { class: 'hint wide' }, 'Zmiana dotyczy wszystkich takich samych śrub w tej części.'),
+    ];
+  }
+
   /** Wymiary pokrywy, które można poprawić od razu; reszta pary dopasowuje się sama. */
   private lid(e: SolidEnt): Node[] {
     const shell = shellOf(this.doc, e);
@@ -522,7 +544,8 @@ export class Panel {
       ...field('plate', 'Płyta pokrywy'), ...field('height', 'Wysokość rantu'), ...(now.height > 0 ? [...field('width', 'Grubość rantu'), ...field('gap', 'Luz rantu')] : []),
       h('div', { class: 'buttons wide' },
         h('button', { type: 'button', class: 'btn', title: 'Dopasowuje pokrywę do skorupy po zmianie innej niż grubość ścianki, na przykład po zaokrągleniu krawędzi', onclick: () => { holdLid(now); this.cad.run('LID'); } }, 'Dopasuj'),
-        h('button', { type: 'button', class: 'btn', onclick: () => this.cad.run('BOLT') }, e.shape.cover!.bolts ? 'Zmień śruby' : 'Skręć pokrywę')),
+        h('button', { type: 'button', class: 'btn', onclick: () => this.cad.run('BOLT') }, e.shape.cover!.bolts ? 'Zmień śruby' : 'Skręć pokrywę'),
+        ...(e.shape.cover!.bolts && ![...this.doc.entities.values()].some((x) => x.type === 'solid' && !!x.shape.screw && x.fastens?.part === e.id) ? [h('button', { type: 'button', class: 'btn', title: 'Bryły śrub z norm w otworach pokrywy', onclick: () => this.cad.run('SCREWS') }, 'Wstaw śruby')] : [])),
     ];
   }
 

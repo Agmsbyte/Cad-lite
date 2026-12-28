@@ -177,6 +177,12 @@ export function relink(tx: Transaction, made: readonly Entity[], ids: ReadonlyMa
       tx.replace(next);
       return next;
     }
+    if (e.type === 'solid' && e.fastens) {
+      const { fastens, ...rest } = e;
+      const next: Entity = ids.has(fastens.part) ? { ...rest, fastens: { ...fastens, part: ids.get(fastens.part)! } } : rest;
+      tx.replace(next);
+      return next;
+    }
     if (e.type === 'holes' && ids.has(e.view)) { const next = { ...e, view: ids.get(e.view)! }; tx.replace(next); return next; }
     if ((e.type === 'dim' || e.type === 'leader') && e.links) {
       const links = Object.fromEntries(Object.entries(e.links).flatMap(([k, id]) => (ids.has(id) ? [[k, ids.get(id)!]] : [])));

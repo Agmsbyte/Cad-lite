@@ -48,13 +48,15 @@ function levels(meshes: readonly Mesh[], frame: Frame): (p: Vec3) => { w: number
   };
 }
 
-/** Czy między punktem a patrzącym jest materiał? Na przekroju liczy się tylko to, co leży za jego płaszczyzną. */
-export function coverOf(meshes: readonly Mesh[], frame: Frame, level = Infinity): (p: Vec3) => boolean {
+/** Czy między punktem a patrzącym jest materiał? Na przekroju liczy się tylko to, co leży za jego płaszczyzną, a siatki z listy uncut całe. */
+export function coverOf(meshes: readonly Mesh[], frame: Frame, level = Infinity, uncut: ReadonlySet<number> = new Set()): (p: Vec3) => boolean {
   const at = levels(meshes, frame);
   return (p) => {
     const z = dot3(p, frame.back);
+    const all = z >= level && !uncut.size ? [] : at(p).filter((c) => c.w > z);
+    if (uncut.size && all.some((c) => uncut.has(c.mesh))) return true;
     if (z >= level) return false;
-    const over = at(p).filter((c) => c.w > z);
+    const over = uncut.size ? all.filter((c) => !uncut.has(c.mesh)) : all;
     if (over.some((c) => c.w < level)) return true;
     // Nieparzysta liczba ścian nad płaszczyzną przekroju: w tym miejscu przecina ona materiał.
     const odd = new Set<number>();

@@ -1,3 +1,5 @@
+import type { ScrewMark } from './types';
+
 /**
  * Gwinty metryczne i otwory pod śruby, w milimetrach. Skoki: ISO 261, wiertła pod gwint: ISO 2306, otwory przelotowe: ISO 273,
  * pogłębienia walcowe pod łeb z gniazdem (ISO 4762): DIN 974-1, stożkowe 90° pod łeb wpuszczany (ISO 10642).
@@ -42,3 +44,31 @@ export const drillDepth = (length: number, pitch: number): number => Math.ceil(l
 
 /** Gwint na wałku o tej średnicy; dopuszcza toczenie z drobną odchyłką. */
 export const threadsFor = (diameter: number, inner: boolean): ThreadSize[] => THREADS.filter((t) => Math.abs((inner ? t.drill : t.d) - diameter) < Math.max(0.12, t.d * 0.01));
+
+/** Łby: średnica, wysokość, gniazdo sześciokątne i jego głębokość, w milimetrach. ISO 4762 (walcowy) i ISO 10642 (stożkowy, wysokość wynika ze średnicy). */
+const SOCKET: Readonly<Record<string, readonly [number, number, number, number]>> = {
+  M2: [3.8, 2, 1.5, 1], 'M2,5': [4.5, 2.5, 2, 1.1], M3: [5.5, 3, 2.5, 1.3], M4: [7, 4, 3, 2], M5: [8.5, 5, 4, 2.5], M6: [10, 6, 5, 3], M8: [13, 8, 6, 4],
+  M10: [16, 10, 8, 5], M12: [18, 12, 10, 6], M14: [21, 14, 12, 7], M16: [24, 16, 14, 8], M20: [30, 20, 17, 10], M24: [36, 24, 19, 12],
+};
+const SUNK: Readonly<Record<string, readonly [number, number]>> = { M3: [2, 1.1], M4: [2.5, 1.5], M5: [3, 1.9], M6: [4, 2.2], M8: [5, 3], M10: [6, 3.6], M12: [8, 4.3], M16: [10, 4.8], M20: [12, 5.6] };
+/** ISO 4017: rozwartość klucza i wysokość łba. */
+const HEX: Readonly<Record<string, readonly [number, number]>> = { M3: [5.5, 2], M4: [7, 2.8], M5: [8, 3.5], M6: [10, 4], M8: [13, 5.3], M10: [16, 6.4], M12: [18, 7.5], M16: [24, 10], M20: [30, 12.5], M24: [36, 15] };
+
+export interface HeadSize { /** Średnica łba albo rozwartość klucza. */ readonly d: number; readonly h: number; readonly socket?: { readonly s: number; readonly t: number } }
+/** Łeb śruby danego rozmiaru; null, gdy norma go nie ma. Gwint drobny ma łeb taki jak zwykły. */
+export function headOf(norm: ScrewMark['norm'], size: string): HeadSize | null {
+  const base = size.split('×')[0]!;
+  if (norm === 'ISO 4017') { const x = HEX[base]; return x ? { d: x[0], h: x[1] } : null; }
+  if (norm === 'ISO 4762') { const x = SOCKET[base]; return x ? { d: x[0], h: x[1], socket: { s: x[2], t: x[3] } } : null; }
+  const [x, screw] = [SUNK[base], SCREWS.find((q) => q.name === base)];
+  return x && screw?.sink ? { d: screw.sink, h: (screw.sink - screw.d) / 2, socket: { s: x[0], t: x[1] } } : null;
+}
+/** Długość gwintu na śrubie częściowo gwintowanej (ISO 4762, ISO 10642). */
+export const threadedPart = (d: number): number => 2 * d + 12;
+
+/** Długości śrub z typoszeregu. */
+export const LENGTHS: readonly number[] = [4, 5, 6, 8, 10, 12, 16, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 180, 200];
+/** Najdłuższa śruba, która nie oprze się o koniec gwintu; grip to droga od miejsca, skąd mierzy się długość, do gwintu. Wszystko w milimetrach. */
+export const longestFor = (grip: number, thread: number): number | null => LENGTHS.filter((l) => l <= grip + thread + 1e-6 && l > grip + thread * 0.4).at(-1) ?? null;
+
+export const screwText = (s: Pick<ScrewMark, 'size' | 'length'>): string => `${s.size}×${String(s.length).replace('.', ',')}`;

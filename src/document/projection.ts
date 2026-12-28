@@ -81,7 +81,7 @@ export class Projections {
   /** Bryły, które silnik umie rzutować: z dokładnym kształtem i bez nierównej skali. */
   sources(e: ViewEnt): Placed[] {
     const solids = this.all(e).filter((s) => s.solid.shape.brep && isSimilarity3(s.solid.m));
-    const list = solids.map((s): Placed => ({ brep: s.solid.shape.brep!, m: s.solid.m, ...(s.solid.shape.features && { features: s.solid.shape.features }) }));
+    const list = solids.map((s): Placed => ({ brep: s.solid.shape.brep!, m: s.solid.m, ...(s.solid.shape.features && { features: s.solid.shape.features }), ...(s.solid.shape.screw && { screw: true as const }) }));
     // To, co zasłania krawędzie i gwinty, silnik sprawdza na siatkach, które rysunek już ma.
     return list.map((p, i) => ({ ...p, mesh: { pos: solids[i]!.solid.shape.pos, idx: solids[i]!.solid.shape.idx } }));
   }

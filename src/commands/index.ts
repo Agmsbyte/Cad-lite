@@ -13,6 +13,7 @@ import { GTOL } from './gtol';
 import { HOLE_EDITS } from './holeEdit';
 import { HOLES } from './holes';
 import { BOLTS } from './bolts';
+import { SCREW_COMMANDS } from './screws';
 import { LIDS } from './lid';
 import { SHELLS } from './shell';
 import { TILTS } from './tilt';
@@ -22,4 +23,4 @@ import { SOLIDS, SPACE } from './solids';
 import { UNDERLAYS } from './underlay';
 import { VIEWS } from './views';
 
-export const COMMANDS: readonly CommandDef[] = [...DRAW, ...TOLERANCES, ...GTOL, ...LEADERS, ...PARTS, ...IMAGES, ...UNDERLAYS, ...MODIFY, ...SOLIDS, ...TILTS, ...SHELLS, ...LIDS, ...BOLTS, ...HOLES, ...HOLE_EDITS, ...POCKETS, ...RIBS, ...PROFILE, ...STEPS, ...HOLE_PATTERN, ...HOLE_TABLE, ...VIEWS, ...VIEW, ...SPACE];
+export const COMMANDS: readonly CommandDef[] = [...DRAW, ...TOLERANCES, ...GTOL, ...LEADERS, ...PARTS, ...IMAGES, ...UNDERLAYS, ...MODIFY, ...SOLIDS, ...TILTS, ...SHELLS, ...LIDS, ...BOLTS, ...SCREW_COMMANDS, ...HOLES, ...HOLE_EDITS, ...POCKETS, ...RIBS, ...PROFILE, ...STEPS, ...HOLE_PATTERN, ...HOLE_TABLE, ...VIEWS, ...VIEW, ...SPACE];

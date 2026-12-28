@@ -8,6 +8,7 @@ import { acrossOf } from '../document/pocket';
 import { BoltedLids } from './bolts';
 import { Lids } from './lids';
 import { Refits } from './refits';
+import { ScrewMaker, belowScrew, throughAxis } from './screws';
 import { Shells } from './shells';
 import { Tilts } from './tilts';
 import type { Feature, Half, HalfLine, Projection, Shape } from '../document/types';
@@ -91,6 +92,7 @@ export class Runner {
       case 'fillet': case 'chamfer': return { shapes: [this.shells.kept(job.a, this.soften(job.op, job.a, job.edges, job.size), job.edges)] };
       case 'draft': { const shape = new Tilts(this.holes).tilt(job.a, job.faces, job.angle, job.base); return { shapes: [job.a.hollow ? { ...shape, hollow: { t: job.a.hollow.t, fixed: job.a.hollow.fixed ?? 'draft' } } : shape] }; }
       case 'shell': return this.thin(job.a, () => this.shells.hollow(job.a, job.faces, job.t));
+      case 'screw': return { shapes: [new ScrewMaker(this.holes).make(job.mark, job.k)] };
       case 'bolt': return { shapes: new BoltedLids(this.holes, this.shells, new Lids(this.holes, this.shells)).join(job.a, job.b, job) };
       case 'lid': return { shapes: [new Lids(this.holes, this.shells).cover(job.a, job, job.face)] };
       case 'refit': return new Refits(this.holes, this.shells).refit(job);
@@ -526,7 +528,13 @@ export class Runner {
     const whole = solids.map((p) => this.placed(p));
     const cuts: { part: number; loops: Path[] }[] = [];
     const borders: Curve[] = [];
-    const shapes = !cut ? whole : whole.flatMap((x, part) => {
+    // Śruby przecięte wzdłuż osi zostają całe, a inne części kończą się na nich.
+    const how = cut ? solids.map((p) => throughAxis(p, frame, cut)) : [];
+    const uncut = whole.filter((_, i) => how[i] === 'whole');
+    const shapes = !cut ? whole : whole.flatMap((full, part) => {
+      if (how[part] === 'gone') return [];
+      if (how[part] === 'whole') return [full];
+      const x = this.around(full, uncut);
       const half = this.slice(x, frame, cut);
       const bare = half && this.withoutRibs(solids[part]!, frame, cut);
       if (bare) borders.push(...bare.flat().flatMap((l) => pathCurves({ ...l, closed: true })));
@@ -543,19 +551,27 @@ export class Runner {
     hlr.Update();
     hlr.Hide();
     const out = s.use(new oc.HLRBRep_HLRToShape(hlr));
-    const cover = coverOf(this.meshes(solids, whole), frame, cut && dot3(cut, back));
-    const rounds = whole.flatMap((x) => this.roundsOf(x, frame));
-    const axles = whole.map((x) => this.axes(x, frame, cut, false, cover));
+    const stays = (_: unknown, i: number) => how[i] !== 'gone';
+    const cover = coverOf(this.meshes(solids, whole).map((x, i) => (stays(x, i) ? x : { pos: [], idx: [] })), frame, cut && dot3(cut, back), new Set(how.flatMap((x, i) => (x === 'whole' ? [i] : []))));
+    const rounds = whole.filter(stays).flatMap((x) => this.roundsOf(x, frame));
+    const axles = whole.filter(stays).map((x) => this.axes(x, frame, cut, false, cover));
     // Ostre krawędzie i zarysy. Linie styczności (przejście ściany w zaokrąglenie) na rysunku technicznym się pomija.
     const sharp = withoutGhosts(this.flat(out.VCompound(), rounds), shapes.flatMap((x) => this.edgesOf(x).map((e) => e.line)), cover, frame, Math.max(...whole.map((x) => this.detail(x).sag)));
     const visible = [...sharp.visible, ...this.flat(out.OutLineVCompound()), ...borders];
     const hidden = [...sharp.hidden, ...[out.HCompound(), out.OutLineHCompound()].flatMap((c) => this.flat(c, rounds))];
-    const known = solids.flatMap((p) => (p.features ?? []).filter((f) => f.thread).map((f) => moveFeature(f, p.m)));
+    const studs = solids.filter((_, i) => how[i] === 'whole').flatMap((p) => (p.features ?? []).map((f) => moveFeature(f, p.m)));
+    const known = solids.filter(stays).flatMap((p) => (p.features ?? []).filter((f) => f.thread).flatMap((f) => { const q = belowScrew(moveFeature(f, p.m), studs); return q ? [q] : []; }));
     const lines = known.length ? threadLines(known, frame, cover, Math.max(...whole.map((x) => this.detail(x).sag)), cut) : null;
     return {
       ...tidy([...visible, ...(lines?.ends.visible ?? [])], [...hidden, ...(lines?.ends.hidden ?? [])]), axes: tidy(axles.flatMap((x) => x.shown)).visible,
       ...(axles.some((x) => x.behind.length) && { behind: tidy(axles.flatMap((x) => x.behind)).visible }), ...(lines && { threads: { visible: lines.visible, hidden: lines.hidden } }), ...extra,
     };
+  }
+
+  /** Bryła bez miejsca, które zajmują w niej śruby. */
+  private around(shape: TopoDS_Shape, screws: readonly TopoDS_Shape[]): TopoDS_Shape {
+    if (!screws.length) return shape;
+    try { const out = this.combined('Cut', [shape], screws, ''); return this.isValid(out) && this.each(out, 'SOLID').next().value ? out : shape; } catch { return shape; }
   }
 
   /**
@@ -567,14 +583,18 @@ export class Runner {
     const level = dot3(cut, back);
     const cuts: { part: number; loops: Path[] }[] = [];
     const [lines, axes, threads]: [Curve[], Curve[], Feature[]] = [[], [], []];
-    const whole = solids.map((p) => this.placed(p));
+    const how = solids.map((p) => throughAxis(p, frame, cut));
+    const all = solids.map((p) => this.placed(p));
+    const uncut = all.filter((_, i) => how[i] === 'whole');
+    const whole = all.map((x, i) => (how[i] === 'whole' ? x : this.around(x, uncut)));
     whole.forEach((shape, part) => {
+      if (how[part] === 'gone') return;
       // Płaszczyzna w samej ścianie, na przykład na uskoku wałka, trafia w dwie figury naraz. Liczy się ta tuż za nią.
       const shy = this.flush(shape, back, level) ? -Math.max(this.detail(shape).size * 1e-5, 1e-5) : 0;
       const half = this.slice(shape, frame, shy ? { x: cut.x + back.x * shy, y: cut.y + back.y * shy, z: cut.z + back.z * shy } : cut);
       if (!half?.faces.length) return;
       const bare = this.withoutRibs(solids[part]!, frame, cut);
-      cuts.push(...(bare ?? half.faces).map((loops) => ({ part, loops })));
+      if (how[part] !== 'whole') cuts.push(...(bare ?? half.faces).map((loops) => ({ part, loops })));
       lines.push(...[...half.faces, ...(bare ?? [])].flat().flatMap((l) => pathCurves({ ...l, closed: true })), ...this.rims(shape, half.shape, frame, level));
       axes.push(...this.axes(shape, frame, cut, true).shown);
       threads.push(...(solids[part]!.features ?? []).filter((f) => f.thread).map((f) => moveFeature(f, solids[part]!.m)).filter((f) => crosses(f, back, level)));
@@ -739,7 +759,7 @@ export class Runner {
     const across = half.axis === 'x' ? frame.right : frame.up;
     const box = s.use(new oc.Bnd_Box());
     const cylinders: { o: Vec3; d: Vec3 }[] = [];
-    for (const p of solids) {
+    for (const p of solids.some((x) => !x.screw) ? solids.filter((x) => !x.screw) : solids) {
       const shape = this.placed(p);
       oc.BRepBndLib.Add(shape, box, false);
       for (const b of this.barrels(shape)) if (b.turn > Math.PI - 1e-6) cylinders.push(b);

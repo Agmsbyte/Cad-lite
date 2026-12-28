@@ -1,11 +1,12 @@
 import { formatNumber } from '../document/dimension';
 import { gatesOf } from '../document/hollow';
-import { SCREWS } from '../document/screws';
+import { SCREWS, longestFor } from '../document/screws';
 import { box3 } from '../document/solid';
 import { type Entity, type Feature, type Shape, type SolidEnt, UNIT_MM } from '../document/types';
 import { type Answer, type Ask, type CommandContext, type CommandDef, type Script, askObjects } from '../interaction/command';
 import type { Bolts, HoleSpec, JobResult } from '../kernel/protocol';
 import { notesText } from './lidFit';
+import { applyScrews, followScrews } from './screws';
 import { compute, inModel, placed } from './solids';
 
 /** Skręcenie ustalone w oknie, w milimetrach. count = null stawia śruby w narożach. */
@@ -27,13 +28,10 @@ export function boltsOf(plan: BoltPlan, mm: number): Bolts {
   };
 }
 
-/** Długości śrub z typoszeregu. */
-const LENGTHS = [4, 5, 6, 8, 10, 12, 16, 20, 25, 30, 35, 40, 45, 50, 60];
-/** Najdłuższa śruba, która nie oprze się o koniec gwintu; plate i thread w milimetrach. */
+/** Długość śruby do otworu w pokrywie; plate i thread w milimetrach. */
 export function screwLength(plate: number, thread: number, head: Feature['head'], mm: number): number | null {
   // Śrubę wpuszczaną mierzy się razem z łbem, a łeb walcowy leży na dnie pogłębienia.
-  const grip = plate - (head?.kind === 'bore' ? head.depth * mm : 0);
-  return LENGTHS.filter((l) => l <= grip + thread + 1e-6 && l > grip + thread * 0.4).at(-1) ?? null;
+  return longestFor(plate - (head?.kind === 'bore' ? head.depth * mm : 0), thread);
 }
 
 type Pair = { shell: SolidEnt; lid: SolidEnt };
@@ -61,7 +59,7 @@ export function boltPair(solids: readonly SolidEnt[], picked: readonly Entity[])
 }
 
 const NO_LID = 'Ta skorupa nie ma jeszcze pokrywy. Zrób ją najpierw komendą POKRYWA';
-const solidsOf = (ctx: CommandContext): SolidEnt[] => [...ctx.doc.entities.values()].filter((e): e is SolidEnt => e.type === 'solid' && !!e.shape.brep && ctx.doc.isVisible(e));
+const solidsOf = (ctx: CommandContext): SolidEnt[] => [...ctx.doc.entities.values()].filter((e): e is SolidEnt => e.type === 'solid' && !!e.shape.brep && !e.shape.screw && ctx.doc.isVisible(e));
 
 function* bolt(ctx: CommandContext): Script {
   const { doc } = ctx;
@@ -94,8 +92,10 @@ function* bolt(ctx: CommandContext): Script {
     let result: JobResult = {};
     const next = yield* compute(ctx, plan === 'none' ? 'Usuwam śruby' : 'Zmieniam śruby', { op: 'refit', a: placed(shell), lids: [placed(lid)], bolts: plan === 'none' ? null : boltsOf(plan, mm) }, (r) => { result = r; });
     if (!next || next.length !== 2) return;
-    ctx.tx.replace({ ...shell, shape: next[0]! });
-    ctx.tx.replace({ ...lid, shape: next[1]! });
+    const both: SolidEnt[] = [{ ...shell, shape: next[0]! }, { ...lid, shape: next[1]! }];
+    const screws = yield* followScrews(ctx, both);
+    for (const x of both) ctx.tx.replace(x);
+    if (screws) applyScrews(ctx, screws);
     if (plan === 'none') ctx.print(`Usunięto śruby, słupki i otwory pod nie${notesText(result)}`);
     else ctx.print(`Zmieniono śruby: ${next[1]!.cover!.bolts!.holes.length}× ${plan.size}, słupki Ø${n(plan.post)}${fits(next[0]!, next[1]!, plan.size)}${notesText(result)}`);
     return;

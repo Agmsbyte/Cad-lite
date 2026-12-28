@@ -3,14 +3,15 @@ import { type Vec, v } from '../geometry/vec';
 import type { Drawing, EntityChange, Transaction } from './document';
 import { TITLE_H } from './layout';
 import { LINE_SPACING, type TextGeom, textWidth, wrapText } from './strokeFont';
-import { type Entity, type LeaderEnt, type Layout, MODEL, type PartsCol, type PartsEnt, type Settings, paperUnit } from './types';
+import { screwText } from './screws';
+import { type Entity, type LeaderEnt, type Layout, MODEL, type PartsCol, type PartsEnt, type ScrewMark, type Settings, type SolidEnt, paperUnit } from './types';
 
 /** Kolumny wykazu; szerokości w milimetrach dają razem 180, tyle co tabelka rysunkowa. */
 export const PARTS_COLS: readonly PartsCol[] = [
   { title: 'Poz.', w: 12, ha: 'center' }, { title: 'Nazwa części', w: 62 }, { title: 'Szt.', w: 12, ha: 'center' },
   { title: 'Materiał', w: 34 }, { title: 'Nr rys. / norma', w: 36 }, { title: 'Uwagi', w: 24 },
 ];
-const QTY = 2;
+const [NAME, QTY, NORM] = [1, 2, 4];
 const [TEXT, ROW, HEAD, PAD] = [2.5, 6, 7, 1.5];
 
 // ── Wygląd ──────────────────────────────────────────────────────────────────
@@ -85,20 +86,74 @@ export function withMissing(e: PartsEnt, numbers: Iterable<string>): PartsEnt {
   return more.length ? { ...e, rows: sorted([...e.rows, ...more.map((n) => blankRow(e.cols, n))]) } : e;
 }
 
+// ── Śruby ───────────────────────────────────────────────────────────────────
+
+const keyOf = (s: ScrewMark): string => `${s.norm} ${screwText(s)}`;
+const cellsOf = (key: string): { name: string; norm: string } => { const i = key.lastIndexOf(' '); return { name: `Śruba ${key.slice(i + 1)}`, norm: key.slice(0, i) }; };
+/** Śruby, które widać w tej przestrzeni: w modelu wszystkie, a na arkuszu te z jego rzutów. */
+function screwsIn(doc: Drawing, space: number): Map<string, number> {
+  const all = [...doc.entitiesOf(MODEL).values()].filter((e): e is SolidEnt => e.type === 'solid' && !!e.shape.screw && doc.isVisible(e));
+  const views = [...doc.entitiesOf(space).values()].filter((e) => e.type === 'view');
+  const whole = space === MODEL || showsModel(doc, space) || views.some((v) => !v.sources);
+  const ids = new Set(views.flatMap((v) => v.sources ?? []));
+  const out = new Map<string, number>();
+  for (const e of all) if (whole || ids.has(e.id)) out.set(keyOf(e.shape.screw!), (out.get(keyOf(e.shape.screw!)) ?? 0) + 1);
+  return out;
+}
+/** Wiersze śrub według tego, co widać. Śruba zmieniona na inną zostaje w swoim wierszu razem z tym, co do niego wpisano. */
+function withScrews(e: PartsEnt, found: ReadonlyMap<string, number>, taken: ReadonlySet<string>, notes: string[]): PartsEnt {
+  let rows = [...e.rows];
+  let list = [...(e.screws ?? [])];
+  if (!list.length && !found.size) return e;
+  const at = (pos: string) => rows.findIndex((r) => r[0]!.trim() === pos);
+  const cell = (row: readonly string[], i: number, text: string) => row.map((c, k) => (k === i ? text : c));
+  const fresh = [...found.keys()].filter((k) => !list.some((x) => x.mark === k));
+  list = list.flatMap((x) => {
+    if (found.has(x.mark)) return [x];
+    if (x.pos === null) return [];
+    const i = at(x.pos);
+    if (i < 0) return [];
+    const next = fresh.shift();
+    const old = cellsOf(x.mark);
+    if (next) {
+      const now = cellsOf(next);
+      // Nazwa i norma zmieniają się tylko tam, gdzie nikt ich nie poprawił.
+      if (rows[i]![NAME] === old.name) rows[i] = cell(rows[i]!, NAME, now.name);
+      if (rows[i]![NORM] === old.norm) rows[i] = cell(rows[i]!, NORM, now.norm);
+      return [{ pos: x.pos, mark: next }];
+    }
+    if (rows[i]!.every((c, k) => k === 0 || k === QTY || !c.trim() || (k === NAME && c === old.name) || (k === NORM && c === old.norm))) rows = rows.filter((_, k) => k !== i);
+    else notes.push(`Pozycja ${x.pos} została w wykazie, chociaż jej śrub już nie ma, bo ma wpisane dane. Usuń ją w oknie wykazu, jeśli jest zbędna`);
+    return [];
+  });
+  for (const mark of fresh) {
+    const used = [...rows.map((r) => Number(r[0])), ...[...taken].map(Number)].filter(Number.isInteger);
+    const pos = String(Math.max(0, ...used) + 1);
+    const { name, norm } = cellsOf(mark);
+    rows.push(cell(cell(blankRow(e.cols, pos), NAME, name), NORM, norm));
+    list.push({ pos, mark });
+  }
+  for (const x of list) { const i = x.pos === null ? -1 : at(x.pos); if (i >= 0) rows[i] = cell(rows[i]!, QTY, String(found.get(x.mark) ?? 0)); }
+  const { screws: _, ...rest } = e;
+  return { ...rest, rows, ...(list.length && { screws: list }) };
+}
+
 /**
  * Wołane przed zatwierdzeniem transakcji: wykazy idą za zmianami kółek w tym samym kroku cofania.
  * Wpisanych danych nigdy nie kasuje; zwraca komunikaty o pozycjach, które zostały bez kółka.
  */
 export function refreshParts(doc: Drawing, tx: Transaction, changes: readonly EntityChange[]): string[] {
   const turned = changes.filter((c) => isBalloon(c.before) || isBalloon(c.after));
-  if (!turned.length) return [];
+  const bolted = changes.some((c) => [c.before, c.after].some((x) => x?.type === 'parts' || x?.type === 'view' || (x?.type === 'solid' && !!x.shape.screw)));
+  if (!turned.length && !bolted) return [];
   const notes: string[] = [];
   for (const space of doc.spaces) for (const e of partsOf(doc, space)) {
     const from = sourcesOf(doc, space);
     const mine = turned.filter((c) => from.includes(c.space));
-    if (!mine.length) continue;
+    if (!mine.length && !bolted) continue;
     const now = numbersIn(doc, space);
     let rows = [...e.rows];
+    let { screws } = e;
     // Wykaz zmieniony w oknie ma już właściwe numery; wystarczy dopisać brakujące.
     if (!changes.some((c) => c.key === e.id)) {
       const find = (n: string) => rows.findIndex((r) => r[0]!.trim() === n);
@@ -108,13 +163,13 @@ export function refreshParts(doc: Drawing, tx: Transaction, changes: readonly En
         const i = find(old);
         if (now.has(old) || i < 0) continue;
         const next = isBalloon(c.after) ? c.after.text.trim() : '';
-        if (next && find(next) < 0) rows[i] = [next, ...rows[i]!.slice(1)];
+        if (next && find(next) < 0) { rows[i] = [next, ...rows[i]!.slice(1)]; screws = screws?.map((x) => (x.pos === old ? { ...x, pos: next } : x)); }
         else if (isBlank(rows[i]!)) rows = rows.filter((_, k) => k !== i);
         else notes.push(`Pozycja ${old} została w wykazie, bo ma wpisane dane. Usuń ją w oknie wykazu, jeśli jest zbędna`);
       }
     }
-    const next = withMissing({ ...e, rows }, now);
-    if (JSON.stringify(next.rows) !== JSON.stringify(e.rows)) tx.replace({ ...next, rows: sorted(next.rows) });
+    const next = withScrews(withMissing({ ...e, rows, ...(screws && { screws }) }, now), screwsIn(doc, space), now, notes);
+    if (JSON.stringify([next.rows, next.screws]) !== JSON.stringify([e.rows, e.screws])) tx.replace({ ...next, rows: sorted(next.rows) });
   }
   return notes;
 }
@@ -130,7 +185,9 @@ export function applyParts(doc: Drawing, tx: Transaction, e: PartsEnt, rows: rea
     const next = isBalloon(b) ? renamed.get(b.text.trim()) : undefined;
     if (next) tx.replace({ ...b, text: next } as LeaderEnt);
   }
-  tx.replace({ ...e, cols, rows: sorted(rows.map((r) => r.cells.map((c) => c.trim()))) });
+  // Wiersz śrub idzie za swoim numerem, a usunięty nie wraca, dopóki te same śruby są na rysunku.
+  const screws = e.screws?.map((x) => ({ ...x, pos: rows.find((r) => r.from !== null && r.from === x.pos)?.cells[0]!.trim() ?? null }));
+  tx.replace({ ...e, cols, rows: sorted(rows.map((r) => r.cells.map((c) => c.trim()))), ...(screws && { screws }) });
 }
 
 /** Średnik i znak BOM, bo tak pliki otwiera polski Excel. */

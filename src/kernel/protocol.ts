@@ -3,7 +3,7 @@ import type { OpenCutout } from '../document/cutout';
 import type { Frame } from '../document/looks';
 import type { Unfold } from '../document/steps';
 import type { Mat3D, Vec3 } from '../geometry/mat3d';
-import type { Cover, Feature, Half, Hollow, Projection, Shape, Slot } from '../document/types';
+import type { Cover, ScrewMark, Feature, Half, Hollow, Projection, Shape, Slot } from '../document/types';
 import type { Vec } from '../geometry/vec';
 
 /** Pełna elipsa: środek, dłuższa półoś i stosunek półosi (najwyżej 1). */
@@ -13,7 +13,7 @@ export const isOval = (l: Loop): l is Oval => 'ratio' in l;
 /** Zamknięty obrys z otworami, na płaszczyźnie rysunku. */
 export interface Profile { readonly outer: Loop; readonly holes: readonly Loop[] }
 /** Dokładny kształt razem z położeniem w rysunku. */
-export interface Placed { readonly brep: string; readonly m: Mat3D; readonly features?: readonly Feature[]; readonly hollow?: Hollow; readonly cover?: Cover; /** Gotowa siatka kształtu, żeby silnik nie liczył jej drugi raz. */ readonly mesh?: Pick<Shape, 'pos' | 'idx'> }
+export interface Placed { readonly brep: string; readonly m: Mat3D; readonly features?: readonly Feature[]; readonly hollow?: Hollow; readonly cover?: Cover; /** Śruba: wzdłuż osi się jej nie przecina. */ readonly screw?: true; /** Gotowa siatka kształtu, żeby silnik nie liczył jej drugi raz. */ readonly mesh?: Pick<Shape, 'pos' | 'idx'> }
 /** Otwór do wywiercenia, w jednostkach rysunku. Pogłębienie stożkowe ma zawsze 90°. */
 export type HoleSpec = Pick<Feature, 'd' | 'depth' | 'flat' | 'thread' | 'head'> & { /** Z tym polem to kieszeń albo rowek. */ readonly slot?: Omit<Slot, 'u'>; /** Nadlew zamiast kieszeni. */ readonly boss?: true };
 /** Dowolny punkt osi i kierunek w głąb. Z numerem zastępuje otwór, który już jest, i zaczyna się na powierzchni najbliższej punktowi p. */
@@ -44,6 +44,8 @@ export type Job =
   | { op: 'draft'; a: Placed; faces: readonly number[]; angle: number; base?: number }
   /** Wydrążenie do ścianek grubości t. faces to numery ścian, które mają zostać otwarte. */
   | { op: 'shell'; a: Placed; faces: readonly number[]; t: number }
+  /** Śruba z normy; k to jednostki rysunku w milimetrze. */
+  | { op: 'screw'; mark: ScrewMark; k: number }
   /** Pokrywa otwarcia. face to numer płaskiego brzegu; bez niego brzeg znajduje się sam, gdy skorupa ma jedno otwarcie. */
   | ({ op: 'lid'; a: Placed; face?: number } & Lid)
   /** Skręcenie skorupy (a) z pokrywą (b); wracają obie bryły. */
