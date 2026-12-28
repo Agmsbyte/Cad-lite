@@ -97,6 +97,7 @@ export function joinStrips(parts: readonly Projection[], u: Unfold): Projection 
   return {
     ...tidy(curves((p) => p.visible), curves((p) => p.hidden)),
     axes: tidy(curves((p) => p.axes)).visible,
+    ...(parts.some((p) => p.behind) && { behind: tidy(curves((p) => p.behind)).visible }),
     cuts: parts.flatMap((p, i) => (p.cuts ?? []).map((c) => {
       const { from, to } = u.strips[i]!;
       const right = Number.isFinite(from) ? c.loops.flatMap((l) => cutLoop(l, axis, from, 1)) : c.loops;

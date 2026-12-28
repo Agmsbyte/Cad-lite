@@ -288,6 +288,8 @@ export interface ImageEnt extends Common {
 /** Bryły widziane z jednej strony, w jednostkach modelu na płaszczyźnie rzutu. Osie bez wysunięcia poza kształt. */
 export interface Projection {
   readonly visible: readonly Curve[]; readonly hidden: readonly Curve[]; readonly axes: readonly Curve[];
+  /** Osie, które na przekroju zasłania materiał; rysują się tylko razem z liniami niewidocznymi. */
+  readonly behind?: readonly Curve[];
   /** Przecięte ściany do zakreskowania: obrys, otwory i numer części, od którego zależy kierunek kreskowania. */
   readonly cuts?: readonly { readonly part: number; readonly loops: readonly Path[] }[];
   /** Otwory brył z tego rzutu w układzie rysunku. Dzięki nim wymiary i opisy trafiają za swoim otworem. */

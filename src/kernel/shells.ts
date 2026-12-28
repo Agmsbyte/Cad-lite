@@ -536,17 +536,6 @@ export class Shells {
     });
   }
 
-  /** Bryła ograniczona przedłużoną ścianą. */
-  private extended(x: Side, mid: Vec3, far: number): ReturnType<Holes['beyond']> {
-    const { h } = this;
-    const { oc, s } = h.k;
-    const wall = h.beyond(x.face, { at: mid, dir: { x: 0, y: 0, z: 1 } } as Feature, far, true);
-    const f = s.use(new oc.BRepAdaptor_Surface(s.use(oc.TopoDS.Face(x.face)), true));
-    if (!wall || f.GetType() !== oc.GeomAbs_SurfaceType.GeomAbs_Cylinder) return wall;
-    const v = (f.FirstVParameter() + f.LastVParameter()) / 2;
-    return { ...wall, body: h.funnel(x.face, v - far * 2, v + far * 2) };
-  }
-
   /** Bryła z narożami wypełnionymi do ostrych krawędzi: sąsiednie ściany przedłużone do przecięcia. null, gdy się nie schodzą. */
   private filled(body: TopoDS_Shape, sides: readonly Side[], small: readonly Side[], t: number): TopoDS_Shape | null {
     const { h } = this;
@@ -572,7 +561,7 @@ export class Shells {
       const touches = (c: TopoDS_Shape) => { const l = this.skins.add(c, h.sides(c)); return l.some((x) => { if (!this.skins.of(x).length) return false; const p = this.skins.main(x).mid; return skin.some((q) => awayFrom(p, q) < slack); }); };
       const seen = new Set<string>();
       for (const x of near) {
-        const wall = this.extended(x, mid, far);
+        const wall = h.extended(x.face, { at: mid, dir: { x: 0, y: 0, z: 1 } } as Feature, far);
         if (!wall) return null;
         if (seen.has(wall.key)) continue;
         seen.add(wall.key);

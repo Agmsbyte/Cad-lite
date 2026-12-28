@@ -283,7 +283,7 @@ function assemble(e: ViewEnt, from: Projection | null, mm: number, tag: string, 
   const line = e.half && from.half;
   const ends = line && extentOf(from);
   const limit = !line || !ends ? [] : [line.axis === 'x' ? seg(v(line.at, ends.minY), v(line.at, ends.maxY)) : seg(v(ends.minX, line.at), v(ends.maxX, line.at))];
-  const centers = [...(e.axes ? move(from.axes) : []), ...move(limit)].map(longer);
+  const centers = [...(e.axes ? move([...from.axes, ...(e.hidden ? from.behind ?? [] : [])]) : []), ...move(limit)].map(longer);
   const axes = [...cut(centers.filter((c) => !along(c))), ...centers.filter(along).map((c) => (c.t === 'seg' ? seg(torn!.tear(c.a), torn!.tear(c.b)) : c))];
   // Granice przekrojów cząstkowych.
   const rips = e.cutouts && from.cutouts ? cut(move(from.cutouts.edges)) : [];

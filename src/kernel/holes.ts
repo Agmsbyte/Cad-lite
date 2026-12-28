@@ -603,6 +603,19 @@ export class Holes {
    * Potrzebna, gdy brzeg otworu trafia w szew walca albo w krawędź bryły.
    */
   private plug(shape: TopoDS_Shape, sides: readonly Side[], m: Measured, f: Feature, hole: { faces: Side[]; zones: Zone[] }, others: readonly Feature[]): TopoDS_Shape | null {
+    // Korek przycięty tą samą powierzchnią, na której otwór się kończył, zlewa się z nią bez śladu. Szew tej powierzchni czasem
+    // przeszkadza i wtedy pomaga pomocniczy walec ze szwem po drugiej stronie, choć zdarza się, że zostawia po sobie łatkę.
+    let best: { body: TopoDS_Shape; faces: number } | null = null;
+    for (const own of [true, false]) {
+      const body = attempt(() => this.plugged(shape, sides, m, f, hole, others, own));
+      if (!body) continue;
+      if (!this.k.patched(body)) return body;
+      const faces = [...this.k.each(body, 'FACE')].length;
+      if (!best || faces < best.faces) best = { body, faces };
+    }
+    return best?.body ?? null;
+  }
+  private plugged(shape: TopoDS_Shape, sides: readonly Side[], m: Measured, f: Feature, hole: { faces: Side[]; zones: Zone[] }, others: readonly Feature[], own: boolean): TopoDS_Shape | null {
     const { k } = this;
     const { tol } = m;
     const r = f.d / 2;
@@ -648,7 +661,7 @@ export class Holes {
       const walls = new Map<string, TopoDS_Shape>();
       for (const x of sides) {
         if (hole.faces.includes(x) || foreign.includes(x) || !part.some((y) => touching(x, y))) continue;
-        const wall = this.beyond(x.face, f, size);
+        const wall = own ? this.extended(x.face, f, size) : this.beyond(x.face, f, size);
         if (!wall) return null;
         walls.set(wall.key, wall.body);
         ends.add(wall.key);
@@ -675,7 +688,7 @@ export class Holes {
       return after.filter((y) => !kept.includes(y) && y.edges.length > 0 && y.edges.every((e) => e.pts.every((q) => { const t = dot3(minus(q, f.at), f.dir); return t > lo && t < hi && offAxis(f.at, f.dir, q) < R; })));
     };
     const patches = small(joined);
-    if (patches.some((x) => !ends.has(this.beyond(x.face, f, size)?.key ?? ''))) return null;
+    if (patches.some((x) => !ends.has(this.beyond(x.face, f, size, own)?.key ?? ''))) return null;
     // Łatkę, której brzeg jest osobną pętlą, można zdjąć; inna zostaje i nic nie psuje, bo leży dokładnie na powierzchni.
     const out = patches.reduce((x, y) => this.unwrap(x, [y], { patch: true }) ?? x, joined);
     const count = (x: TopoDS_Shape) => this.solids(x).length;
@@ -742,6 +755,16 @@ export class Holes {
     const solid = s.use(s.use(new oc.BRepBuilderAPI_MakeSolid(closed)).Solid());
     oc.BRepLib.OrientClosedSolid(solid);
     return solid;
+  }
+
+  /** Jak beyond, ale walec i stożek powstają z tej samej powierzchni co ściana, więc dołożony materiał daje się z nią skleić. */
+  extended(x: TopoDS_Shape, f: Feature, size: number): ReturnType<Holes['beyond']> {
+    const { oc, s } = this.k;
+    const wall = this.beyond(x, f, size, true);
+    const surface = s.use(new oc.BRepAdaptor_Surface(s.use(oc.TopoDS.Face(x)), true));
+    if (!wall || surface.GetType() !== oc.GeomAbs_SurfaceType.GeomAbs_Cylinder) return wall;
+    const v = (surface.FirstVParameter() + surface.LastVParameter()) / 2;
+    return { ...wall, body: this.funnel(x, v - size * 2, v + size * 2) };
   }
 
   /** Wierzchołek, kierunek i połowa kąta ściany stożkowej; null dla każdej innej. */

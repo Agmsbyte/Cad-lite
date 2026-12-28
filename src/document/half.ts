@@ -16,6 +16,7 @@ export function joinHalves(seen: Projection, cut: Projection, line: HalfLine): P
     // Kreski przechodzące przez oś łączą się z powrotem, żeby wymiar trafiał w prawdziwe końce.
     ...tidy(both(seen.visible, cut.visible), both(seen.hidden, cut.hidden)),
     axes: tidy(both(seen.axes, cut.axes)).visible,
+    ...(cut.behind && { behind: tidy(both(seen.behind, cut.behind)).visible }),
     cuts: (cut.cuts ?? []).map((c) => ({ part: c.part, loops: c.loops.flatMap((l) => cutLoop(l, axis, at, side)) })).filter((c) => c.loops.length),
     ...(threads && { threads: tidy(threads.visible, threads.hidden) }), half: line,
   };

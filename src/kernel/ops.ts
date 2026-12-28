@@ -214,6 +214,21 @@ export class Runner {
     }
     return out;
   }
+  /** Czy na bryle jest łatka: kawałek walca albo stożka na tej samej powierzchni co ściana obok, z którą silnik go nie skleił? */
+  patched(shape: TopoDS_Shape): boolean {
+    const tol = Math.max(this.detail(shape).size * 1e-6, 1e-7) * 10;
+    const list = this.holes.sides(shape).flatMap((side) => {
+      const c = this.holes.roundOf(side.face, tol);
+      const k = c ? null : this.holes.funnelOf(side.face);
+      return c ? [{ side, o: c.o, d: c.d, r: c.r, half: 0 }] : k ? [{ side, o: k.at, d: k.dir, r: 0, half: k.half }] : [];
+    });
+    return list.some((a, i) => list.slice(i + 1).some((b) => {
+      if (Math.abs(a.r - b.r) > tol || Math.abs(a.half - b.half) > 1e-6 || Math.abs(dot3(a.d, b.d)) < 1 - 1e-9) return false;
+      const w = { x: b.o.x - a.o.x, y: b.o.y - a.o.y, z: b.o.z - a.o.z };
+      const off = a.half ? w : cross3(w, a.d);
+      return Math.hypot(off.x, off.y, off.z) < tol && this.holes.touching(a.side, b.side);
+    }));
+  }
   /** Pełne okręgi złożone z kilku łuków; cuts to kierunki, w poprzek których warto bryłę rozciąć. */
   private cutRings(shape: TopoDS_Shape): { o: Vec3; d: Vec3; cuts: Vec3[] }[] {
     const { oc, s } = this;
@@ -503,6 +518,7 @@ export class Runner {
     const out = s.use(new oc.HLRBRep_HLRToShape(hlr));
     const cover = coverOf(this.meshes(solids, whole), frame, cut && dot3(cut, back));
     const rounds = whole.flatMap((x) => this.roundsOf(x, frame));
+    const axles = whole.map((x) => this.axes(x, frame, cut, false, cover));
     // Ostre krawędzie i zarysy. Linie styczności (przejście ściany w zaokrąglenie) na rysunku technicznym się pomija.
     const sharp = withoutGhosts(this.flat(out.VCompound(), rounds), shapes.flatMap((x) => this.edgesOf(x).map((e) => e.line)), cover, frame, Math.max(...whole.map((x) => this.detail(x).sag)));
     const visible = [...sharp.visible, ...this.flat(out.OutLineVCompound()), ...borders];
@@ -510,8 +526,8 @@ export class Runner {
     const known = solids.flatMap((p) => (p.features ?? []).filter((f) => f.thread).map((f) => moveFeature(f, p.m)));
     const lines = known.length ? threadLines(known, frame, cover, Math.max(...whole.map((x) => this.detail(x).sag)), cut) : null;
     return {
-      ...tidy([...visible, ...(lines?.ends.visible ?? [])], [...hidden, ...(lines?.ends.hidden ?? [])]), axes: tidy(whole.flatMap((x) => this.axes(x, frame, cut))).visible,
-      ...(lines && { threads: { visible: lines.visible, hidden: lines.hidden } }), ...extra,
+      ...tidy([...visible, ...(lines?.ends.visible ?? [])], [...hidden, ...(lines?.ends.hidden ?? [])]), axes: tidy(axles.flatMap((x) => x.shown)).visible,
+      ...(axles.some((x) => x.behind.length) && { behind: tidy(axles.flatMap((x) => x.behind)).visible }), ...(lines && { threads: { visible: lines.visible, hidden: lines.hidden } }), ...extra,
     };
   }
 
@@ -533,7 +549,7 @@ export class Runner {
       const bare = this.withoutRibs(solids[part]!, frame, cut);
       cuts.push(...(bare ?? half.faces).map((loops) => ({ part, loops })));
       lines.push(...[...half.faces, ...(bare ?? [])].flat().flatMap((l) => pathCurves({ ...l, closed: true })), ...this.rims(shape, half.shape, frame, level));
-      axes.push(...this.axes(shape, frame, cut, true));
+      axes.push(...this.axes(shape, frame, cut, true).shown);
       threads.push(...(solids[part]!.features ?? []).filter((f) => f.thread).map((f) => moveFeature(f, solids[part]!.m)).filter((f) => crosses(f, back, level)));
     });
     const sag = Math.max(0, ...whole.map((x) => this.detail(x).sag));
@@ -812,11 +828,11 @@ export class Runner {
   }
 
   /** Osie walców i otworów: krzyż, gdy patrzymy wzdłuż osi, a linia, gdy z boku. Zaokrąglenia krawędzi osi nie mają. */
-  private axes(shape: TopoDS_Shape, frame: Frame, cut?: Vec3, only = false): Curve[] {
+  private axes(shape: TopoDS_Shape, frame: Frame, cut?: Vec3, only = false, cover?: (p: Vec3) => boolean): { shown: Curve[]; behind: Curve[] } {
     const { back } = frame;
     // Oś części odciętej przekrojem nie ma już czego opisywać.
     const limit = cut ? dot3(cut, back) + 1e-6 : Infinity;
-    const curves: Curve[] = [];
+    const [shown, behind]: [Curve[], Curve[]] = [[], []];
     for (const { o, d, r, span, turn } of this.barrels(shape)) {
       if (turn < Math.PI - 1e-6) continue;
       const along = dot3(d, back);
@@ -824,14 +840,36 @@ export class Runner {
       const at = (t: number) => project(frame, on(t));
       const [low, high] = [dot3(on(span[0]), back), dot3(on(span[1]), back)].sort((a, b) => a - b) as [number, number];
       if (low > limit) continue;
+      const facing = Math.abs(along) > 1 - 1e-6;
+      const through = facing ? high > limit - 2e-6 : Math.min(Math.abs(low - limit), Math.abs(high - limit)) <= r;
       // Kład opisuje tylko to, przez co przechodzi płaszczyzna.
-      if (only && (Math.abs(along) > 1 - 1e-6 ? high < limit - 2e-6 : Math.min(Math.abs(low - limit), Math.abs(high - limit)) > r)) continue;
-      if (Math.abs(along) > 1 - 1e-6) {
+      if (only && !through) continue;
+      // Na przekroju otwór zasłonięty materiałem za płaszczyzną jest niewidoczny, więc jego oś idzie z liniami niewidocznymi.
+      const list = !cut || !cover || through || this.exposed({ on, r, span, d }, frame, facing, cover) ? shown : behind;
+      if (facing) {
         const c = at(0);
-        curves.push(seg({ x: c.x - r, y: c.y }, { x: c.x + r, y: c.y }), seg({ x: c.x, y: c.y - r }, { x: c.x, y: c.y + r }));
-      } else if (Math.abs(along) < 1e-6) curves.push(seg(at(span[0]), at(span[1])));
+        list.push(seg({ x: c.x - r, y: c.y }, { x: c.x + r, y: c.y }), seg({ x: c.x, y: c.y - r }, { x: c.x, y: c.y + r }));
+      } else if (Math.abs(along) < 1e-6) list.push(seg(at(span[0]), at(span[1])));
     }
-    return curves;
+    return { shown, behind };
+  }
+
+  /** Czy patrzący widzi walec albo wnętrze otworu? Punkty leżą tuż przy ścianie, po obu jej stronach, od strony patrzącego. */
+  private exposed({ on, r, span, d }: { on: (t: number) => Vec3; r: number; span: readonly [number, number]; d: Vec3 }, { back }: Frame, facing: boolean, cover: (p: Vec3) => boolean): boolean {
+    const shifted = (p: Vec3, u: Vec3, by: number): Vec3 => ({ x: p.x + u.x * by, y: p.y + u.y * by, z: p.z + u.z * by });
+    const long = Math.abs(span[1] - span[0]);
+    const near = [0.97, 1.03];
+    if (facing) {
+      const front = shifted(on(dot3(on(span[0]), back) > dot3(on(span[1]), back) ? span[0] : span[1]), back, Math.min(long, r) * 0.01);
+      const u = Math.abs(d.z) < 0.9 ? { x: 0, y: 0, z: 1 } : { x: 1, y: 0, z: 0 };
+      const e = cross3(d, u);
+      const l = Math.hypot(e.x, e.y, e.z);
+      const a = { x: e.x / l, y: e.y / l, z: e.z / l };
+      const b = cross3(d, a);
+      return near.some((k) => Array.from({ length: 12 }, (_, i) => (i * Math.PI) / 6 + 0.1).some((t) => !cover(shifted(shifted(front, a, r * k * Math.cos(t)), b, r * k * Math.sin(t)))));
+    }
+    const side = cross3(d, back);
+    return [0.05, 0.25, 0.5, 0.75, 0.95].some((k) => [-0.8, -0.4, 0, 0.4, 0.8].some((x) => near.some((q) => !cover(shifted(shifted(on(span[0] + (span[1] - span[0]) * k), side, r * q * x), back, r * q * Math.sqrt(1 - x * x))))));
   }
 
   // ── STEP ──────────────────────────────────────────────────────────────────

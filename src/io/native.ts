@@ -12,7 +12,7 @@ export const MAGIC = 'cad-lite';
 const OLD_MAGIC = 'kreska';
 export const VERSION = 24;
 /** Wydanie obliczeń rzutu. Linie zapisane przez starsze widać do czasu przeliczenia; 1: krawędzie sprawdzane na siatce. */
-const DRAWN = 1;
+const DRAWN = 2;
 /** Rysunek bez nowszych obiektów zapisuje się w starszej wersji, żeby otwierał się też w starszym programie. */
 const [FLAT_VERSION, SOLID_VERSION, VIEW_VERSION, PICTURE_VERSION, NOTE_VERSION, PARTS_VERSION, FINISH_VERSION, FRAME_VERSION, DETAIL_VERSION, HOLE_VERSION, BREAK_VERSION, TABLE_VERSION, HALF_VERSION, PATTERN_VERSION, CUTOUT_VERSION, POCKET_VERSION, PROFILE_VERSION, SHAPE_VERSION, STEPS_VERSION, BOSS_VERSION, STILL_VERSION, RIB_VERSION] = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23];
 export const EXTENSION = '.cadlite';
@@ -163,6 +163,7 @@ const isCurve = (x: unknown): boolean => {
 };
 const isProjection = (x: unknown): x is [EntityId, Projection, true?] => Array.isArray(x) && num(x[0]) && !!x[1]
   && ['visible', 'hidden', 'axes'].every((k) => Array.isArray((x[1] as Raw)[k]) && ((x[1] as Raw)[k] as unknown[]).every(isCurve))
+  && ((x[1] as Raw)['behind'] === undefined || (Array.isArray((x[1] as Raw)['behind']) && ((x[1] as Raw)['behind'] as unknown[]).every(isCurve)))
   && ((x[1] as Raw)['threads'] === undefined || (!!(x[1] as Raw)['threads'] && ['visible', 'hidden'].every((k) => { const l = ((x[1] as Raw)['threads'] as Raw)[k]; return Array.isArray(l) && l.every(isCurve); })))
   && ((x[1] as Raw)['holes'] === undefined || (Array.isArray((x[1] as Raw)['holes']) && ((x[1] as Raw)['holes'] as Raw[]).every((h) => num(h?.['owner']) && isFeature(h['f']))))
   && ((x[1] as Raw)['half'] === undefined || (isHalf((x[1] as Raw)['half']) && ['at', 'depth'].every((k) => num(((x[1] as Raw)['half'] as Raw)[k])) && typeof ((x[1] as Raw)['half'] as Raw)['key'] === 'string'))
