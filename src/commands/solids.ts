@@ -10,7 +10,7 @@ import { solidSize } from '../document/solid';
 import type { Draft, Entity, Shape, SolidEnt } from '../document/types';
 import { formatNumber } from '../document/dimension';
 import { type Answer, type Ask, type CommandContext, type CommandDef, type EdgeRef, type Script, askEntity, askNumber, askObjects, askPoint, needPoint } from '../interaction/command';
-import { type Job, type Loop, type Placed, type Profile, isOval } from '../kernel/protocol';
+import { type Job, type JobResult, type Loop, type Placed, type Profile, isOval } from '../kernel/protocol';
 
 // ── Obrysy z rysunku ────────────────────────────────────────────────────────
 
@@ -75,9 +75,9 @@ export function* askProfiles(ctx: CommandContext, what: string): Generator<Ask, 
 
 // ── Praca z silnikiem ───────────────────────────────────────────────────────
 
-export function* compute(ctx: CommandContext, prompt: string, job: Job): Generator<Ask, Shape[] | null, Answer> {
+export function* compute(ctx: CommandContext, prompt: string, job: Job, seen?: (result: JobResult) => void): Generator<Ask, Shape[] | null, Answer> {
   const a = yield { kind: 'wait', prompt, task: ctx.solve(job) };
-  if (a.t === 'done') return a.result.shapes ?? [];
+  if (a.t === 'done') { seen?.(a.result); return a.result.shapes ?? []; }
   ctx.print(a.t === 'failed' ? a.message : 'Przerwano');
   return null;
 }

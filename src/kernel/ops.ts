@@ -88,9 +88,9 @@ export class Runner {
       case 'intersect': return { shapes: [this.combine('intersect', job.a, job.b)] };
       case 'fillet': case 'chamfer': return { shapes: [this.shells.kept(job.a, this.soften(job.op, job.a, job.edges, job.size), job.edges)] };
       case 'draft': { const shape = new Tilts(this.holes).tilt(job.a, job.faces, job.angle, job.base); return { shapes: [job.a.hollow ? { ...shape, hollow: { t: job.a.hollow.t, fixed: job.a.hollow.fixed ?? 'draft' } } : shape] }; }
-      case 'shell': return { shapes: [this.shells.hollow(job.a, job.faces, job.t)] };
+      case 'shell': return this.thin(job.a, () => this.shells.hollow(job.a, job.faces, job.t));
       case 'lid': return { shapes: [new Lids(this.holes, this.shells).cover(job.a, job, job.face)] };
-      case 'reshell': return { shapes: [this.shells.changed(job.a, job.t)] };
+      case 'reshell': return this.thin(job.a, () => this.shells.changed(job.a, job.t));
       case 'walls': return { faces: new Tilts(this.holes).walls(job.a, job.base) };
       case 'hole': return { shapes: [this.shells.kept(job.a, this.holes.drill(job.a, job.spec, job.spots, job.drop))] };
       case 'survey': return { features: this.surveyed(job.a) };
@@ -342,6 +342,14 @@ export class Runner {
   }
   /** Osobna kopia bryły. Nieudane scalanie ścian zmienia bryłę, którą dostało. */
   copied(shape: TopoDS_Shape): TopoDS_Shape { return this.s.use(this.s.use(new this.oc.BRepBuilderAPI_Transform(shape, this.s.use(new this.oc.gp_Trsf()), true, false)).Shape()); }
+  /** Skorupa razem z grubością najcieńszego naroża, gdy wyszło cieńsze niż ścianka. */
+  private thin(a: Placed, make: () => Shape): JobResult {
+    this.shells.thinnest = null;
+    const shape = make();
+    const least = this.shells.thinnest as number | null;
+    return { shapes: [shape], ...(least !== null && { least: least * Math.hypot(a.m[0], a.m[1], a.m[2]) }) };
+  }
+
   surface(shape: TopoDS_Shape): number {
     const g = this.s.use(new this.oc.GProp_GProps());
     this.oc.BRepGProp.SurfaceProperties(shape, g, false, false);

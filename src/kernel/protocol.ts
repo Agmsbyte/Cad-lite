@@ -57,7 +57,7 @@ export type Job =
   | { op: 'stepOut'; a: readonly Placed[]; toMm: number }
   | { op: 'stepIn'; text: string; fromMm: number };
 
-export interface JobResult { shapes?: Shape[]; text?: string; projection?: Projection; cylinders?: Cylinder[]; features?: Feature[]; faces?: number[]; /** Miejsca kształtów z pliku STEP; ta sama część bywa w kilku. */ places?: { shape: number; m: Mat3D }[]; /** Bryły z pliku STEP, które są w nim uszkodzone: wczytane jako siatka i pominięte. */ damaged?: { meshed: number; skipped: number } }
+export interface JobResult { shapes?: Shape[]; /** Najcieńsze miejsce skorupy, gdy w narożach jest cieńsza niż gdzie indziej. */ least?: number; text?: string; projection?: Projection; cylinders?: Cylinder[]; features?: Feature[]; faces?: number[]; /** Miejsca kształtów z pliku STEP; ta sama część bywa w kilku. */ places?: { shape: number; m: Mat3D }[]; /** Bryły z pliku STEP, które są w nim uszkodzone: wczytane jako siatka i pominięte. */ damaged?: { meshed: number; skipped: number } }
 
 /** Błąd zrozumiały dla użytkownika. */
 export class KernelError extends Error {}

@@ -11,6 +11,8 @@ export interface Thickness { readonly solid: EntityId; readonly t: number }
 let held: Thickness | null = null;
 export const holdThickness = (t: Thickness | null): void => { held = t; };
 const shownAs = (n: number) => formatNumber(n, 4).replace('.', ',');
+/** Dopisek o narożach, w których schodzą się różne promienie. */
+const thinAt = (least: number | undefined) => (least === undefined ? '' : `. W zaokrąglonych narożach ścianka ma co najmniej ${formatNumber(Math.floor(least * 100) / 100, 2).replace('.', ',')}`);
 
 /** Inna grubość gotowej skorupy. Bez podanej pyta o nią. */
 function* change(ctx: CommandContext, e: SolidEnt, given?: number): Script {
@@ -21,11 +23,12 @@ function* change(ctx: CommandContext, e: SolidEnt, given?: number): Script {
   if (typeof t !== 'number') return;
   if (!(t > 0)) { ctx.print('Grubość ścianki musi być większa od zera'); return; }
   if (shownAs(t) === shownAs(old)) { ctx.print(`Ścianka ma już grubość ${shownAs(t)}`); return; }
-  const shape = (yield* compute(ctx, 'Zmieniam grubość ścianki', { op: 'reshell', a: placed(e), t }))?.[0];
+  let least: number | undefined;
+  const shape = (yield* compute(ctx, 'Zmieniam grubość ścianki', { op: 'reshell', a: placed(e), t }, (r) => { least = r.least; }))?.[0];
   if (!shape) return;
   ctx.tx.replace({ ...e, shape });
   const lost = (e.shape.features?.length ?? 0) - (shape.features?.length ?? 0);
-  ctx.print(`Zmieniono grubość ścianki: ${shownAs(old)} → ${shownAs(t)}${hollow!.soft ? '. Zaokrąglenia wewnątrz zrób jeszcze raz' : ''}${lost > 0 ? `. Otwory i nadlewy, których już nie ma: ${lost}` : ''}`);
+  ctx.print(`Zmieniono grubość ścianki: ${shownAs(old)} → ${shownAs(t)}${hollow!.soft ? '. Zaokrąglenia wewnątrz zrób jeszcze raz' : ''}${lost > 0 ? `. Otwory i nadlewy, których już nie ma: ${lost}` : ''}${thinAt(least)}`);
 }
 
 function* shell(ctx: CommandContext): Script {
@@ -60,9 +63,10 @@ function* shell(ctx: CommandContext): Script {
   // Wyniki trafiają do rysunku dopiero, gdy udały się wszystkie.
   const ready: SolidEnt[] = [];
   let [before, after, lost] = [0, 0, 0];
+  let least: number | undefined;
   for (const id of new Set(chosen.map((c) => c.id))) {
     const e = doc.entities.get(id) as SolidEnt;
-    const shape = (yield* compute(ctx, 'Wydrążam bryłę', { op: 'shell', a: placed(e), faces: chosen.filter((c) => c.id === id).map((c) => c.i), t }))?.[0];
+    const shape = (yield* compute(ctx, 'Wydrążam bryłę', { op: 'shell', a: placed(e), faces: chosen.filter((c) => c.id === id).map((c) => c.i), t }, (r) => { if (r.least !== undefined) least = Math.min(least ?? Infinity, r.least); }))?.[0];
     if (!shape) return;
     before += e.shape.volume ?? 0;
     after += shape.volume ?? 0;
@@ -70,7 +74,7 @@ function* shell(ctx: CommandContext): Script {
     ready.push({ ...e, shape });
   }
   for (const e of ready) ctx.tx.replace(e);
-  if (ready.length) ctx.print(`${ready.length > 1 ? `Wydrążono bryły (${ready.length})` : 'Wydrążono bryłę'}: ścianka ${shown()}${before > 0 ? `, zostało ${Math.max(1, Math.round((after / before) * 100))}% materiału` : ''}${lost ? `. Otwory i nadlewy, których już nie ma: ${lost}` : ''}`);
+  if (ready.length) ctx.print(`${ready.length > 1 ? `Wydrążono bryły (${ready.length})` : 'Wydrążono bryłę'}: ścianka ${shown()}${before > 0 ? `, zostało ${Math.max(1, Math.round((after / before) * 100))}% materiału` : ''}${lost ? `. Otwory i nadlewy, których już nie ma: ${lost}` : ''}${thinAt(least)}`);
 }
 
 export const SHELLS: readonly CommandDef[] = [{ name: 'SHELL', label: 'Skorupa', aliases: ['SKORUPA', 'WYDRAZ'], run: inModel(shell) }];

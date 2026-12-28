@@ -12,6 +12,8 @@ import { type Holes, type Side, across } from './holes';
 import { KernelError, type Placed } from './protocol';
 
 const TOO_THICK = 'Ścianka jest za gruba dla tej bryły: w wąskim miejscu wnętrze by się zamknęło. Zmniejsz grubość';
+/** Powierzchnie, którymi silnik wypełnia naroża o różnych promieniach. */
+const FREE = ['GeomAbs_BSplineSurface', 'GeomAbs_BezierSurface', 'GeomAbs_OtherSurface'] as const;
 const TOO_ROUND = 'Tej bryły nie da się wydrążyć: ścianka jest za gruba w wąskim miejscu albo zaokrąglenia są zbyt złożone. Zmniejsz grubość albo zrób skorupę przed zaokrągleniem krawędzi';
 const walk = (p: Vec3, d: Vec3, t: number): Vec3 => ({ x: p.x + d.x * t, y: p.y + d.y * t, z: p.z + d.z * t });
 const minus = (a: Vec3, b: Vec3): Vec3 => ({ x: a.x - b.x, y: a.y - b.y, z: a.z - b.z });
@@ -22,6 +24,8 @@ const size = (a: Vec3): number => Math.hypot(a.x, a.y, a.z);
  * z prawdziwej. Dzięki temu otwór na wylot przechodzi przez ściankę, nadlew zostaje pełny, a otwór ślepy i kieszeń dostają ściankę dookoła.
  */
 export class Shells {
+  /** Najcieńsze miejsce ostatniej skorupy, gdy w zaokrąglonych narożach ścianka wyszła cieńsza; inaczej null. */
+  thinnest: number | null = null;
   private readonly skins: Skins;
   constructor(private readonly h: Holes) { this.skins = new Skins(h.k); }
 
@@ -285,7 +289,19 @@ export class Shells {
     const free = gates.filter((g) => !doors.includes(g));
     if (doors.some((g) => sides.some((x) => x !== g && h.touching(g, x) && !big.some((b) => b.side === x && this.smooth(g, x))))) throw new KernelError(TOO_ROUND);
     const outer = sides.filter((x) => !free.includes(x));
-    const checked = (rough: TopoDS_Shape | null) => { const x = rough && this.rounded(rough, big, t); return x && this.apart(x, outer, t) ? x : null; };
+    // Naroże, w którym schodzą się różne promienie, to swobodna łata. Zaokrąglone od nowa bywa cieńsze od reszty, i lepiej to przyjąć niż odmówić.
+    const typeOf = (x: Side) => s.use(new oc.BRepAdaptor_Surface(s.use(oc.TopoDS.Face(x.face)), true)).GetType();
+    const corners = outer.some((x) => FREE.some((q) => oc.GeomAbs_SurfaceType[q] === typeOf(x)));
+    const flats = outer.filter((x) => typeOf(x) === oc.GeomAbs_SurfaceType.GeomAbs_Plane);
+    let loose = null as { x: TopoDS_Shape; d: number } | null;
+    const checked = (rough: TopoDS_Shape | null) => {
+      const x = rough && this.rounded(rough, big, t);
+      if (!x || this.folded(x)) return null;
+      if (this.apart(x, outer, t)) return x;
+      // Cieńsze może być tylko naroże i końce zaokrągleń, które do niego dochodzą. Płaskie ściany mają pełną grubość.
+      if (corners && !loose && flats.length && this.apart(x, flats, t)) { const d = this.distance(x, outer); if (d > t * 0.8 && d < t) loose = { x, d }; }
+      return null;
+    };
     let inner = mixed.length ? null : this.offset(body, free, outer, t);
     if (!inner) { const out = new Set([...soft.map((x) => x.side), ...mixed]); inner = tried(() => checked(this.common(body, sides.filter((x) => !out.has(x)), free, t))); }
     if (!inner && (big.length || mixed.length)) inner = tried(() => {
@@ -294,6 +310,7 @@ export class Shells {
       const opened = again && gatesOf(again, free);
       return opened ? checked(this.offset(sharp, opened, again.filter((x) => !opened.includes(x)), t)) : null;
     });
+    if (!inner && loose) { inner = loose.x; this.thinnest = loose.d; }
     if (!inner) throw new KernelError(big.length ? TOO_ROUND : TOO_THICK);
     for (const g of doors) {
       const n = this.outward(g, g.edges[0]!.pts[0]!).n;
@@ -356,6 +373,25 @@ export class Shells {
     // Dla opornej pary ścian zostaje przybliżenie z siatki.
     const rough = (x: Side, y: Side) => this.skins.of(x).reduce((d, p) => this.skins.of(y).reduce((e, q) => Math.min(e, awayFrom(p.mid, q)), d), Infinity);
     return this.skins.add(a, h.sides(a)).reduce((d, x) => outer.reduce((e, y) => Math.min(e, exact(x.face, y.face) ?? rough(x, y)), d), Infinity);
+  }
+
+  /**
+   * Czy odsunięta łata zawija się sama na siebie? Dzieje się tak w narożu, w którym zewnętrzna jest zakrzywiona ciaśniej niż grubość ścianki.
+   * Bryła uchodzi wtedy za poprawną i ma dobrą grubość, ale każde następne cięcie w tym miejscu się gubi.
+   */
+  private folded(shape: TopoDS_Shape): boolean {
+    const { k } = this.h;
+    const { oc, s } = k;
+    const n = 24;
+    for (const f of k.each(shape, 'FACE')) {
+      const g = s.use(new oc.BRepAdaptor_Surface(s.use(oc.TopoDS.Face(f)), true));
+      if (g.GetType() !== oc.GeomAbs_SurfaceType.GeomAbs_OffsetSurface) continue;
+      const [u, v, du, dv] = [g.FirstUParameter(), g.FirstVParameter(), (g.LastUParameter() - g.FirstUParameter()) / n, (g.LastVParameter() - g.FirstVParameter()) / n];
+      const at = Array.from({ length: n + 1 }, (_, i) => Array.from({ length: n + 1 }, (_, j): Vec3 => { const p = s.use(g.Value(u + du * i, v + dv * j)); return { x: p.X(), y: p.Y(), z: p.Z() }; }));
+      const normal = (i: number, j: number) => cross3(minus(at[i + 1]![j]!, at[i]![j]!), minus(at[i]![j + 1]!, at[i]![j]!));
+      for (let i = 0; i < n; i++) for (let j = 0; j + 1 < n; j++) if (dot3(normal(i, j), normal(i, j + 1)) < 0 || dot3(normal(j, i), normal(j + 1, i)) < 0) return true;
+    }
+    return false;
   }
 
   /** Czy wnętrze jest wszędzie oddalone od zewnętrznych ścian dokładnie o grubość ścianki? */
@@ -431,7 +467,7 @@ export class Shells {
       // Bez otwartych ścian silnik oddaje od razu samo wnętrze, czasem jako powłokę bez bryły.
       const inner = gates.length ? h.cut(body, [walls]) : h.solids(walls).length ? walls : k.compound([...k.each(walls, 'SHELL')].map((x) => { const y = s.use(s.use(new oc.BRepBuilderAPI_MakeSolid(s.use(oc.TopoDS.Shell(x)))).Solid()); oc.BRepLib.OrientClosedSolid(y); return y; }));
       if (!k.isValid(inner) || !h.solids(inner).length || (gates.length > 0 && Math.abs(k.volume(inner) + k.volume(walls) - whole) > whole * 1e-6)) return null;
-      return this.apart(inner, outer, t) ? inner : null;
+      return !this.folded(inner) && this.apart(inner, outer, t) ? inner : null;
     } catch (e) {
       if (e instanceof KernelError) throw e;
       return null;
